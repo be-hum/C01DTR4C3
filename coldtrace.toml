@@ -1,0 +1,2 @@
+# Overrides for vh/config.py DEFAULTS (SPEC 15). Leave empty to use the defaults.
+# Changing this file changes the "input" of a run: its sha256 is stored in every new run's state.

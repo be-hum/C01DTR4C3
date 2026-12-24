@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "ghidra": {
+      "type": "http",
+      "url": "http://127.0.0.1:18765/mcp",
+      "headers": { "Authorization": "Bearer ${COLDTRACE_MCP_TOKEN}" }
+    },
+    "lab": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "vh.lab.server"]
+    }
+  }
+}

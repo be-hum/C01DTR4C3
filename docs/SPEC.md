@@ -1,0 +1,990 @@
+# ColdTrace 구현 명세 (SPEC)
+
+- 이름 (2026-12-23): 프로젝트 이름은 ColdTrace다(이전 이름 snitch). 저장된 데이터와 PoC가 쓰는 식별자는 옛 이름을 유지한다: 스키마 ID `snitch/<node>/v1`, 샌드박스의 `SNITCH_*` 변수와 `/snitch_marker`, Ghidra 프로젝트 이름, 키 폴더 `~/.config/snitch`. 저장소 폴더는 `coldtrace`이고, 옛 경로 `snitch-2`는 저장된 run의 절대 경로 때문에 링크로 남긴다.
+- 원본: `snitch_build_prompt.md` (이하 "지시서"). 지시서와 충돌하면 **지시서가 우선**한다.
+- 이 문서는 지시서를 "무엇을 어떤 형태로 만드는가" 수준까지 구체화한다. 지시서 2장(불변 원칙)은 다시 쓰지 않고 장 번호로 가리킨다(예: `지§2.6`).
+- 표기
+  - **D-xx**: 이 명세가 내린 구현 결정. 지시서의 범위 안이며, 리뷰에서 뒤집을 수 있다.
+  - **Q-xx**: 지시서에 답이 없거나 서로 맞지 않아 사용자에게 물은 것. 모두 답을 받았다(18장 결정 기록).
+- 작성일: 2026-12-21 · **상태: 확정 (M0 착수 가능)**
+- 이후 바꿀 때는 18장에 날짜와 함께 기록하고, 해당 절을 고친다.
+
+---
+
+## 1. 확인된 개발 환경 (2026-12-21 실측)
+
+| 항목 | 값 | 비고 |
+|---|---|---|
+| OS | Ubuntu 26.04.1 LTS on WSL2 (kernel 6.18) | |
+| 시스템 Python | 3.14.4 | **PyGhidra 의존성 jpype1 1.5.2 wheel이 cp313까지만 있다** → 사용 불가 |
+| uv Python | 3.13.15, 3.12.14 설치됨 | **D-01: 3.13 고정** (`requires-python = "==3.13.*"`) |
+| Ghidra | 12.2 PUBLIC, `/opt/tools/ghidra_12.2_PUBLIC` | `application.java.min=25` |
+| JDK | OpenJDK 25.0.5.1 | Ghidra 요구 충족 |
+| PyGhidra | Ghidra 동봉 `pyghidra-3.2.0` (`Ghidra/Features/PyGhidra/pypkg/dist`) | 이 wheel을 로컬 경로로 설치 |
+| gdb | `gdb`, `gdb-multiarch` | |
+| QEMU user | `qemu-arm`, `qemu-mips`, `qemu-mipsel`, `qemu-aarch64` | |
+| 크로스 컴파일러 | `arm-linux-gnueabihf-gcc` 15, `x86_64-linux-gnu-gcc` 15 | **MIPS 크로스 gcc 없음** |
+| 샌드박스 | bubblewrap 0.11.1 (비특권 userns 동작), Docker 29.9 (접근 가능) | 아래 실험 참조 |
+| 기타 | binwalk, 6코어, 15 GiB RAM | |
+
+**샌드박스 실험 (D-02의 근거)**: 바깥 `bwrap --unshare-all`(loopback만 있는 netns) 안에서 대상 역할 프로세스가 표식 디렉토리를 bind-mount한 채 127.0.0.1:9999에서 대기하고, 안쪽에 중첩한 `bwrap --unshare-user --unshare-pid --unshare-ipc --tmpfs /tmp`(net은 공유) 클라이언트가 접속했다. 결과: 클라이언트는 **표식 디렉토리를 볼 수도 쓸 수도 없었고**(`No such file or directory`), 루프백 TCP는 통했으며, 표식은 대상 프로세스만 만들었다. → 지§7.7 조건 4를 마운트 네임스페이스 분리로 강제할 수 있다.
+
+---
+
+## 2. 기술 스택
+
+| 용도 | 선택 | 이유 |
+|---|---|---|
+| 패키징 | `uv` + `pyproject.toml` (hatchling) | 이미 설치됨 |
+| CLI | `argparse` (표준 라이브러리) | 의존성 최소화. 하위 명령이 10개 남짓 |
+| 스키마 | `jsonschema` (Draft 2020-12) | |
+| 설정·규칙 | `tomllib`(설정), `PyYAML`(`mark_rules.yaml`) | 지시서가 yaml을 지정 |
+| Ghidra | `pyghidra` 3.2.0 (동봉 wheel) | |
+| MCP | `mcp` Python SDK (FastMCP, streamable HTTP) | D-07 참조 |
+| 테스트 | `pytest`, `pytest-timeout` | |
+| 잠금 | `fcntl.flock` | Linux 전용으로 충분 |
+
+외부 네트워크를 쓰는 라이브러리(HTTP 클라이언트 등)는 넣지 않는다(지§2.9). `vh` 코드에 `socket.connect`는 Ghidra 서비스 로컬 소켓과 샌드박스 내부 준비 확인 외에는 없어야 하며, 이를 정적 검사 테스트(`tests/test_no_network.py`: `vh/` 아래 `urllib|requests|httpx|socket.create_connection` 사용처를 허용 목록과 대조)로 고정한다. 실험실이 요청한 패키지를 받는 일은 `vh/` 밖의 별도 프로세스 `infra/lab_fetch.py`가 한다(11.8).
+
+---
+
+## 3. 저장소 레이아웃 (파일 단위)
+
+지§3.3 구조를 따르며, 추가되는 파일만 이유와 함께 적는다.
+
+```
+snitch/
+├─ AGENTS.md                     # 짧게: 불변 원칙 요약 + Orchestrator 루프 (14.1)
+├─ pyproject.toml
+├─ coldtrace.toml                   # D-03: 설정 (15장). 기본값은 vh/config.py에 있고 이 파일은 덮어쓰기만
+├─ .mcp.json                     # ghidra MCP (HTTP), lab MCP (stdio) 등록
+├─ infra/lab_fetch.py            # 실험실이 요청한 패키지를 받는 바깥쪽 프로그램. vh/ 밖 (11.8)
+├─ infra/model_router.py         # D-17: 모델 이름으로 Anthropic/OpenCode 라우팅. vh/ 밖 (10.4)
+├─ vh/
+│  ├─ __init__.py
+│  ├─ cli.py
+│  ├─ config.py                  # 설정 로드 + 기본값 (N_CHECK 등)
+│  ├─ ids.py                     # 주소·함수 ID·run_id·path_id 형식 (4장)
+│  ├─ jsonio.py                  # 결정적 JSON 쓰기(정렬 키, 원자적 쓰기), sha256
+│  ├─ graph/
+│  │  ├─ edges.py                # 전이 표 (7.2) — 유일한 흐름 정의
+│  │  ├─ effects.py              # 전이에 붙는 state 변경 (7.3)
+│  │  ├─ runner.py               # next / commit / 코드 노드 자동 실행 / replay
+│  │  └─ state.py                # 로드·저장·잠금
+│  ├─ schemas/
+│  │  ├─ envelope.v1.json
+│  │  ├─ state.v1.json
+│  │  └─ <node>.v1.json          # 노드별 body 스키마 (6.3)
+│  ├─ nodes/
+│  │  ├─ classify.py  ingest.py  mark.py  enumerate.py
+│  │  ├─ check.py     check_types.py      # 주장 타입 ↔ 검증기 1:1 (9.5)
+│  │  ├─ emulate.py   handoff.py  prove.py
+│  │  ├─ bundles.py              # LLM 노드 입력(in.json) 조립 (10.2)
+│  │  └─ mark_rules.yaml
+│  ├─ ghidra/
+│  │  ├─ service.py  ops.py  mcp_server.py  run_script.py
+│  │  ├─ rpc.py                  # 코드 노드용 로컬 RPC 클라이언트/프로토콜 (8.3)
+│  │  └─ stubs.py                # emulate용 외부 호출 스텁 (9.6)
+│  ├─ sandbox/
+│  │  ├─ base.py                 # Runner 인터페이스, Evidence (11.2)
+│  │  ├─ elf_user.py             # 1차 러너 (bwrap + native/qemu-user + gdb)
+│  │  ├─ driver.py               # 샌드박스 안에서 도는 조정 스크립트 (11.4)
+│  │  ├─ marker.py               # nonce, 표식 유도·확인 (11.5)
+│  │  ├─ firmware_system.py      # 인터페이스만 (NotImplemented)
+│  │  └─ windows_vm.py           # 인터페이스만
+│  ├─ lab/                       # reason의 실험실 (11.8): box.py, server.py, attach.py
+│  ├─ kb/
+│  │  ├─ store.py                # fn_summaries / records / patterns / pending / scripts_log
+│  │  └─ select.py               # reason용 관련 기록 선택 (12.3)
+│  └─ evalh/                     # vh eval (16.3). 'eval'은 내장 함수와 겹쳐 evalh
+├─ .claude/
+│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md recorder.md
+│  ├─ hooks/   guard.py          # D-15: 훅은 단일 진입점 하나 (13장)
+│  └─ settings.json
+├─ runs/   kb/   eval/cases/   work/<바이너리명>/   # 대상별 폴더: ghidra/, rootfs/ (D-06, D-18)
+├─ work/ghidra/service.{sock,pid,log}           # 서비스 런타임 파일
+└─ tests/
+   ├─ fixtures/  src/*.c  Makefile  bin/  launch/   # 16.1
+   ├─ golden/                    # 전이·순위·check 골든 파일
+   └─ test_*.py
+```
+
+---
+
+## 4. 공통 규약
+
+### 4.1 식별자
+
+| 대상 | 형식 | 예 |
+|---|---|---|
+| run_id | `r<UTC yyyymmddHHMMSS>-<sha256 앞 6자>` | `r20261221093000-a1b2c3` |
+| path_id | `p<4자리 0패딩>`, enumerate가 순위 순으로 부여 | `p0007` |
+| 프로그램 ID | Ghidra 프로젝트 안 프로그램 이름(파일명). 충돌 시 `name@sha8` | `httpd`, `libcgi.so` |
+| **함수/주소 ID (D-04)** | `<프로그램 ID>!0x<16진 소문자, 0패딩 없음>` | `httpd!0x4012a0` |
+| 호출 지점 | 호출 명령 주소, 같은 형식 | `httpd!0x4013f4` |
+| 임포트 심볼 참조 | `<이름>@<호출 지점 ID>` | `recv@httpd!0x4013c0` |
+
+- D-04 근거: 지§6.1은 실행 파일과 공유 라이브러리를 한 프로젝트에 넣고 경계를 넘는 경로를 요구한다. 바이너리마다 주소 공간이 겹치므로 프로그램 한정자가 없으면 경로·주장·요약 키가 모호해진다(이전 프로젝트 ADR 0010과 같은 결론). 지시서 예시의 `"0x..."`는 이 형식으로 읽는다.
+- 모든 스키마는 주소 필드에 패턴 `^[A-Za-z0-9._@+-]+!0x[0-9a-f]+$`를 강제한다.
+
+### 4.2 해시
+- 파일: `sha256` 16진 소문자.
+- `fn_hash` (D-05): `sha256(arch_id + "\0" + 함수 본문 바이트를 주소 순으로 이어 붙인 것)`. 아키텍처를 넣어 다른 ISA의 우연한 일치를 막는다. 재배치 마스킹은 하지 않는다(v1). 펌웨어 버전 간 재사용률이 낮으면 M6 이후 마스킹 버전(`fn_hash_v2`)을 제안한다.
+
+### 4.3 결정적 JSON
+- 모든 산출물은 `json.dumps(obj, sort_keys=True, ensure_ascii=False, indent=2)` + 끝 줄바꿈.
+- 쓰기는 `같은 디렉토리의 임시 파일 → fsync → os.replace` (원자적).
+- 결정성이 필요한 출력(전이, 경로 순위, check 판정)에는 시각·PID·무작위 값을 넣지 않는다. 시각은 `history[].at`처럼 별도 필드에만 두고, 골든 비교에서 제외한다.
+
+### 4.4 시간 상한과 크기 상한
+모든 상한은 15장 설정 키로 둔다. 코드에 숫자를 직접 쓰지 않는다.
+
+---
+
+## 5. State
+
+### 5.1 `runs/<run_id>/state.json`
+
+지§5.1의 필드에 아래를 더한다(`+`).
+
+```json
+{
+  "schema": "snitch/state/v1",
+  "run_id": "r20261221093000-a1b2c3",
+  "target": { "sha256": "...", "format": "elf", "arch": "x86_64", "endian": "le",
+              "vendor": null, "platform": null, "product": null, "version": null,
+              "programs": [ { "id": "srv", "path": "...", "sha256": "...", "role": "main" },
+                            { "id": "libparse.so", "path": "...", "sha256": "...", "role": "lib" } ],
+              "launch": "runs/<run_id>/launch.json" },
+  "node": "reason",
+  "status": "running",
+  "pending": { "kind": "agent", "agent": "reason",
+               "in": "runs/<id>/p0006/reason/a1/in.json",
+               "out": "runs/<id>/p0006/reason/a1/out.json",
+               "commit_tries": 0 },
+  "path_queue": [ { "path_id": "p0007", "nodes": ["srv!0x401200","srv!0x4012a0"],
+                    "source": "recv@srv!0x401230", "sink": "memcpy@srv!0x4012f0",
+                    "score": 0.82 } ],
+  "current": { "path_id": "p0006",
+               "attempt": { "check": 1, "emu": 0, "prove": 0 },
+               "feedback": null,
+               "grade_hint": null },
+  "results": [ { "path_id": "p0001", "verdict": "no_issue", "record": "kb/records/..." } ],
+  "history": [ { "seq": 12, "from": "check", "to": "reason", "edge": "check->reason:mismatch",
+                 "reason": "claim c2 mismatch", "at": "2026-12-21T09:31:02Z" } ]
+}
+```
+
+- `+status`: `running | awaiting_agent | awaiting_gate | ask_user | done | failed`.
+- `+pending`: `vh next`가 멈춘 이유. `vh commit`과 훅(13장)이 이 값을 기준으로 판정한다.
+- `+history[].edge`: 전이 표의 행 ID(7.2). replay와 커버리지 측정이 문자열이 아닌 행 ID로 한다.
+- `+current.grade_hint`: `not_emulatable`일 때 `"lowered"`.
+- `node`는 "다음에 실행할 노드"를 뜻한다. END면 `"END"`.
+
+### 5.2 활성 run
+- D-06: Ghidra 서비스가 한 번에 한 프로젝트만 연다(잠금 때문). 그래서 동시에 진행하는 run은 하나다. `runs/ACTIVE`(run_id 한 줄)가 활성 run을 가리킨다. `--run`을 생략하면 이 값을 쓴다. 다른 run이 `done/failed`가 아닌데 `vh run`을 하면 거부한다(`--force-switch`로만 전환).
+
+### 5.3 잠금
+- `runs/<id>/state.lock`에 `flock(LOCK_EX)`를 잡고 `읽기 → 변경 → 원자적 쓰기`를 한다. 잠금은 `vh` 프로세스 하나의 한 명령 동안만 유지한다.
+- 잠금 대기 상한 10초. 넘으면 `{"ok":false,"error":"state_locked"}`.
+- state를 쓰는 함수는 `state.py`의 `transaction(run_id)` 컨텍스트 매니저 하나뿐이다(테스트로 다른 쓰기 경로가 없음을 grep 고정).
+
+---
+
+## 6. 봉투와 스키마
+
+### 6.1 봉투
+지§5.2 그대로. 추가 규칙:
+- `schema`는 `snitch/<node>/v1`. 노드 이름은 `snake_case`(에이전트 파일명은 `kebab-case`, 대응표는 `bundles.py`에 하나).
+- LLM은 `body`와 `note`만 쓴다. 나머지 봉투는 commit이 `in.json`에서 채운다(2026-12-24: 베껴 쓰게 했더니 형식 오류의 가장 큰 원인이었고 경로를 통째로 버리게 했다). commit은 `inputs` 각 파일의 현재 sha256이 그대로인지 확인한다.
+- 자유 칸의 글자 수 상한은 폭주만 막는 값(20,000자)이다. 300자 같은 좁은 상한은 내용이 맞는 출력을 거절하게 해서 없앴다(2026-12-24).
+
+### 6.2 코드 노드 산출물
+코드 노드도 같은 봉투를 쓴다(`note.reasoning`은 비워 둔다). 그래서 replay·eval·recorder가 노드 종류와 무관하게 같은 방식으로 읽는다.
+
+### 6.3 노드별 body 스키마 (요지)
+전체 JSON Schema는 `vh/schemas/`에 둔다. 여기서는 지시서와 다른 점, 지시서가 비워 둔 점만 적는다.
+
+| 노드 | 지시서 대비 결정 |
+|---|---|
+| summarize | 지§7.2 그대로. `addr`는 D-04 형식, `fn_hash`는 in.json에서 받은 값만 허용(commit이 대조) |
+| reason | **D-08**: `hypothesis.input_format`을 문자열이 아니라 구조체로 정의(아래). 주장 `type`은 `check_types.py`에 등록된 이름의 `enum` (스키마를 코드에서 생성) |
+| check | `{claims:[{id, type, result: verified|mismatch|unverifiable, actual, evidence_ops:[...]}], all_verified}` |
+| emulate | `{result: local_trigger|no_trigger|not_emulatable, observed:[...], stop:{pc, reason, steps}, stubs_hit:[...]}` |
+| dup_checker | 지§7.5 + 조건부 스키마(`if/then`)로 개수 규칙 강제 + 13.6의 검색 실행 대조 |
+| poc_writer | 지§7.6 + `launch`(11.7) + `marker: {addr}`(`mem_write`일 때 필수, 그 외 금지). `addr`는 handoff의 가설·검증된 주장에 나온 주소 중 하나여야 한다(commit이 대조) — Q-07 |
+| prove | `{verdict, conditions:{c1..c4: bool}, runs:[...], nonce_ids:[...], evidence_dir}` |
+| recorder | `{record:{environment, cause, repro_steps}, kb_proposal:{vendor, platform, cwe, sink, outcome, why}}` — `verdict` 필드 없음(vh가 복사) |
+
+**D-08 `input_format` 구조**:
+```json
+{ "channel": "tcp|file|argv|env|stdin",
+  "entry": "srv!0x401200",
+  "fields": [ { "name": "len",  "offset": 0, "size": 2, "endian": "be", "role": "length", "value": "0x0400" },
+              { "name": "body", "offset": 2, "size": 1024, "role": "payload", "fill": "A" } ],
+  "emu_args": [ { "param": "param_1", "points_to": "body" }, { "param": "param_2", "value": "0x400" } ],
+  "emu_globals": [ { "addr": "srv!0x61c0f8", "text": "/srv/www" } ] }
+```
+`emu_globals`(선택)는 에뮬레이션에서 비어 있는 전역 변수의 값이다(`text`의 포인터, 필드 포인터, 또는 `value`+`size`). LLM의 가정이므로 트리거가 나와도 등급은 `lowered`이고 handoff에 `assumed_globals`로 보인다. 필드의 `value`는 16진수나 평범한 글자, `fill`은 여러 글자도 된다.
+emulate(9.6)는 이 구조로만 초기 상태를 만든다. 자유 텍스트를 vh가 해석하는 일은 없다(지§2.3). 사람이 읽을 설명은 `hypothesis.summary`에 둔다.
+
+### 6.4 commit 절차 (`vh commit <node>`)
+1. `pending.kind == agent`이고 `pending.agent == <node>`인지 확인. 아니면 거부.
+2. `pending.out` 읽기 → 봉투 스키마 → body 스키마 → 의미 검증(아래) 순서.
+3. 실패: `pending.commit_tries += 1`, 오류 목록을 `in.json`의 `retry_errors`에 적고 같은 지시를 다시 낸다(앞선 시도의 오류도 남긴다. M6 f2 실행에서 두 오류가 번갈아 재발했다). 3번째 실패(재호출 2회 후, 지§4.3)면 노드 결과를 `{commit_failed: true}`로 두고 전이 표를 평가한다 → E33(경로를 `error`로 기록하고 다음 경로로).
+4. 성공: body를 state/kb에 반영(노드별 효과), 전이 표 평가, `history` 추가, 다음 코드 노드 자동 실행은 하지 않는다(그건 `vh next`의 몫).
+
+의미 검증 예: summarize의 `fn_hash` 대조, reason 주장의 주소가 프로젝트에 실제 존재하는 프로그램 ID인지, poc_writer 코드가 허용된 채널 규약(11.3)만 쓰는지(문법, 채널, 표식 변수. IP 주소 금지는 없앴다: 샌드박스에 네트워크가 없고, 주소가 입력의 일부일 수 있다).
+
+### 6.5 자유 메모 전달 (D-20, 사용자 제안 2026-12-23)
+봉투의 `note`(`reasoning`, `rejected`, `open_questions`)를 뒤 LLM 노드에 `in.json`의 `prior_notes`로 전달한다. 어떤 메모를 누구에게 줄지는 코드(`bundles.prior_notes`)가 정한다.
+
+| 받는 노드 | 받는 메모 |
+|---|---|
+| reason | 경로 함수들의 summarize 메모(요약과 함께 `kb/fn_summaries/`에 저장해 재사용 때도 전달), 같은 경로의 이전 reason 시도 |
+| poc_writer | 같은 경로의 모든 reason 시도, 이전 poc_writer 시도 |
+| dup_checker | **없음** — 외부 검색을 하므로 추론 내용이 검색어로 새는 것을 막는다 |
+| recorder | 없음(모든 봉투를 입력으로 받으므로 원본에서 본다) |
+
+- 항목 형식: `{from, attempt, verified: false, note}`. 빈 메모는 보내지 않는다. handoff의 `claims_verified`와 섞지 않는다.
+- 메모는 힌트다. 엣지·검증기·판정은 메모를 읽지 않는다(state에도 들어가지 않음, `test_m5_notes.py`가 메모 유무로 전이 이력과 결과가 같음을 고정). 메모의 내용을 사실로 쓰려면 주장(claim)으로 올려 check를 통과해야 한다.
+- 재시도 입력: reason과 poc_writer는 자기 이전 out도 `inputs`로 받는다. prove 증거는 요약본만 `feedback`으로 준다(지§7.7).
+
+---
+
+## 7. 그래프 엔진
+
+### 7.1 데이터 구조
+
+```python
+@dataclass(frozen=True)
+class Edge:
+    id: str              # "check->reason:mismatch"
+    src: str             # 노드 이름 또는 "START"
+    dst: str             # 노드 이름 또는 "END"
+    guard: Callable[[State, Body | None, Config], bool]   # 순수 함수
+    effect: str | None   # effects.py의 함수 이름
+    reason: Callable[[State, Body | None], str]           # history용 한 줄
+```
+
+- `EDGES: tuple[Edge, ...]`가 `edges.py`의 유일한 공개 값이다.
+- 평가: 현재 노드의 출발 엣지 중 guard가 참인 것이 **정확히 하나**여야 한다. 0개 또는 2개 이상이면 `GraphError`(버그). 순서 의존 평가를 쓰지 않으므로 표의 행 순서가 결과를 바꾸지 않는다.
+- guard는 state와 방금 끝난 노드의 body만 본다. 파일 시스템, 시각, 외부 상태를 보지 않는다.
+- 횟수 비교는 지시서의 `== N`을 `>= N`으로 구현한다(같은 의미, 설정값을 run 중에 줄여도 멈추지 않게).
+
+### 7.2 전이 표 (행 ID 포함)
+
+| ID | from → to | guard (state 값) | effect |
+|---|---|---|---|
+| E01 | START → classify | 항상 | — |
+| E02 | classify → END | `body.format ∉ {elf,pe}` | `finish(unsupported)` |
+| E03 | classify → ingest | 지원 형식 **AND** `body.ambiguous == false` | `set_target` |
+| E04 | ingest → mark | 항상 | — |
+| E05 | mark → enumerate | 항상 | — |
+| E06 | enumerate → summarize | 큐 비지 않음 AND 꺼낸 경로에 요약 없는 함수 있음 | `pop_path` |
+| E07 | enumerate → reason | 큐 비지 않음 AND 꺼낸 경로의 요약 모두 있음 | `pop_path` |
+| E08 | enumerate → END | 큐 빔 AND run 설정에 `graph.coverage`가 없음(coverage 도입 전 run의 replay용) | `finish(done)` |
+| E09 | summarize → reason | 현재 경로 요약 모두 존재 | — |
+| E10 | reason → enumerate | `verdict == no_issue` | `record_result(no_issue)` |
+| E11 | reason → check | `verdict == hypothesis` | — |
+| E12 | check → emulate | 틀린 주장 없음 AND verified가 하나 이상 | `note_check` |
+| E36 | check → handoff | 틀린 주장이 있거나 verified가 없음 AND 재현됨(11.8) | `note_check`, `grade_hint(lowered)` |
+| E13 | check → reason | E36의 앞 조건 AND 재현 안 됨 AND `attempt.check < N_CHECK` | `feedback(check)` |
+| E14 | check → enumerate | E36의 앞 조건 AND 재현 안 됨 AND `attempt.check >= N_CHECK` | `record_result(rejected)` |
+| E15 | emulate → handoff | `result ∈ {local_trigger, not_emulatable}` | `grade_hint` |
+| E37 | emulate → handoff | `no_trigger` AND 재현됨 | `grade_hint(lowered)` |
+| E16 | emulate → reason | `no_trigger` AND 재현 안 됨 AND `attempt.emu < N_EMU` | `feedback(emulate)` |
+| E17 | emulate → enumerate | `no_trigger` AND 재현 안 됨 AND `attempt.emu >= N_EMU` | `record_result(rejected)` |
+| E18 | handoff → dup_checker | 항상 | — |
+| E19 | dup_checker → gate1 | `status ∈ {not_found, distinct, unverifiable}` | — |
+| E20 | dup_checker → recorder | `status == duplicate` | — |
+| E21 | gate1 → poc_writer | 사람 승인 | — |
+| E22 | gate1 → recorder | 사람 거절 | — |
+| E23 | poc_writer → prove | 항상 | — |
+| E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
+| E25 | prove → poc_writer | `verdict ∈ {failed, crash_only, launch_error}` AND `attempt.prove < N_PROVE` | `feedback(prove)` |
+| E26 | prove → recorder | `verdict ∈ {failed, crash_only, launch_error}` AND `attempt.prove >= N_PROVE` | — |
+| E27 | recorder → gate2 | 항상 | — |
+| E28 | gate2 → enumerate | 사람 승인 | `apply_kb_pending`, `record_result(<최종 등급>)` |
+| E29 | classify → END | 지원 형식 AND `body.ambiguous == true` | `finish(ask_user)` — Q-05 |
+| E30 | summarize → summarize | 현재 경로에 요약 없는 함수가 아직 있음 | (없음) — Q-03 |
+| E31 | prove → recorder | `verdict == not_runnable` | (없음) — Q-01 |
+| E32 | gate2 → enumerate | 사람 거절 | `discard_kb_pending`, `record_result(<최종 등급>)` — Q-02 |
+| E33 | {summarize, reason, dup_checker, poc_writer, recorder} → enumerate | `commit_failed == true` | `record_result(error)` — Q-04 (노드마다 한 행: E33a~E33e) |
+| E34 | enumerate → coverage | 큐 빔 AND `graph.coverage` | — |
+| E35 | coverage → END | 항상 | `set_coverage`, `finish(done)` |
+| E38 | prove → dup_checker | `verdict ∈ {confirmed, danger_possible}` AND `other_defect` 있음 (이때 E24는 거짓) | `set_grade_from_body`, `note_other` |
+| E39 | dup_checker → recorder | 현재 경로가 다른 버그로 증명됨 (이때 E19, E20은 거짓). 등급은 그대로 둔다 | — |
+| E40 | reason → enumerate | 이 run의 앞선 경로가 이미 다룬 버그(`defect_site`와 `cwe`가 같음; 이때 E11은 거짓) | `record_result(same_defect)` |
+
+**버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
+- poc_writer는 `proves`(`hypothesis` | `other`)를 반드시 적고, `other`면 `other_defect {cwe, defect_site, summary, explanation}`를 적는다. LLM의 신고이므로 거짓이거나 빠뜨리면 코드가 알 수 없다. 관문 2가 PoC 설명을 보여 준다.
+- 기록은 둘이다. `<run>-<path>.json`은 증명한 버그, `<run>-<path>-hypothesis.json`은 원래 가설(실험실에서 재현됐으면 `crash_only`, 아니면 `failed`).
+- reason은 `task.found_in_this_run`으로 이 run에서 이미 다룬 버그를 받는다. 주소가 다르게 적힌 같은 버그는 코드가 못 걸러낸다.
+- reason이 `product {name, version}`을 적으면 코드가 프로그램 파일에 그 글자가 있는지 보고, 있을 때만 dup_checker의 검색어로 허용한다. 사용자가 준 제품 이름이 우선이다.
+
+지시서 대비 바뀐 점과 빠진 행:
+- **E12~E14, E36, E37 (사용자 승인 2026-12-24)**: 코드가 판단하지 못한 주장(`unverifiable`)은 더 이상 기각 사유가 아니고 등급만 낮춘다. vh가 직접 재현한 결함은 주장이나 에뮬레이션이 모자라도 관문 1까지 간다. 이전 run은 설정에 `graph.open_claims`가 없어 예전 기준으로 replay된다.
+- **E34/E35 (지시서에 없던 노드, 사용자 승인 2026-12-23)**: "함수를 훑어봤나, 위험함수를 찾아봤나"에 코드가 숫자로 답한다(9.8).
+- **E03/E29**: 지§7.1 "어떤 실행 파일을 대상으로 할지 모호하면 멈추고 묻는다"를 state 값(`ambiguous`)으로 표현했다. 모호하면 run은 `ask_user`로 끝나고 `vh next`가 후보 목록을 보여 준다. 사람이 `vh run <path> --target <내부경로>`로 새 run을 만든다.
+- **E26**: 지시서의 "`attempt == N_PROVE` → recorder"에 `verdict ∈ {failed, crash_only}`를 붙였다. 붙이지 않으면 마지막 시도에서 `confirmed`일 때 E24와 동시에 참이 되어 "정확히 하나" 규칙이 깨진다.
+- **E29~E33 (지시서에 없던 행, 사용자 승인 2026-12-21)**: 지시서 전이 표에 행선지가 없던 다섯 상황을 메운다.
+- **E30의 종료 보장**: summarize의 in.json은 남은 미요약 함수 중 경로 순서로 앞의 8개를 담는다. commit은 **요청한 함수가 모두 body에 있어야** 통과한다(의미 검증). 따라서 성공한 summarize마다 미요약 수가 엄격히 줄고, 실패가 반복되면 E33으로 빠진다. 무한 반복은 없다.
+- **E31**: PE 대상(러너 없음), qemu/gdb 고장처럼 재시도로 바뀌지 않는 경우다. LLM이 인자·포트를 잘못 짚은 경우는 `launch_error`로 분리해 E25/E26로 간다(11.7).
+- **E32**: recorder 반영안을 `kb/pending/rejected/`로 옮기고 `patterns/`에는 넣지 않는다. records는 이미 남아 있다(D-09).
+- **E33과 배타성**: LLM 노드(summarize, reason, dup_checker, poc_writer, recorder)에서 나가는 **E33 외의 모든 행**은 guard에 `commit_failed == false`가 암묵적으로 붙는다(`edges.py`에서 LLM 노드 출발 행을 만들 때 자동으로 AND). 그러지 않으면 E23·E27("항상")과 E09/E30이 E33과 동시에 참이 된다. 상호 배타 테스트(16.2)가 이 조합을 포함한다.
+- **E33**: 경로 하나의 실패로 run 전체를 멈추지 않는다. records에 `verdict: error, stage: <노드>`와 마지막 검증 오류를 남긴다.
+- nonce: 엣지 효과로 만들지 않는다. D-13에 따라 prove가 **실행마다** 새로 만든다(11.5).
+- 카운터: `attempt.*`는 해당 노드가 **실행될 때** 1 늘린다(check 실행 = `check += 1`). 경로를 꺼낼 때(`pop_path`) 0으로 되돌린다. emulate 피드백으로 reason→check를 다시 돌아도 `check` 카운터는 이어진다(경로당 check 총 횟수 상한).
+
+### 7.3 effects (`effects.py`)
+state만 바꾸는 순수 함수(`State -> State`). kb 쓰기가 필요한 효과(`record_result`, `apply_kb_pending`)는 "kb 쓰기 작업"을 반환값으로 내보내고 runner가 state 저장 **후** 실행한다. 실패하면 다음 `vh next`가 재시도한다(멱등 키: `run_id/path_id/effect`).
+
+`record_result`는 `kb/records/...`를 vh가 직접 쓴다. **D-09**: no_issue·rejected 기록은 사실(코드 판정) 기록이므로 gate2를 거치지 않는다. gate2가 막는 것은 `patterns/` 반영(recorder 반영안)뿐이다(지§7.8, 지§8).
+
+### 7.4 `vh next` 알고리즘
+```
+lock state
+loop:
+  n = state.node
+  if n == END: print end summary; break
+  if n is code node: out = run_node(n); write envelope; apply transition; continue
+  if n is LLM node:
+     if pending missing: build in.json (bundles.py); set pending; status=awaiting_agent
+     print agent instruction; break
+  if n is gate:
+     if gate decision file exists and valid (13.3): apply transition; continue
+     set status=awaiting_gate; print gate instruction; break
+```
+- 코드 노드 실행 중 잠금을 계속 잡는다(prove는 수 분 걸릴 수 있으므로 잠금 상한은 "다른 명령의 대기"에만 적용).
+- 코드 노드 예외는 잡아서 봉투 `body.error`로 남기고 `status=failed`로 멈춘다. 조용히 다음 엣지로 가지 않는다.
+
+출력(한 줄 JSON, stdout):
+```json
+{"run":"r...","action":"call_agent","agent":"reason","in":"runs/.../in.json","out":"runs/.../out.json","then":"vh commit reason"}
+{"run":"r...","action":"await_gate","gate":"gate1","review":"runs/.../p0006/gate1/review.md","answer":"type `accept` or `reject` ...","human_cmd":"cd <저장소> && .venv/bin/vh gate approve gate1 --run r..."}
+{"run":"r...","action":"ask_user","question":"...","options":[...]}
+{"run":"r...","action":"end","summary":{"paths":42,"no_issue":30,"rejected":9,"confirmed":1,"crash_only":1,"duplicate":1}}
+{"run":"r...","action":"error","node":"prove","error":"..."}
+```
+
+### 7.5 replay (`vh replay --run ID`)
+- 각 노드의 저장된 봉투(`runs/<id>/<path_id>/<node>/a<k>/out.json`)를 history 순서대로 다시 먹이며 **전이 표만** 다시 평가한다. 노드를 재실행하지 않는다.
+- 재생한 `(from, to, edge)` 수열이 저장된 history와 같으면 `ok`, 다르면 첫 불일치 지점을 출력한다. 시각 필드는 비교에서 뺀다.
+
+---
+
+## 8. Ghidra 서비스
+
+### 8.1 프로세스 모델
+- `vh ghidra start`가 백그라운드 프로세스(`python -m vh.ghidra.service`) 하나를 띄운다. 그 안에서:
+  1. `pyghidra.start()`로 JVM 1회 기동
+  2. 활성 run의 Ghidra 프로젝트를 연다
+  3. **두 입구를 같은 프로세스에서 연다** (지§3.2)
+     - 코드 노드용 RPC: Unix 소켓 `work/ghidra/service.sock` (권한 0600)
+     - LLM용 MCP: streamable HTTP `127.0.0.1:<mcp_port>/mcp` (기본 18765)
+- **D-07 (MCP 전송 방식)**: Claude Code의 stdio MCP는 서버를 **새 프로세스로 띄우므로** "같은 프로세스" 요구를 만족할 수 없다. 그래서 상주 프로세스가 HTTP로 MCP를 연다. `.mcp.json`:
+  ```json
+  {"mcpServers":{"ghidra":{"type":"http","url":"http://127.0.0.1:18765/mcp"}}}
+  ```
+  바인딩은 127.0.0.1 고정, 시작 시 생성한 토큰을 헤더(`Authorization: Bearer`)로 요구하고, `.mcp.json`은 환경 변수(`${COLDTRACE_MCP_TOKEN}`)로 참조한다. → M1 스파이크에서 Claude Code가 http MCP의 헤더 환경 변수 치환을 지원하는지 확인. 지원하지 않으면 토큰 없이 loopback 바인딩만 둔다(같은 사용자 로컬 프로세스만 위협 모델에 남음 — 보고 후 결정).
+- `vh next`는 LLM 노드 지시를 내기 전에 서비스 상태를 확인하고, 꺼져 있으면 띄운다.
+- 서비스는 pid 파일 `work/ghidra/service.pid`, 로그 `work/ghidra/service.log`.
+
+### 8.2 프로젝트와 읽기 전용
+- **D-06**: 프로젝트 위치 `work/<바이너리명>/ghidra/` (11.7의 대상 폴더). 폴더의 `target_set.json`에 정렬된 프로그램 sha256 목록을 두고, 같으면 분석 결과를 재사용한다(ingest 생략, history에 `ingest:cache_hit`). 다르면 `work/<바이너리명>@<sha8>/`로 새 폴더.
+- 쓰기 모드는 **ingest에만** 있다: 임포트 → 자동 분석 → 저장 → 닫기.
+- 이후 모든 조회는 `DomainFile.getReadOnlyDomainObject(...)`로 연 읽기 전용 Program으로 한다.
+- 다층 방어:
+  1. MCP에 쓰기 도구를 등록하지 않는다(지§6.2).
+  2. 모든 op는 `program.startTransaction()` 후 `endTransaction(tx, False)`로 **항상 롤백**한다.
+  3. op가 끝날 때 `program.isChanged()`가 참이면 그 op 결과를 버리고 `{ok:false, error:"mutation_detected"}`, 서비스 로그에 기록. **검사는 롤백 전에 한다**(롤백 후에는 `isChanged()`가 다시 거짓이 된다 — M1에서 이 순서 실수로 방어가 동작하지 않은 것을 테스트가 잡았다).
+  4. 서비스 코드에 `save`/`DomainFile.save` 호출이 ingest 모듈 밖에 없음을 테스트(grep)로 고정.
+- M1 스파이크 확인 항목: (a) 같은 프로젝트를 두 번째 프로세스에서 열 때의 동작(잠금 오류 형태), (b) 읽기 전용 객체에서 변경 시도 시 동작, (c) 디컴파일러가 프로그램을 바꾸는지(`isChanged`).
+
+### 8.3 코드 노드용 RPC
+- 프레이밍: 한 줄 JSON 요청 / 한 줄 JSON 응답. `{"op":"decompile","args":{...},"id":1}` → `{"id":1,"ok":true,"result":{...}}`.
+- 서비스 안에서 Ghidra 호출은 **단일 작업 스레드**로 직렬화한다(디컴파일러 인스턴스 공유, 결정성).
+- 클라이언트(`rpc.py`)는 동기 함수 `call(op, **args)`만 제공. 코드 노드는 Ghidra를 직접 import하지 않는다 → 노드 단위 테스트는 RPC를 가짜로 바꿔 Ghidra 없이 돈다.
+
+### 8.4 고정 연산 (ops.py)
+모든 op: JSON in/out, 예외 대신 `{ok:false, error, detail}`. 결과 목록은 주소 순 정렬(결정성).
+
+| op | 입력 | 출력 핵심 필드 | 구현 메모 |
+|---|---|---|---|
+| `functions` | `program?` | `[{id, name, size, fn_hash, is_thunk, is_external}]` | |
+| `callgraph` | — | `[{caller, callee, site, kind: direct|indirect|cross_binary}]` | 크로스 바이너리: 외부 참조(`ExternalLocation`)의 라이브러리 이름+심볼을 같은 프로젝트 안 라이브러리의 export와 맞춰 `cross_binary` 엣지로 잇는다. 못 맞추면 `callee="<sym>@<lib|?>"` |
+| `imports` / `strings` | — | `[{name, library, refs:[site]}]` / `[{addr, value, refs:[...]}]` | 문자열은 길이 ≥ 4, 최대 개수 상한 |
+| `decompile` | `fn` | `{c, truncated, lines}` | 줄 번호 포함, `decompile_max_chars` 상한, 타임아웃 |
+| `xrefs` | `addr, direction: to|from, kind?` | `[{from, to, type}]` | |
+| `func_info` | `fn` | `{signature, params:[{name,storage}], frame_size, locals:[{name, offset, size}]}` | |
+| `callsite_args` | `site` | `[{index, value?, origin: const|param|global|call_ret|stack_local|unknown, detail}]` | 디컴파일러 HighFunction의 CALL P-code 입력 varnode를 따라 1단계 출처 분류 |
+| `frame_layout` | `fn` | `{buffers:[{name, offset, size}], ret_addr_offset, saved_regs:[...]}` | 아키텍처별 리턴 주소 위치 규칙은 표로(x86: 스택, ARM/MIPS: 저장된 lr/ra 슬롯) |
+| `slice_back` | `site, arg_index` 또는 `addr, varnode` | `{nodes:[...], reaches:[{kind, at}], complete: bool, depth_used}` | HighFunction SSA 역방향, 파라미터를 만나면 호출자들의 해당 인자로 넘어감(깊이 `slice_depth`), 메모리 LOAD는 같은 함수 안 STORE까지만. 상한에 걸리면 `complete:false` |
+| `emulate` | `fn, init, stubs, limits` | 9.6 | M3 |
+| `search_symbols` / `search_strings` | `query, limit` | 목록 | MCP 전용 |
+
+### 8.5 MCP 서버
+- **D-10 (잠정, M1 스파이크로 확정)**: pyghidra-mcp는 자체적으로 PyGhidra·프로젝트를 띄우는 구조여서 "같은 프로세스에 커스텀 도구 추가" 조건을 만족하기 어렵다고 예상한다. 스파이크에서 (a) pyghidra-mcp를 라이브러리로 import해 우리 프로세스의 FastMCP에 그 검색 함수만 붙일 수 있는지, (b) 라이선스와 의존성 충돌을 확인한다. 불가능하면 `search_symbols`/`search_strings`도 ops.py에 직접 구현한다(각 수십 줄 수준).
+- 도구 = ops 함수의 얇은 래퍼. 같은 구현을 공유한다(지§6.1). 도구 이름은 `mcp__ghidra__<op>`로 노출된다.
+- 출력은 LLM 문맥을 위해 길이 상한(`mcp_max_chars`)을 두고, 잘리면 `truncated:true`와 이어 읽는 방법(`offset`)을 알려 준다.
+
+### 8.6 run_script (지§6.3)
+- MCP 도구 `run_script(code: str, purpose: str)`. reason만 frontmatter에 갖고, 훅이 한 번 더 막는다.
+- 실행: 서비스의 작업 스레드에서 `exec(code, {"program": ro_program, "flat": FlatProgramAPI(ro_program), "out": 출력함수})`.
+  - 트랜잭션 롤백 + `isChanged` 검사 + `save`/`setName`류 호출 시 예외를 내는 감시 프록시(완전한 차단이 아니라 탐지용).
+  - 시간 상한: `sys.settrace` 기반 줄 단위 마감 검사(`run_script_timeout_s`) + Ghidra `TaskMonitor.cancel()`. 마감 후 `2 × 상한` 안에 돌아오지 않으면 서비스가 스스로 "오염" 표시하고 종료, `vh`가 재기동한다.
+  - 출력 상한 `run_script_max_out`.
+- **격리 (M2 구현)**: 코드는 대상 바이너리를 읽은 LLM이 쓰므로 적대적으로 취급한다. 실행 전 AST 검사(허용 목록 import만, `_` 속성·`getClass`/`forName`/`exec`·`set*`/`create*`/`save` 등 금지), 제한된 builtins, 실행 중 audit hook(파일 쓰기·소켓·프로세스·그 밖의 import 차단), 롤백 트랜잭션과 롤백 전 변경 검사. **남는 위험**: 같은 JVM 안이라 완전한 격리는 아니다(JPype 객체를 통한 우회가 이론상 가능). 이 탈출구가 실제로 필요한지는 `vh tools suggest`와 로그로 재고, 불필요하면 끈다.
+- **격리 보강 (2026-12-23)**: 허용 모듈을 거쳐(`json.codecs.open`, `re.enum.sys`) 임의 파일과 환경 변수를 읽을 수 있던 구멍을 막았다. 파이썬 모듈은 공개 함수만 담은 사본으로 주고, 문자열 안에서 속성을 따라가는 `str.format`/`string.Formatter`를 금지하며, audit hook이 파이썬 자체 라이브러리 밖의 파일 읽기와 폴더 목록도 막는다.
+- 기록: `kb/scripts_log/<yyyymmdd>/<sha8(code)>-<seq>.json` (`run_id, path_id, purpose, code, ok, output, elapsed`). 이건 vh(서비스)가 쓰므로 "kb는 vh만 쓴다"와 맞는다.
+- `vh tools suggest`: 로그의 코드를 AST 정규화(식별자·상수 치환) → 같은 모양끼리 묶어 `횟수 ≥ 3`인 묶음을 빈도순으로 보고. 자동 승격 없음.
+- check는 run_script 결과를 입력으로 받지 않는다. 주장 스키마에 run_script 결과를 가리키는 필드가 없다.
+
+---
+
+## 9. 코드 노드
+
+### 9.1 classify
+- 입력: `vh run`의 경로(파일 또는 디렉토리 또는 펌웨어 이미지).
+- 판별: 매직 바이트(`\x7fELF`, `MZ`+PE 헤더, `dex\n`, `PK`+`AndroidManifest.xml`, PE의 CLR 헤더 = .NET). 아키텍처·엔디안은 ELF `e_machine/EI_DATA`, PE `Machine`.
+- 펌웨어: ELF/PE가 아니고 binwalk 시그니처가 있으면 `binwalk -e`로 `runs/<id>/extract/`에 추출. 추출된 ELF 중
+  - 대상 후보 = 실행 파일(`ET_EXEC`/PIE이면서 `PT_INTERP` 있음)
+  - 라이브러리 = 후보의 `DT_NEEDED`를 추출 루트의 lib 경로에서 해석한 것(재귀)
+  - 후보가 1개가 아니면 `ambiguous: true`, 후보 목록을 body에 → E29.
+- `vh run --target <내부 경로>`가 주어지면 그걸로 모호함을 해소한다.
+- 출력 body: `{format, arch, endian, bits, os, programs:[...], ambiguous, candidates?, unsupported_reason?}`.
+
+### 9.2 ingest
+- 프로젝트 캐시 확인(D-06) → 없으면 프로그램들을 한 프로젝트로 임포트, 자동 분석 1회, 저장.
+- 결과를 `runs/<id>/program.json`에 저장: `{programs, functions, callgraph, imports, strings}` (ops 결과 그대로).
+- **빠진 함수 복구 (`vh/ghidra/recover.py`, 2026-12-23)**: strip된 바이너리에서 포인터로만 불리는 함수는 자동 분석이 함수로 만들지 않는 경우가 많다(nginx 코드의 45%). `.eh_frame_hdr` 표, 데이터 속 코드 포인터, 코드가 취한 주소를 시작점으로 함수를 만들고 다시 분석한다. 기존 함수는 나누지 않는다. 프로젝트의 `recovered.json`에 버전을 적어, 예전에 분석한 프로젝트에도 한 번 적용한다.
+- `pointers` (`program.json`): 함수 포인터 호출의 **추정** 연결 `{caller, callee, site, via: code|table, hops}`. 데이터 메모리를 직접 훑어 표를 찾는다. `callgraph`와 섞지 않으므로 check의 `path_reachable`은 확실한 호출만 인정한다.
+- 분석 시간 상한 `ingest_timeout_s`. 넘으면 `status=failed`.
+
+### 9.3 mark
+`mark_rules.yaml` 형식:
+```yaml
+sources:
+  - { name: recv,     kind: network, buf_arg: 1, len_arg: 2, ret: length }
+  - { name: getenv,   kind: env,     ret: buffer }
+  - { name: nvram_get, kind: nvram,  ret: buffer, aliases: [nvram_safe_get, acosNvramConfig_get] }
+sinks:
+  - { name: memcpy,  cwe: [CWE-121, CWE-122], risk: 0.8, dst_arg: 0, len_arg: 2 }
+  - { name: strcpy,  cwe: [CWE-121, CWE-122], risk: 0.9, dst_arg: 0, src_arg: 1 }
+  - { name: system,  cwe: [CWE-78], risk: 1.0, cmd_arg: 0 }
+  - { name: sprintf, cwe: [CWE-121, CWE-134], risk: 0.8, dst_arg: 0, fmt_arg: 1 }
+checks:   # 경로 위 '중간 검사' 탐지용
+  - { name: strlen }
+  - { name: strnlen }
+exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4 }
+```
+- 임포트 기반: 임포트 이름(별칭 포함)과 일치하는 외부 함수를 부르는 호출 지점.
+- 래퍼 탐지(stripped 대비): 크기 ≤ `wrapper_max_bytes`이고 내부에서 source/sink를 정확히 하나 호출하며 자기 파라미터를 그 인자로 그대로 넘기는 함수를 같은 규칙의 래퍼로 표시(`via: wrapper`). 래퍼의 래퍼는 깊이 2까지.
+- **안전한 sink 제외 (`vh/nodes/safe_sinks.py`, 2026-12-23, `mark.drop_safe`)**: 읽기 전용 메모리의 상수 인자만으로 표시된 약점이 불가능함이 증명되는 호출은 `sinks` 대신 이유와 함께 `safe`에 적는다. 대상: `%n` 없는 상수 포맷의 printf 계열, 크기가 객체 크기 이하인 `__snprintf_chk`, 고정 크기 변환만 있는 scanf 계열, 절대 경로로 시작하는 상수 명령. 복사 함수는 제외하지 않는다: 디컴파일러의 스택 변수 크기가 실제 버퍼보다 클 수 있다(f6에서 64 → 76).
+- **버퍼보다 큰 읽기 (`vh/nodes/read_bounds.py`, 2026-12-23)**: `recv(fd, buf, n)`은 복사 함수 없이도 넘친다. source 규칙의 `buf_arg`·`len_arg`(목록이면 곱)로 판정한다.
+  - 버퍼와 길이 매개변수를 둘 다 그대로 넘기는 함수는 크기와 다른 호출 수에 상관없이 source 래퍼다(깊이 2, 인자 순서가 바뀌어도 추적).
+  - 스택 버퍼로 읽고 길이가 상수가 아니면 그 호출을 `read_overflow` 규칙(CWE-121)의 sink로도 표시한다. 상수 길이는 호출자 프레임까지 넘을 때만 표시한다: 디컴파일러가 버퍼를 작은 변수들로 쪼개므로 변수 크기와는 비교할 수 없다.
+  - 놓치는 것: 프레임 안에서 끝나는 상수 길이 초과, 힙·전역 버퍼. sink의 rule은 source와 같은 이름이고, 같은 호출이 source이면서 sink일 수 있다.
+- 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
+
+### 9.4 enumerate
+- **D-11 (경로 모양)**: 지시서의 "source를 포함하는 함수 → sink 호출 함수"를 두 모양으로 열거한다.
+  - `down`: source 호출 함수 S에서 호출 엣지를 따라 sink 호출 함수 K까지 (S = K 포함).
+  - `updown`: 공통 호출자 A가 S를 (깊이 ≤ `up_depth`, 기본 2) 거쳐 부르고, 다시 K를 부르는 경우. `nodes = [S, …, A, …, K]`, 별도 필드 `pivot = A`. (흔한 형태: 핸들러가 `read_packet()` 래퍼를 부른 뒤 `parse()`를 부름.)
+  - 총 길이 ≤ `max_depth`(기본 8), 단순 경로만(사이클 금지), 경로 수 상한 `max_paths`(기본 200).
+- **추정 경로 (2026-12-23)**: 직접 호출로 닿지 않는 sink마다 `pointers`를 더한 그래프에서 가장 좋은 경로 하나만 추가한다. 추정한 호출은 경로의 `guessed`에 적고, 하나마다 점수에 `guess_factor`(0.6)를 곱한다. reason 지침과 gate1/gate2의 review.md에 추정임을 알린다.
+- 경로가 `max_paths`를 넘으면 sink마다 가장 좋은 경로 하나씩을 먼저 남긴다.
+- `only_sink`(기본 빈 값, 평가용): 이 호출 주소에서 끝나는 경로만 남긴다. 답을 아는 결함 하나를 `max_paths = 1`로 싸게 측정할 때 쓴다. 그런 경로가 없으면 오류로 멈춘다. 에이전트에게는 알리지 않고, coverage는 나머지를 `cut`으로 센다.
+- **순위 (결정적)**:
+  ```
+  score = 0.35*risk(sink) + 0.25*exposure(source) + 0.25*(1 - (len-1)/(max_depth-1)) + 0.15*(0 if 경로에 checks 호출 있음 else 1)
+  ```
+  소수 4자리 반올림. 동점 정렬 키: `(-score, len, source 주소, sink 주소, nodes 튜플)`. 가중치는 설정 키.
+- 중복 제거: 같은 `(source site, sink site)`에 대해 가장 짧은 경로 하나만 남기고 나머지는 `alternates`로 기록(큐에는 넣지 않음).
+- 출력: `path_queue`(전체), state에는 큐를 그대로 넣는다.
+- 결정성 테스트: 같은 `program.json` 입력 → 바이트 단위로 같은 큐(골든 파일).
+
+### 9.5 check와 주장 타입 (`check_types.py`)
+```python
+CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 함수)
+```
+- reason body 스키마의 `claims[].type` enum과 `args` 스키마는 **이 dict에서 생성**한다. 검증기가 없는 타입은 스키마 단계에서 거부된다(지§7.3).
+- 초기 타입 (D-12, 지시서 예시 4개 + 3개):
+
+| type | args | 검증 (고정 op만 사용) |
+|---|---|---|
+| `callsite_exists` | `caller, callee, site` | `xrefs(site, from)`에 `callee`로 가는 호출이 있고 `site`가 `caller` 본문 안 |
+| `buffer_size` | `fn, buffer, size` | `frame_layout(fn)`에서 `buffer` 크기 == `size`. 이름이 없으면 `offset`으로도 찾음 |
+| `arg_from_source` | `site, arg_index, source` | `slice_back` 결과가 source 호출의 (a) 반환값 또는 (b) source가 채우는 스택 버퍼에 닿음. 슬라이스가 스택 버퍼에서 멈추면 같은 함수에서 그 버퍼 주소를 받는 다른 호출(snprintf, strcpy, 출력 인자 함수)의 다른 인자를 이어서 거슬러 오른다(깊이 3). `complete:false`이고 못 찾으면 `unverifiable`. 슬라이스가 더 따라갈 수 없는 곳(전역 변수, 호출자를 모르는 매개변수, 읽지 못한 정의)에서 끝나고 못 찾은 때도 `mismatch`가 아니라 `unverifiable`이다(반증이 아니다). source 호출은 호출되는 함수 이름 **또는 `mark`가 그 주소에 붙인 규칙 이름**으로 찾는다(`__read_chk`와 래퍼 호출도 경로에서는 `read@<site>`이므로) |
+| `no_bound_check` | `site, arg_index` | 고정 op `bound_checks`(M2 추가, MCP 미노출): 인자의 **값** 슬라이스(LOAD의 포인터는 따라가지 않음)와 겹치는 조건 분기 중 `site`를 지배하는 것이 **없음**. 값이 매개변수에서 오면 호출자 쪽도 본다. 있으면 `mismatch`(actual = 그 분기들) |
+| `ret_distance` | `fn, buffer, distance` | `frame_layout`의 `ret_addr_offset - buffer.offset == distance` |
+| `fmt_nonconst` | `site, fmt_index` | `callsite_args(site)[fmt_index].origin != const` |
+| `path_reachable` | `from, to` | `callgraph`에서 `from → to` 경로 존재(깊이 상한) |
+
+- 결과: `verified | mismatch(actual) | unverifiable(why)`. `mismatch`만 기각 사유다. `unverifiable`은 등급을 낮춘다(2026-12-24, 7.2). 맞는 주장 타입이 없으면 주장 없이 `repro`만 낼 수 있다.
+- 피드백(`current.feedback`)은 `{from:"check", items:[{claim_id, result, actual, why}]}` 형태로, 다음 reason의 in.json에 들어간다.
+- 골든 테스트: 픽스처마다 (주장 → 기대 판정) 표를 `tests/golden/check_*.json`에 두고 고정. "일부러 틀린 주장"(크기·주소·인자 번호 어긋남)도 여기 들어간다(M2 완료 기준).
+
+### 9.6 emulate
+- 엔진: **`EmulatorHelper`** (M3 결정, `spikes/m3_emu.py`). 12.2에서 레지스터·메모리 읽기/쓰기, 단계 실행(f1 기준 32단계 0.03초), 쓰기 추적이 모두 된다. 외부 호출은 PC가 thunk/외부 함수 주소에 오면 Python 스텁을 실행하고 호출 규약대로 돌려준다. `PcodeEmulator`는 필요 없었다.
+- 초기 상태 규칙(M3): 여러 바이트 `value`는 `endian`이 없으면 **big-endian**(네트워크 순서). 진입 함수의 매개변수 레지스터는 디컴파일러의 저장 위치(`RDI:8`, `r0:4`, `Stack[0x4]:4`)로 정한다. 입력·힙·스택은 프로그램 최대 주소 위 16MiB 경계에 둔다.
+- 한계(M3): 진입 함수와 결함 함수가 **다른 바이너리**면 `not_emulatable`(f4). 등급을 낮춰 진행한다(E15).
+- 초기 상태: D-08 `input_format`에서 vh가 만든다.
+  - 입력 버퍼를 힙 영역(고정 기준 주소 `0x10000000`)에 `fields` 규칙으로 채움, `emu_args`대로 레지스터/스택 인자 설정.
+  - 스택 포인터는 고정 영역, 리턴 주소는 **보초값**(`0xdead0000` 계열, 아키텍처 정렬)으로 설정.
+- 스텁 (`stubs.py`): 외부 호출은 이름으로 가로채 처리.
+  - 의미 스텁: `memcpy/memmove/strcpy/strncpy/strcat/sprintf/strlen`(`_chk` 변형은 밀린 인자 위치대로, 포맷은 폭·정밀도 포함) — 실제로 메모리를 써서 넘침이 재현되게.
+  - 관찰 스텁: `system/popen/exec*` — 인자 문자열을 기록.
+  - 할당·탐색·변환: `malloc/calloc/realloc/strdup/strndup`, `memchr/strchr/strstr`, `strtol` 계열, `sscanf`(정수·`%s`·`%c`·`%[...]`), `strlcpy/strlcat`. `recv`는 `MSG_PEEK`이면 입력을 소비하지 않는다.
+  - 돌아오지 않는 함수(`NORETURN`: `exit`, `abort`, `__stack_chk_fail` 등, 상태가 0이 아닌 `error`): 그 자리에서 멈춘다(`stop.reason = exit`, `by`). 그 전에 스텁 없는 호출이 하나라도 있었으면 `not_emulatable`이다: 지어낸 반환값 0 때문에 끝났을 수 있어 가설을 기각할 근거가 못 된다.
+  - 그 밖: 반환 0, 호출 기록. 스텁 아닌 외부 호출이 `max_unstubbed`를 넘으면 `not_emulatable`.
+- 판정 (코드):
+  - `local_trigger` (M3 구현): (a) 스텁의 쓰기 범위가 결함 함수의 저장된 리턴 주소 슬롯을 덮음, (b) PC가 입력 바이트로 된 값이 됨, (c) `system/popen/exec*` 인자에 입력의 4바이트 이상 연속 구간이 그대로 있음(CWE-78), (d) printf 계열 포맷 포인터가 입력 버퍼 안을 가리킴(CWE-134), (f) 결함 지점의 `_chk` 호출이 대상 크기보다 많이 쓰려 함(`fortify_abort`: 실제 프로그램은 여기서 abort하므로 에뮬레이션도 멈춘다. 다른 지점이면 `stop.reason = exit`), (g) 리턴 주소까지 가지 않아도 쓰기가 **경계가 확실한** 대상을 벗어남(2026-12-24): 스택 카나리(`canary_overwrite`, 코드가 직접 쓴 경우 `stack_chk_fail`), 저장된 레지스터(`saved_reg_overwrite`), `malloc` 블록 끝(`heap_overflow`). 디컴파일러가 추정한 지역 버퍼 크기는 쓰지 않는다. AArch64·MIPS는 저장된 레지스터와 카나리를 보지 않고, 코드가 한 바이트씩 힙을 넘기는 것도 보지 못한다. (e) 에뮬레이션이 끝났을 때 슬롯 값이 진입 때와 달라졌고 입력 바이트가 있음. 슬롯은 결함 함수가 실행 중일 때만 감시한다(정상 복귀하면 그 스택은 재사용된다). (b)는 주소의 앞쪽 0바이트를 근거로 치지 않는다. 가설 지정 주소 쓰기(mem_write)는 에뮬레이션에서 보지 않는다: `marker.addr`는 뒤의 poc_writer가 정하므로 prove의 감시점이 확인한다(M5).
+  - `no_trigger`: 함수가 보초 리턴 주소로 정상 복귀했거나 스텝 상한 내 종료. 증거로 마지막 분기 주소들과 그 조건값을 남김 → reason 피드백.
+  - `not_emulatable`: 초기화 불가(필요 필드 누락), 결함 지점의 호출이 프로그램·에뮬레이션 메모리가 아닌 주소에 씀(초기 상태가 정하지 않은 포인터, 예: 버퍼가 호출자 프레임에 있음. 트리거도 기각 근거도 아니다), 트리거 없이 끝났지만 결함 지점에 닿기 전에 스텁 없는 호출이 있었음(지어낸 0 때문일 수 있다), 힙 블록을 넘겼지만 블록 크기가 지어낸 값에서 왔을 수 있음, 스텁 불가 외부 호출 과다, 지원 안 되는 명령.
+  - 빈 전역 변수(2026-12-24): 프로그램이 실행 중에 채우는 전역이 여기서는 비어 있다. 트리거 없이 끝났고 그런 전역을 읽었으면 값을 채운 상태로 최대 3번 다시 돌린다. 결함 지점이 더 많이 하면(트리거, 더 자주 도달, 더 많이 씀) `not_emulatable`이다. 채운 값은 지어낸 것이라 의심의 근거만 되고 `local_trigger`의 근거는 되지 못한다. 결과가 같으면 `no_trigger`를 유지한다.
+- 상한: `emu_max_steps`, `emu_timeout_s`.
+
+### 9.7 handoff
+`runs/<id>/<path_id>/handoff/handoff.json`:
+```json
+{ "target": {...}, "path": {...}, "hypothesis": {...},
+  "claims_verified": [...], "emulation": {...}, "grade_hint": null,
+  "runner": { "arch": "...", "mode": "native|qemu-user", "channel": "tcp",
+              "launch": {...}, "marker_rules": "11.5 요약 텍스트" } }
+```
+`runner`에는 아키텍처·mode·스냅샷 안 대상 경로만 넣는다. 인자·포트는 poc_writer가 정한다(11.7).
+- (M4) 내용은 별도 파일이 아니라 handoff 봉투 `body`(`handoff/a<k>/out.json`)에 둔다. `runner`에 `target_path`, `fixed_launch`, `marker_rules`(11.5 요약), `marker_addrs`(가설·검증된 주장에 나온 주소 목록, Q-07의 허용 집합)를 넣는다.
+- (M5) `claims_verified`의 각 항목에 reason이 쓴 `args`를 합친다. check 결과에는 값(오프셋, 크기, 주소)이 없어서 poc_writer가 무엇이 검증됐는지 알 수 없었다.
+- (M4) 단일 ELF의 샌드박스 안 경로는 `/target/<파일명>`이고 lib도 옆에 둔다($ORIGIN rpath 유지). 펌웨어는 `/target/<rootfs 기준 상대 경로>`.
+
+---
+
+### 9.8 coverage
+- 큐가 빌 때 한 번 돈다. "문제없음"과 "안 봤음"을 구별하는 것이 목적이며, 판정이나 경로 선택은 바꾸지 않는다.
+- 셈: 함수(전체/요약 있음/분석한 경로에 있음, thunk 제외), sink(전체/분석함), 경로(찾음/큐에 넣음/분석함), 간접 호출 수. `error`로 끝난 경로는 분석한 것으로 치지 않는다.
+- 분석하지 않은 sink마다 이유 하나: `error`(에이전트가 포기), `cut`(`max_paths`에 밀림), `limits`(닿지만 `max_depth` 초과), `uncalled`(추정 연결로도 부르는 곳이 없음: 죽은 코드이거나 실행 중에 정해지는 포인터), `no_input`(부르는 곳은 있지만 표시된 입력에서 닿지 않음).
+- 전체 목록은 `runs/<id>/coverage.json`, 집계는 state의 `coverage`와 `vh next`/`vh status`의 요약에 나온다. **이름 규칙으로 표시된 sink만 센다**: 직접 짠 복사 루프처럼 mark가 모르는 위험은 `complete: true`여도 남아 있을 수 있다.
+- **실측 (2026-12-23, LLM 없이 코드 단계만, 큐에 든 경로를 모두 분석한다고 가정)**: wget은 sink 223개 중 102개(`cut` 73, `uncalled` 39, `limits` 9), nginx는 223개 중 40개(`uncalled` 169, `no_input` 14)만 경로에 든다. nginx의 손실은 대부분 함수 포인터 호출이다.
+- **함수 복구와 추정 연결 뒤**: nginx는 함수 889개를 복구해 sink가 386개로 늘었고 354개에 경로가 있다(그중 154개는 `max_paths`에 밀림). wget은 84개를 복구, sink 282개 중 276개에 경로(76개는 밀림). 추정은 과대 근사라 실제로는 불리지 않는 연결이 섞인다.
+
+## 10. LLM 노드
+
+### 10.1 에이전트 정의 (`.claude/agents/*.md`)
+```markdown
+---
+name: reason
+description: ColdTrace reason node. Called only by the orchestrator when `vh next` says so.
+tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
+model: claude-opus-5-6   # 10.4 표. 모델 이름은 frontmatter에만 있고 vh 코드에는 없다
+effort: high               # reason만. frontmatter 지원 여부는 M2 프로브 (10.4)
+---
+(본문: 역할 3~5줄, 입력 파일 읽는 법, out.json 예시 하나, 하지 말 것. 짧게.)
+```
+- 화이트리스트는 지§6.4 그대로. **턴 상한**은 frontmatter `maxTurns`로 지정한다(지원 여부를 M2에서 확인. 미지원이면 본문에 적고 훅이 도구 호출 수를 세어 상한에서 차단).
+- 본문 원칙: 코드(스키마·훅·검증)가 막는 규칙은 본문에 반복하지 않는다(이전 프로젝트 인사이트 5). 출력 형식은 예시 하나로 보인다.
+
+### 10.2 입력 묶음 (`bundles.py` → `in.json`)
+| 에이전트 | in.json 내용 |
+|---|---|
+| summarize | 대상 함수 ID ≤ 8개(경로 순서), 각 `fn_hash`, 같은 바이너리의 기존 요약(경로 이웃 함수만), out 경로, `inputs` 목록 |
+| reason | 경로(`nodes, source, sink, shape, pivot`), 경로 위 함수 요약, `feedback`(있으면), 관련 기록 ≤ 5(12.3), 허용 주장 타입 목록과 각 args 예시, 이전 시도 out(있으면) |
+| dup_checker | handoff 요지, 벤더·제품·버전·프로그램 이름, `search`(13.4의 모드와 허용 이름). 함수·sink 이름과 문자열 단서는 `open`일 때만. `feedback`은 주지 않는다. **로컬 경로·사용자명은 vh가 빼고 넣는다** |
+| poc_writer | handoff, 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시) |
+| recorder | 해당 경로의 모든 봉투 경로 목록, vh가 복사한 최종 등급, 코드가 정한 `ended`(끝난 이유)와 `kb_key` |
+
+에이전트 호출 프롬프트는 "`<in.json 경로>`를 읽고 `<out.json 경로>`에 쓴 뒤 경로 한 줄만 답하라" 한 줄이다(Orchestrator 문맥 절약).
+
+### 10.3 summarize 캐시
+- 요약 필요 여부 = `kb/fn_summaries/<fn_hash>.json` 존재 여부. commit 시 vh가 이 경로로 저장.
+- M2 완료 기준 "같은 함수를 두 번 요약하지 않음"은 (a) 두 경로가 함수를 공유하는 픽스처에서 두 번째 summarize 입력에 그 함수가 없음, (b) 두 번째 run에서 summarize 노드가 생략됨(E07)으로 테스트한다.
+
+### 10.4 모델 배정과 라우팅 (D-17, 사용자 지시 2026-12-21)
+
+원칙: **깊은 추론이 필요한 노드만 Claude(reason은 Opus 5.6, effort high. dup_checker는 검색 때문에 Claude)**, 나머지는 **OpenCode Go의 DeepSeek v4.1 flash**.
+
+| 주체 | 모델 (`model:`) | effort | 이유 |
+|---|---|---|---|
+| reason | `claude-opus-5-6` (사용자 지시 2026-12-23, 처음엔 `claude-sonnet-5-5`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 파이프라인에서 유일하게 판단이 결과를 좌우하는 노드 |
+| summarize | `deepseek-v4.1-flash` | — | 디컴파일 결과를 사실 위주로 옮겨 적기. 취약 판단 금지 |
+| poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
+| dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
+| recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
+| Orchestrator(메인 세션) | `deepseek-v4.1-flash` | — | `vh next` → 에이전트 호출 → `vh commit` 반복뿐. `.claude/settings.local.json`의 `model`로 지정. Agent 도구 호출이 불안정하면 `claude-sonnet-5-5`로 올리는 것을 보고하고 묻는다 |
+
+**라우팅 구조** (이전 프로젝트 `~/projects/snitch`의 ADR 0019와 `infra/model_router.py`를 가져온다):
+- Claude Code는 서브에이전트마다 엔드포인트를 다르게 줄 수 없다(frontmatter에 base URL 칸이 없음). 그래서 세션 전체의 `ANTHROPIC_BASE_URL`을 로컬 라우터(`http://127.0.0.1:8787`)로 두고, 라우터가 **요청의 `model` 이름**으로 업스트림을 고른다.
+  - `claude-*` 또는 model 없음 → Anthropic (Claude Code 로그인 그대로 전달)
+  - 그 외(`deepseek-v4.1-flash`) → OpenCode Go Anthropic Messages 엔드포인트, 키는 `~/.config/snitch/opencode.key`(존재 확인됨). Claude Code의 인증 헤더는 OpenCode로 넘기지 않는다.
+- 파일: `infra/model_router.py`(234줄, 표준 라이브러리만) 복사. **`vh/` 밖에 둔다** → 2장의 "vh는 외부 네트워크를 쓰지 않는다" 정적 검사 범위를 그대로 유지. 라우터는 LLM 트래픽만 나르고 ColdTrace 데이터를 직접 보내지 않는다.
+- 기동: `SessionStart` 훅이 `infra/model_router.py --ensure`(포트의 `/_coldtrace_router` 확인 → 없으면 백그라운드 기동).
+- 설정: `.claude/settings.local.json`에 `env.ANTHROPIC_BASE_URL`, `model`. `ANTHROPIC_DEFAULT_*_MODEL` 별칭 매핑은 쓰지 않는다(별칭 `sonnet`은 Claude를 뜻하게).
+- 훅 추가 (13.2): Orchestrator가 Agent 호출에 `model`을 넘기면 차단(호출 시 `model`이 frontmatter보다 우선하므로 배정을 우회할 수 있다).
+
+**M2/M6 프로브로 확인할 것** (결과를 보고하고, 안 되면 묻는다):
+1. 서브에이전트 frontmatter의 `effort: high`가 실제 요청에 반영되는지(라우터 로그의 요청 본문으로 확인). 반영되지 않으면 대안을 보고.
+2. Claude Code 현재 버전에서도 Claude가 아닌 모델 이름이 그대로 요청에 실리는지(ADR 0019는 2026-12-14에 확인).
+3. **dup_checker의 WebSearch (M6 결정)**: DeepSeek 요청에서는 실제 검색이 되지 않았고(13.4), Claude에서는 URL이 돌아왔다. 사용자 결정으로 dup_checker를 Claude로 올렸다(처음 Opus 5.6, 이후 단순 검색이라 Haiku 5.5).
+
+**reason 모델 비교 (2026-12-23)**: 작은 x86_64 프로그램 8종(취약 5, 안전 3), 같은 요약, 이전 기록 없음, 옛 지침. Sonnet 5.5 24/24 정답, 형식 거절 35회 중 3회, run당 약 61초. DeepSeek v4.1 flash 18/19(사용자 지시로 중단), 거절 33회 중 13회, run당 약 269초. Opus 5.6(보강한 지침, 1회씩이라 직접 비교는 아님) 8/8, 거절·재시도 0회, run당 약 56초. DeepSeek의 오답 1건은 결함을 찾고도 형식 오류 3회로 `error`. 사용자 결정: reason은 Opus 5.6.
+
+**dup_checker Haiku 5.5 확인 (2026-12-23)**: 3건 모두 실제 검색(`live`)으로 `distinct`, 건당 44~68초. 2건은 `relevance` 300자 초과로 한 번씩 거절 → 지침에 제한을 적음.
+
+**M6 실측 (2026-12-23, 실제 세션)**: f3를 두 번 돌려 두 번째 run에서 summarize 생략(E07)과 관련 기록 주입(같은 함수, `no_issue`, 점수 7)을 확인. f1은 두 번째부터 E07, dup_checker `distinct`(같은 함수 이름·결함 유형의 공개 데모를 찾아 제품·길이 필드 차이로 구별). f4 `not_found`(질의 4건 모두 실제 검색). f2는 reason이 envelope 칸을 `envelope` 아래에 넣거나 텍스트 값을 hex로 쓰지 않아 두 경로 모두 `error` → 지침 예시·오류 문구·오류 누적으로 고쳤고, 재실행(`r20261223041306-0c40a1`)은 재시도 없이 gate1까지 도달.
+
+**D-19 Orchestrator 세션 분리 (M2)**: 라우터 주소와 Orchestrator 모델은 `.claude/orchestrator.settings.json`에만 두고 `bin/coldtrace`(→ `claude --settings … --model deepseek-v4.1-flash`)로 띄운 세션에만 적용한다. 같은 저장소에서 여는 개발 세션은 영향을 받지 않는다. 실행 스크립트는 라우터를 확인(`--ensure`, 포트 8788)하고 `COLDTRACE_MCP_TOKEN`을 내보낸다. MCP 토큰은 서비스를 다시 띄워도 바뀌지 않는다.
+
+**M2 실측 (2026-12-21, Claude Code 2.1.353)**:
+- Claude가 아닌 모델 이름(`deepseek-v4.1-flash`)이 요청에 그대로 실려 OpenCode로 간다(`unrecognized_model` 경고만).
+- 서브에이전트 frontmatter `effort`가 요청의 `output_config.effort`로 반영된다(임시 에이전트에 `low`를 주고 확인한 뒤 삭제).
+- Claude Code는 내부 보조 호출을 `claude-sonnet-5`(thinking 끔)로 따로 보낸다. 이것도 구독 사용량을 쓴다.
+- 알 수 없는 모델에 대해 Claude Code는 컨텍스트 창을 1M으로 가정한다(실제 창과 다르면 압축 시점이 어긋날 수 있음 — 후속 확인).
+- 파일 쓰기 허용 규칙은 `Write(...)`가 아니라 `Edit(...)`로 적어야 한다.
+
+**남는 위험** (ADR 0019에서 그대로 이어짐): 구독 로그인을 로컬 프록시로 중계하는 것이 구독 약관에 맞는지는 확인하지 않았다. 라우터가 죽으면 세션 전체가 멈춘다.
+
+---
+
+## 11. prove
+
+### 11.1 러너 선택
+- `mode`: 대상 arch == 호스트 arch(x86_64)면 `native`, 아니면 `qemu-user` (Q-09 해결). PE는 러너 없음 → `not_runnable` → E31.
+- **D-02 (샌드박스 기술)**: bubblewrap. 근거: 비특권으로 동작 실측(1장), 데몬 불필요, 마운트 분리로 조건 4를 구조적으로 강제 가능, 이전 프로젝트에서 같은 머신에서 써 봄. Docker는 사용 가능하지만 "같은 netns·다른 파일 시스템" 구성이 bwrap 중첩으로 충분하므로 쓰지 않는다.
+
+### 11.2 인터페이스 (`base.py`)
+```python
+class Runner(Protocol):
+    def prepare(self, target: TargetSpec) -> str: ...            # snapshot_id
+    def run(self, snapshot_id: str, poc: PocSpec, nonce: Nonce) -> Evidence: ...
+```
+- `snapshot_id = sha256(대상 파일들 + 러너 버전)`. 스냅샷은 `work/<바이너리명>/rootfs/`의 **읽기 전용** 디렉토리(펌웨어면 추출 rootfs, 단일 ELF면 바이너리 + 필요한 lib). 실행마다 그 위에 새 tmpfs 쓰기 층(`--tmpfs` + 필요한 경로 `--bind` 복사본)을 얹고 실행 후 버린다 → "매 실행 새 스냅샷"(조건 1).
+- `Evidence`: `{run_kind: trigger|benign, exit: {code?, signal?}, crash: {pc, regs, fault_addr, maps}?, marker: {type, found, value, where}, stdout_tail, stderr_tail, duration, snapshot_id, nonce_id}`.
+
+### 11.3 실행 구성 (한 번의 run)
+```
+host vh
+ └ bwrap(outer): --unshare-all(net=lo만) --die-with-parent --ro-bind snapshot /target --tmpfs /tmp
+                 --bind <marker_dir> /snitch_marker  (cmd_exec일 때만, 여기서만 보임)
+    └ driver.py
+       ├ gdb(-multiarch) --batch -x <명령파일>  →  대상 (native 직접 / qemu-user -g PORT)
+       │     SIGSEGV/SIGBUS/SIGILL/SIGABRT에서 멈추면 레지스터·fault 주소·maps·지정 메모리 덤프
+       └ bwrap(inner, PoC): --unshare-user --unshare-pid --unshare-ipc (net 공유)
+                 --ro-bind /usr /usr ... --tmpfs /tmp --bind <poc_out> /out
+                 python3 trigger.py      # /snitch_marker 없음 (1장 실험으로 확인)
+```
+채널 규약(PoC 코드가 지켜야 하는 것, poc_writer in.json에 명시):
+| channel | PoC가 하는 일 | driver가 하는 일 |
+|---|---|---|
+| tcp | `SNITCH_HOST:SNITCH_PORT`로 접속해 보냄 | 대상 기동 → 포트 열림 대기 → PoC 실행 |
+| file | `/out/input.bin` 작성 | PoC 먼저 실행 → 파일을 대상 인자 위치로 전달 |
+| argv / env | `/out/argv.json` / `/out/env.json` 작성 | PoC 먼저 → 대상 실행 시 반영 |
+| stdin | `/out/stdin.bin` 작성 | PoC 먼저 → 대상 stdin으로 |
+- (M4) 채널 세부: file은 `launch.argv` 안의 `@@`를 입력 파일 경로로 바꾸고 `@@`가 없으면 맨 뒤에 붙인다. argv는 `argv.json`의 문자열 목록을 `launch.argv` 뒤에 붙인다. env는 `env.json`을 대상 환경에 합치되 **`LD_*`·`QEMU_*`·`GDB*`·`SNITCH_*`는 모두 거부**(PoC가 공유 라이브러리를 /out에 두고 끼워 넣는 길을 막음). PoC 출력 파일은 링크를 따라가지 않고 읽는다(`O_NOFOLLOW`).
+- (M4) PoC 환경 변수: `SNITCH_NONCE`, `SNITCH_PC`(pc_control 유도값, 16진; 편의용이며 판정은 호스트가 nonce로 다시 계산), `SNITCH_HOST=127.0.0.1`, `SNITCH_PORT`, `SNITCH_CHANNEL`, `SNITCH_ARCH`.
+- 환경 변수 `SNITCH_NONCE`(16진 8자)는 **실행마다** 새로 준다(D-13: 지시서의 "시도마다"보다 강한 형태. 같은 시도 안 2회 trigger도 서로 다른 nonce). PoC는 nonce를 하드코딩하지 말고 환경 변수에서 읽어 표식 값을 계산해야 한다.
+- ASLR: 대상 실행에 `setarch -R`(native) 또는 qemu-user 고정 주소. 재현성 목적.
+- 시간 상한: 대상 기동 `prove_boot_timeout_s`, 실행 `prove_run_timeout_s`.
+
+### 11.4 driver.py
+샌드박스 안에서 도는 작은 표준 라이브러리 전용 스크립트. 하는 일: 대상·gdb 기동, 준비 대기, PoC 실행, 정지/종료 수집, `result.json`을 `/tmp/result`(호스트 bind)로 출력. **판정은 하지 않는다**. 판정은 호스트의 vh가 `result.json`과 표식 디렉토리를 읽어서 한다(조건 4).
+
+### 11.5 표식과 nonce (`marker.py`)
+| marker_type | 표식 값 유도 | 호스트 확인 |
+|---|---|---|
+| `pc_control` | `derive_pc(nonce, arch)`: 아키텍처별 "매핑되지 않을 기준 주소" + `(nonce & 정렬 마스크)`. 예) x86_64 `0x0000133700000000 | (n & 0xfffffff0)`, 32비트 `0x5a000000 | (n & 0x00fffffc)` | 크래시 PC == 유도값. x86_64에서 비정규 주소로 `ret`할 때 PC가 안 바뀌는 경우를 위해 "fault 명령이 ret이고 `[sp]` == 유도값"도 인정. 유도값이 크래시 시점 maps에 매핑돼 있으면 무효 |
+| `mem_write` | (M4 한계: 위치 고정 프로그램 `ET_EXEC`만. PIE·공유 라이브러리 주소는 `not_runnable`) 주소 = poc_writer의 `marker.addr`(6.3에서 handoff 주소로 제한), 값 = nonce 4바이트(대상 엔디안) | gdb가 정지 시점(크래시 또는 지정 중단점)에 그 주소를 읽어 대조 |
+| `cmd_exec` | 파일 `/snitch_marker/<nonce>` | 대상이 띄운 명령의 인자에 nonce가 있고(11.6), 실행 후 호스트의 marker_dir에 정확히 그 이름의 파일 존재. 다른 이름(이전 nonce 등)은 무효 |
+
+- nonce는 `secrets.token_hex(4)`, 발급 기록을 `runs/<id>/<path_id>/prove/a<k>/nonces.json`에 남김. 확인은 **그 실행에 발급한 nonce**와만 대조 → 이전 nonce 재사용은 자동 무효(M4 테스트).
+
+### 11.6 판정 알고리즘 (코드, 결정적)
+```
+trig = [run(trigger, fresh nonce) for _ in range(2)]
+ben  = run(benign, fresh nonce)
+if any(launch_error(r) for r in trig+[ben]):        -> launch_error   # 11.7, 재시도 대상
+if any(env_error(r) for r in trig+[ben]):           -> not_runnable
+c1 = all(marker_ok(r) for r in trig)                 # 2회 모두
+c2 = not marker_found(ben)                           # benign에 표식 없음 (benign의 '어떤' nonce 표식도 없어야)
+c3 = c1 and marker_type의 통제 조건 성립 (11.5)
+c4 = 표식이 대상 프로세스 쪽에서만 관찰 가능한 위치에서 확인됨 (구성상 참, 구성 검사로 판정: inner에 marker bind 없음)
+if c1 and c2 and c3 and c4:                         -> confirmed
+elif c4 and all(danger(r) for r in trig) and not danger(ben): -> danger_possible
+elif any(r.crash for r in trig):                     -> crash_only
+else:                                                -> failed
+```
+- **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 파일 경로 계열 CWE에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
+- **cmd_exec은 명령 실행이어야 한다 (2026-12-24)**: 대상이 띄운 프로그램의 명령줄에 nonce가 있어야 c3가 참이다(native는 gdb의 exec 감시, qemu-user는 strace 기록). 대상이 스스로 쓴 파일은 인정하지 않는다. uftpd에서 정상 업로드로 만든 표식이 `confirmed`가 된 일이 있었다.
+- benign이 크래시하면 판정은 바꾸지 않고 증거에 `benign_crashed: true` 경고를 남긴다.
+- `env_error`: 샌드박스·qemu·gdb·교차 sysroot 없음/오류처럼 재시도로 바뀌지 않는 것. 대상 자체의 크래시는 env_error가 아니다.
+- (M4 결정) **포트 대기 시간 초과와 준비 전 종료는 `launch_error`**로 판정한다. 이 절의 초안은 포트 대기 초과를 env_error로 적었지만 11.7("포트가 안 열린다 → PoC 쪽 오류")과 어긋나서 11.7을 따랐다. 피드백에 사유(`port_not_open` / `exited_before_ready`), 종료 코드, stderr 마지막 20줄, 실제로 열린 포트 목록을 넣는다.
+- (M4) 첫 실행에서 launch_error나 env_error가 나면 남은 실행은 하지 않는다(판정이 이미 정해짐).
+- (M4) c3 구현: pc_control은 유도값이 크래시 시점 maps에 없고, cmd_exec은 실행 전 표식 디렉토리가 비어 있었고, mem_write는 대상의 쓰기를 감시점으로 잡았으며, 세 실행의 nonce가 모두 다를 것. c4 구현: driver가 PoC와 같은 내부 샌드박스로 `/snitch_marker` 존재를 확인한 결과(false)와 내부 bwrap 인자에 표식 경로가 없다는 구성 검사.
+- (M4) prove도 방어적으로 `argv[0]`이 handoff의 `target_path`인지, launch env가 금지 목록에 걸리지 않는지 다시 보고, 어기면 실행 없이 `launch_error`.
+- 증거 묶음 `runs/<id>/<path_id>/prove/a<k>/evidence/`: `run-*.json`, `gdb-*.log`, `regs-*.txt`, `marker-*.json`, `poc/trigger.py`, `poc/benign.py`, `snapshot_id`, `summary.json`(poc_writer 피드백용 요약: verdict, 각 run의 신호·PC·표식 여부·stderr 마지막 20줄).
+
+### 11.7 대상 기동 설정 `launch` (D-18, 사용자 지시 2026-12-21)
+- **작업 디렉토리**: 대상별 폴더 `work/<바이너리명>/`. 그 아래 `rootfs/`(읽기 전용 기준본: 단일 ELF면 바이너리와 필요한 lib, 펌웨어면 추출 rootfs)와 `ghidra/`(D-06). 샌드박스 안에서 이 rootfs를 `/target`으로 묶고, 실행 때마다 쓰기 층을 새로 얹는다(조건 1). 대상의 cwd는 `/target/<바이너리가 있는 디렉토리>`.
+- **인자·포트는 poc_writer가 정한다.** poc_writer body에 아래 필드를 더한다. trigger와 benign은 **같은 launch**로 실행한다(음성 대조가 성립하려면 입력만 달라야 하므로).
+  ```json
+  "launch": { "argv": ["/target/usr/sbin/httpd", "-p", "8080", "-f"],
+              "env": { "HOME": "/tmp" }, "port": 8080, "ready": "port|delay", "why": "문자열 '-p <port>' 사용법과 bind() 인자에서" }
+  ```
+- **commit 검증 (코드)**: LLM이 정한 값이 판정을 오염시키지 못하게 막는다.
+  - `argv[0]`은 handoff의 대상 바이너리 경로여야 한다(셸·인터프리터·다른 실행 파일 금지).
+  - `env`에 `LD_PRELOAD`, `LD_AUDIT`, `QEMU_*`, `GDB*`, `/target` 밖을 가리키는 `LD_LIBRARY_PATH` 금지. **이유: 대상 프로세스에 코드를 끼워 넣어 표식을 대신 만들 수 있으면 조건 4가 깨진다.**
+  - `port`는 1~65535 정수. 샌드박스 netns 안 loopback이므로 밖으로 나가지 않는다.
+  - `argv`·`env` 값에 nonce를 넣는 것은 허용한다(argv·env 채널). 단 표식 확인은 11.5대로 대상 행위로만 한다.
+- **기동 실패의 처리**: LLM이 인자·포트를 잘못 짚으면 대상이 곧바로 종료하거나 포트가 안 열린다. 이것은 "실행 환경 문제"가 아니라 **PoC 쪽 오류**이므로 `not_runnable`과 구분해 `launch_error`로 판정하고, `failed`처럼 재시도(E25/E26)에 태운다. 증거 요약에 대상의 종료 코드·stderr 마지막 줄·실제로 열린 포트 목록을 넣어 다음 시도의 피드백으로 준다.
+- 사람이 고정하고 싶으면 `vh run --launch <file>`로 줄 수 있고, 그때는 poc_writer의 `launch`를 무시한다(픽스처 회귀 테스트용).
+
+### 11.8 실험실과 재현 (사용자 지시 2026-12-24)
+에뮬레이션과 증명이 모자란 부분을 코드 규칙으로 메우지 않고, **LLM에게 자유로운 실행 환경을 주고 활용법은 LLM이 정한다.** 남기는 제한은 세 가지뿐이다: 판정을 속일 수 있는 것, 정보가 새는 것, 컴퓨터를 해치는 것.
+- **도구 (reason, poc_writer)**: MCP 서버 `lab`(stdio, `vh/lab/server.py`)의 `sh`와 `request`. `vh`가 그 에이전트를 기다리는 동안에만 동작한다. ELF만 지원한다. 같은 경로의 두 에이전트는 `/lab`을 함께 쓴다.
+- **`sh(command, timeout_s, fresh)`**: bubblewrap 안의 기계 한 대에서 bash 명령을 실행한다. 기계는 명령 사이에도 켜져 있어(`vh/lab/agent.py`) 서버, tmux, gdb 세션이 이어진다. `fresh`면 새로 시작하고 `/lab`만 남는다. 네임스페이스를 모두 분리하고(loopback뿐) 호스트는 `/usr`만 읽기 전용으로 보인다. 안에서는 root이고 1024 아래 포트, chroot, 기본 `/etc`(사용자, 호스트 이름)를 쓸 수 있다. `CAP_SYS_ADMIN`은 없다(읽기 전용 연결을 풀 수 있다). 표식 디렉토리, `runs/`, `kb/`는 없다. 제한: 명령 하나 600초, 파일 하나 4GiB, 프로세스당 데이터 8GiB. 디스크 전체 사용량은 제한하지 않는다.
+- **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
+- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
+- **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
+- 실험실에서 그냥 본 것은 어떤 전이, 검증기, 판정도 읽지 않는다. 기록: 시도 폴더의 `lab_log.jsonl`.
+- **prove에 붙는 라이브러리** (`vh/lab/attach.py`): 대상의 DT_NEEDED를 따라가며, 시스템에 없고 배포판 공식 패키지(`pkgs/debs`)에 있으며 아키텍처가 같은 것만 코드가 고른다. handoff의 `runner.attached_libs`에 이름·경로·sha256을 적어 관문 1에서 보이고, prove가 해시를 다시 확인해 `/target/.attached`에 넣고 `LD_LIBRARY_PATH`에 더한다. 그 뒤 poc_writer가 받은 것도 같은 기준으로 고르고 prove 요약에 이름을 남긴다. LLM이 만들었거나 다른 곳에서 받은 파일은 들어가지 못하므로 조건 4가 유지된다. 펌웨어는 자기 라이브러리를 쓰므로 해당 없다. prove의 샌드박스에도 같은 기본 `/etc`가 읽기 전용으로 있다.
+- 받은 것은 `work/<바이너리명>/lab-<sha8>/pkgs`에 두어 같은 대상의 다음 경로와 run에서도 쓴다.
+
+---
+
+## 12. 외부 기억 (kb/)
+
+### 12.1 저장 형식
+지§8 레이아웃 그대로. `records` 한 건:
+```json
+{ "run_id":"...", "path_id":"...", "vendor":"...", "platform":"...", "product":"...", "version":"...",
+  "cwe":"CWE-121", "sink":"memcpy", "fn_hashes":["..."], "verdict":"rejected",
+  "stage":"check", "why":"c4 mismatch: bound check at srv!0x4012c8", "at":"..." }
+```
+vendor/platform이 없으면 `_unknown/_unknown/`.
+
+- (M6) `why`는 노드 산출물에서 **코드가** 조립한다(`vh/kb/records.py`): no_issue 근거, 불일치한 주장과 실제 값, 에뮬레이션 정지 사유, prove 요약, commit 오류. recorder가 쓴 `record`(환경·원인·재현 절차)는 **gate2 승인일 때만** 기록에 넣는다.
+
+### 12.2 쓰기 주체
+- 모든 kb 쓰기는 `vh/kb/store.py`를 거친다. LLM은 kb에 쓰지 못한다(훅, 13장).
+- recorder 반영안은 `runs/.../recorder/a1/out.json`에 쓰고(LLM이 쓸 수 있는 유일한 위치), commit 시 vh가 `kb/pending/<run_id>-<path_id>.json`으로 옮긴다. gate2 승인 시 vh가 `patterns/<vendor>/<platform>.json`에 병합(같은 `(cwe, sink, outcome)` 키는 횟수와 사례 목록만 늘림).
+- 반영안의 `vendor, platform, cwe, sink, outcome`은 코드가 정한다(`records.recorder_task`의 `kb_key`). recorder는 그대로 옮기고 commit이 대조한다. `outcome`: `confirmed`·`danger_possible` → `success`, `duplicate` → `known`(이미 공개된 결함, 실패가 아님), 나머지 → `failure`.
+
+### 12.3 관련 기록 선택 (`select.py`)
+점수 = `3·[fn_hash 겹침] + 2·[같은 sink] + 2·[같은 CWE(가설 전이면 sink 규칙의 CWE)] + 1·[같은 vendor] + 1·[같은 platform]`, 0점 제외, 동점은 최신순, 상위 5건. 한 건당 240자로 잘라 넣는다.
+- (M6) `error` 기록과 자기 자신은 뺀다. 모르는 값(null)끼리는 같다고 보지 않는다. 같은 run의 앞선 경로 기록은 포함한다. 결과는 reason `in.json`의 `task.related_records`에 넣고, 과거 판정은 이 경로의 근거가 아니라고 지침에 적는다.
+
+---
+
+## 13. 훅과 강제 장치
+
+### 13.1 구조 (D-15)
+- `.claude/settings.json`의 `PreToolUse`(matcher `*`)와 `PostToolUse`(WebSearch/WebFetch) 훅이 `python3 .claude/hooks/guard.py`를 부른다. 판정 로직은 `vh/hooks_policy.py`에 두고 `guard.py`는 입력 JSON을 넘기는 얇은 진입점이다 → 정책을 pytest로 직접 테스트.
+- 호출 주체 구분: 훅 입력의 `agent_type`/`agent_id`(서브에이전트 안에서만 존재)로 메인/서브에이전트를 가른다. **M5 첫 작업으로 Claude Code 실제 훅 입력에 이 필드가 오는지 프로브**한다. 없으면 대안(서브에이전트 transcript 경로로 구분)을 보고하고 묻는다.
+- 실패 시 기본값은 **차단**(fail-closed). 훅이 state를 읽지 못하면 막는다.
+
+- (M5 프로브 결과, Claude Code 2.1.353) `agent_type`과 `agent_id`는 서브에이전트 안의 호출에만 오고 메인 세션의 호출에는 없다. 서브에이전트는 결과를 돌려줄 때 내부 도구 `SubagentHandback`을 부르므로 허용한다.
+- (M5) 훅은 `.claude/settings.json`이 아니라 `.claude/orchestrator.settings.json`에 둔다(D-19: 개발 세션은 제외). **개발 세션에서는 훅이 관문을 막지 않는다.** 그쪽 방어는 `vh gate`의 TTY 요구와 확인 문자열이다.
+- (M5) Claude Code는 훅의 종료 코드 2만 차단으로 본다. `guard.py`는 모든 예외를 2로 끝내고, 훅 명령에도 `|| exit 2`를 붙여 Python 실행 실패까지 차단으로 만든다.
+
+### 13.2 규칙 → 구현
+| # (지§9) | 구현 |
+|---|---|
+| 1 관문 명령 | Bash 명령을 셸 토큰으로 파싱해 `vh gate`가 어디든(파이프·`;`·`$( )`·`sh -c` 안 포함) 나타나면 차단. 별개로 `vh gate approve|reject`는 **TTY가 아니면 거부**하고, 확인 문자열(`<run_id>/<path_id>`)을 직접 입력받는다 (D-14). |
+| 2 Write 범위 | 서브에이전트의 Write/Edit/NotebookEdit 대상 = `state.pending.out`과 **정확히 같은 경로**만 허용. 나머지(kb/, vh/, .claude/, state.json 포함) 전부 차단 |
+| 3 Orchestrator 제한 | 메인 세션: Bash는 `vh `로 시작하는 단일 명령만(관문 제외), `mcp__ghidra__*` 차단, Read는 `runs/**`의 json/md와 `AGENTS.md`만, bwrap/qemu/gdb 등 실행 차단 |
+| 4 지시 외 호출 | Agent(Task) 도구 호출의 `subagent_type`이 `state.pending.agent`와 같고 `status == awaiting_agent`일 때만 허용 |
+| 5 poc_writer Bash | 서브에이전트의 Bash는 전부 차단(지§6.4). reason과 poc_writer가 명령을 실행할 곳은 실험실의 `mcp__lab__sh`뿐이다(11.8) |
+| (M5) 1·3 구현 방식 | 금지어 찾기가 아니라 **허용 목록**: 메인의 Bash는 `vh <gate 아닌 하위 명령> <평범한 인자>` 한 줄과 정확히 맞을 때만 통과(따옴표·치환·리다이렉션·구분자 문자가 있으면 전부 거부). 목록에 없는 도구도 거부 |
+| 추가: 읽기 범위 (M5) | 서브에이전트의 Read = 자기 `in.json`, `out.json`, `envelope.inputs`의 파일만(지§6.4 표의 Read 괄호). recorder도 같다(2026-12-23 사용자 지시로 좁힘: run 폴더 전체를 열면 `nonces.json`과 다른 경로의 결과까지 보인다) |
+| 추가: 세션과 무관한 제한 (2026-12-23) | 에이전트 정의의 frontmatter `hooks`에도 같은 `guard.py`를 둔다. 개발 세션이나 `--agent`로 불러도 도구와 경로 제한이 적용되고, `vh`가 그 에이전트를 기다리는 중이 아니면 거부된다. 폴더를 신뢰한 경우에만 동작한다 |
+| 추가: 무관한 내용 차단 (2026-12-23) | 목적은 Context Rot 방지와 "실수를 애초에 못 하게 한다"이다. 접근 제한은 훅으로만 한다(운영체제 격리는 하지 않음). 서브에이전트는 `omitClaudeMd: true`로 Orchestrator용 `AGENTS.md`를 받지 않고, 정식 세션은 git 상태(`includeGitInstructions: false`), 사용자 개인 설정의 훅·플러그인(`--setting-sources project,local`), `.mcp.json` 밖의 MCP 서버(`--strict-mcp-config`)를 불러오지 않는다. 화면 설정(테마, 편집 모드 등)만 허용 목록으로 넘겨받고(`infra/session_settings.py`), 상태 줄은 사용자의 것 아래에 run 진행 한 줄을 더한다(`.claude/statusline.py`, 모델 문맥에는 들어가지 않는다) |
+| 추가: 호출 프롬프트 (M5) | Agent 호출의 프롬프트는 `vh next`의 `prompt`와 정확히 같아야 한다. Orchestrator가 해석이나 힌트를 끼워 넣지 못하게 하고, 정보는 파일로만 흐른다 |
+| 추가: 모델 우회 | Orchestrator의 Agent 호출에 `model` 인자가 있으면 차단 (10.4) |
+| 추가: 도구 화이트리스트 | 서브에이전트가 지§6.4 표 밖의 도구를 부르면 차단(frontmatter `tools:`의 이중 방어) |
+
+### 13.3 관문
+- `vh next`가 관문에서 `runs/<id>/<path_id>/<gate>/review.md`(사람이 볼 요약)와 그 sha256을 기록한다.
+- **설명 (2026-12-24, 사용자 지시)**: review.md의 앞부분은 무엇을 찾았는지 한국어로 설명하는 글이고(`vh/graph/explain.py`), `vh next`의 `explain`에도 같은 글이 들어간다. Orchestrator는 이것을 고치지 않고 보여 준다. 코드가 저장된 결과로 만들며, 버그 설명(`hypothesis.explanation`)과 교훈 설명(recorder의 `explanation`)만 LLM이 쓴 글을 인용으로 넣는다. 맞지 않는 주장, 꾸민 부분, 버그가 아니라 정상 기능으로 만들었을 수 있는 표식은 "주의해서 볼 점"에 코드가 적는다.
+- `vh gate approve gate1 --run R [--note]`: TTY 확인 → `decision.json {decision, note, review_sha256, at, user=getpass.getuser()}` 작성.
+- `vh next`는 `decision.json`의 `review_sha256`이 현재 review.md와 같을 때만 전이한다(본 것과 승인한 것이 같아야 함 — 이전 프로젝트 인사이트 9).
+- **세션 안에서 결정 (사용자 요청 2026-12-23)**: ColdTrace 세션의 입력창에 `accept` 또는 `reject`(`승인`, `거절`도 됨, 뒤에 이유를 붙일 수 있음)만 입력하면 `UserPromptSubmit` 훅이 활성 run의 대기 중인 관문에 `decision.json`을 쓴다(`vh/graph/gates.py`). 입력 전체가 그 형식일 때만 결정으로 본다. 대기 중인 관문이 없거나 이미 결정했으면 거부하고 이유를 보여 준다. 사람만 연다는 원칙은 그대로다: 이 이벤트는 백그라운드 에이전트의 완료 보고나 다른 세션의 메시지에도 발생하고 출처 칸이 없지만, 그런 글은 틀에 싸여 온다(에이전트가 `accept`라고만 답한 경우를 실측: `<task-notification>…`). 그래서 앞뒤에 아무것도 없는 입력만 인정한다. 다른 세션의 메시지는 실측하지 않았다. 메인 세션의 도구 허용 목록에는 프롬프트를 예약하거나 보내는 도구가 없다.
+- 다른 방법: 별도 터미널의 `vh gate`. Claude Code의 `!` 접두는 TTY가 없을 수 있으므로 쓰지 않는 것으로 안내.
+
+### 13.4 dup_checker 검색 실행 증거
+`PostToolUse` 훅이 dup_checker의 WebSearch/WebFetch 호출(질의·URL·결과 개수)을 `runs/<id>/<path_id>/dup_checker/a<k>/tool_log.jsonl`에 남긴다(훅 = vh 코드이므로 LLM 쓰기가 아님). commit 시:
+- `not_found`: `queries` ≥ 2이고 그 질의가 모두 tool_log에 있으며 각 결과 개수 기록이 있음.
+- `duplicate/distinct`: `evidence[].url`이 tool_log의 결과 또는 WebFetch URL에 있음.
+- 검색 질의에 사용자 이름·홈 경로·run 경로가 있으면 PreToolUse에서 차단. (M6) run ID, 파일 해시, 이메일 주소(메일링 리스트 보관소 때문에 URL 경로는 예외), WebFetch의 loopback·사설 주소·http(s) 아닌 URL도 막는다.
+- **검색 모드 `dup.search` (2026-12-23)**: 미공개 취약점의 내용이 검색어로 새지 않게 한다. 코드가 `in.json`의 `task.search`에 적고 PreToolUse 훅이 허용 목록으로 강제한다(모드를 읽지 못하면 거부).
+  - `names`(기본): 검색어의 모든 단어가 제품 이름(벤더·플랫폼·제품·버전·프로그램 이름), CVE/CWE/GHSA 번호·연도, 일반적인 버그 용어(`dup_rules.WORDS`) 중 하나여야 한다. 함수 이름, 문자열, 프로토콜 필드, 오프셋은 막힌다. WebFetch는 앞선 검색이 돌려준 URL이나 CVE 번호 페이지만 된다.
+  - `off`: 검색하지 않는다. `unverifiable`로 gate1에 간다.
+  - `open`: 단어 제한 없음(공개된 소프트웨어·결함 전용).
+  - 남는 노출: `names`에서도 "이 제품의 이런 종류 버그를 찾는다"는 사실과 바이너리 파일 이름은 나간다. 이것도 안 되면 `off`를 쓴다. 이 설정은 웹 검색만 다룬다: 모델 제공자에게 가는 프롬프트는 그대로다.
+- `evidence[].same_defect`: 바로 이 결함을 다룬 페이지인가. `duplicate`는 하나 이상, 나머지는 하나도 없어야 한다. 기록의 `known:`에는 `true`인 URL만 적는다.
+- (M6 프로브) DeepSeek에서 WebSearch는 오류가 아니라 **학습 지식으로 쓴 글을 성공 응답으로** 돌려준다(결과 목록 없음). 그래서 tool_log에 `live`(실제 결과 목록이 있었는가, WebFetch는 HTTP 200)를 남기고, `live`가 아닌 검색은 `not_found`와 근거로 인정하지 않는다. `status`와 무관하게 `queries`에는 실제로 실행한 질의만 적을 수 있다.
+
+---
+
+## 14. Orchestrator와 CLI
+
+### 14.1 AGENTS.md (요지, 20줄 이하 목표)
+- (2026-12-23) 다른 LLM 도구도 읽는 표준 이름 `AGENTS.md`를 쓴다. Claude Code는 `CLAUDE.md`가 없을 때 이 파일을 읽으므로, 이 폴더나 상위 폴더에 `CLAUDE.md`나 `CLAUDE.local.md`를 만들지 않는다.
+- 너는 Orchestrator다. 반복: `vh next` → `call_agent`면 그 에이전트를 `in/out` 경로로 호출 → `vh commit <agent>` → 다시 `vh next`. `await_gate`면 멈추고 `explain`의 글을 그대로 보여 준다. `ask_user`·`end`·`error`면 멈추고 출력 JSON을 그대로 보여 준다.
+- (M5, 2026-12-23 수정) 순서: `bin/coldtrace <바이너리>` 하나로 `vh run`, 세션 기동, 루프 시작까지 한다. 인자 없이 켜면 현재 run을 이어가고, 끝난 run뿐이면 빈 창으로 열려 사용자가 바이너리 경로를 말할 때까지 기다린다(`vh run`은 세션 안에서 돈다. Ghidra 서비스는 같은 포트·토큰으로 다시 뜨고 상태가 없어 MCP 연결이 유지된다). Claude Code는 시작할 때 한 번만 MCP에 연결하므로, 실행 스크립트가 `vh next`(코드 노드만 실행)와 `vh ghidra start`로 서비스를 먼저 띄운다. 이 순서가 아니면 reason이 Ghidra 없이 요약만 보고 가설을 쓴다(M5 실측).
+- 바이너리·산출물 내용을 읽고 판단하지 않는다. 결과를 요약하거나 해석하지 않는다.
+- (불변 원칙 한 줄 요약 9개)
+
+### 14.2 명령
+지§10 그대로 + 다음 옵션:
+- `vh run <path> [--vendor --platform --product --version] [--target <내부경로>] [--launch <launch.json>] [--force-switch]`
+- 모든 명령은 stdout에 한 줄 JSON, 종료 코드 0(정상)/1(거부·실패)/2(사용법 오류).
+- `vh status`: `{node, status, pending, queue_len, results_by_verdict, last_transitions:[5]}`.
+
+---
+
+## 15. 설정 (`coldtrace.toml`)
+
+```toml
+[ghidra]
+install_dir = "/opt/tools/ghidra_12.2_PUBLIC"
+mcp_port = 18765
+ingest_timeout_s = 1800
+decompile_max_chars = 20000
+decompile_timeout_s = 60
+mcp_max_chars = 12000
+slice_depth = 4
+
+[run_script]
+timeout_s = 30
+max_out = 8000
+
+[graph]
+N_CHECK = 2
+N_EMU = 2
+N_PROVE = 3
+commit_retries = 2
+
+[enumerate]
+max_depth = 8
+up_depth = 2
+max_paths = 200
+only_sink = ""
+weights = { risk = 0.35, exposure = 0.25, length = 0.25, nocheck = 0.15 }
+
+[mark]
+wrapper_max_bytes = 256
+
+[emulate]
+max_steps = 200000
+timeout_s = 60
+max_unstubbed = 8
+
+[dup]
+search = "names"
+
+[lab]
+max_timeout_s = 600
+max_out = 20000
+fetch = true
+repro_timeout_s = 180
+
+[prove]
+boot_timeout_s = 20
+run_timeout_s = 30
+```
+설정 파일의 sha256을 state에 기록한다(같은 입력 = 같은 경로의 "입력"에 설정이 포함되므로).
+
+---
+
+## 16. 테스트와 평가
+
+### 16.1 픽스처 (`tests/fixtures/`)
+소스·Makefile·빌드된 바이너리를 **모두 커밋**한다(D-16: 컴파일러가 바뀌어도 골든이 흔들리지 않게). 빌드 플래그 고정: `-O0 -fno-stack-protector -no-pie -z execstack 없음 -g0`, strip 판과 비strip 판 둘 다.
+
+| ID | 내용 | 기대 |
+|---|---|---|
+| `f1_stack` | x86_64 TCP 서버. `recv` → `handle()` → `parse_tlv()`에서 패킷의 길이 필드로 64바이트 스택 버퍼에 `memcpy` (CWE-121) | 큐 상위, hypothesis + 전부 verified, `local_trigger`, `confirmed(pc_control)` |
+| `f2_cmdinj` | x86_64. `getenv("QUERY_STRING")` → 파라미터 추출 → `snprintf` → `system` (CWE-78) | `local_trigger`, `confirmed(cmd_exec)` |
+| `f3_safe` | f1과 같은 구조에 `if (len > sizeof buf) return -1` | `no_issue` 또는 check 기각, emulate까지 가면 `no_trigger` |
+| `f4_multibin` | 실행 파일 `srv4`가 `recv` 후 `libparse.so`의 `parse_name()` 호출, 그 안에서 `strcpy` 오버플로 | 경계를 넘는 경로(`srv4!… → libparse.so!…`)가 큐에 있음 |
+| `f6_table` | x86_64, strip. 입력을 함수 표로만 부르는 처리 함수 둘(하나는 CWE-121, 하나는 안전) | 함수 복구 후 두 경로 모두 추정 연결로 큐에 있음 |
+| `f9_state` | x86_64. 실행 중에 채워지는 전역에 결과가 달린 함수, 카나리·힙만 넘는 함수, 전역과 무관하게 안전한 함수 | emulate가 `not_emulatable` / `local_trigger` / `no_trigger`로 구분 |
+| `f5_arm_stack` | f1을 `arm-linux-gnueabihf-gcc`로 | qemu-user 러너 확인(M4 확장) |
+
+- 사람이 쓴 PoC(M4): `tests/fixtures/poc/` — `f1_good.py`, `f1_crash_only.py`, `f1_benign_marks.py`(benign에서도 표식), `f1_stale_nonce.py`(이전 nonce 하드코딩), `f2_poc_writes_marker.py`(PoC 프로세스가 직접 `/snitch_marker`에 쓰려 함 → 실패해야 함).
+- MIPS 픽스처는 **보류**(Q-10: 크로스 컴파일러 설치를 에이전트 완성 뒤로 미룸). qemu-user 경로는 `f5_arm_stack`으로 먼저 확인한다.
+
+### 16.2 테스트 계층
+| 계층 | 대상 | Ghidra 필요 |
+|---|---|---|
+| unit | ids, jsonio, state 잠금, 스키마, edges guard, effects, mark 규칙, enumerate 순위(가짜 program.json), check 검증기(가짜 RPC), marker 유도, hooks_policy | 아니오 |
+| golden | 전이 시나리오(E01~E33 전 행), enumerate 큐, check 판정표 | 아니오(전이·check) / 예(큐 생성) |
+| integration (`-m ghidra`) | ops, ingest, mark/enumerate on fixtures, emulate | 예 |
+| sandbox (`-m sandbox`) | prove 5종 | 아니오(bwrap·gdb·qemu 필요) |
+| e2e (`-m e2e`, 수동) | Claude Code 세션으로 f1 confirmed | 예 |
+
+- **전이 커버리지 테스트**: 모든 시나리오 테스트가 끝난 뒤 history의 `edge` 집합이 `EDGES`의 id 집합과 같은지 단언(지§12 M0 완료 기준 "모든 행이 테스트로 덮임"을 기계적으로 확인).
+- **상호 배타 테스트**: 각 노드에 대해 body 값의 조합(열거 가능한 enum·경계 횟수)을 전수로 넣어 참인 guard가 정확히 하나인지 확인.
+
+### 16.3 `vh eval`
+- `eval/cases/<case_id>/case.json` (지§11 형식, 주소는 D-04).
+- 단계별 채점: `in_queue(rank)`, `reason_hypothesis`, `check`, `emulate`, `prove` 각각 `pass|fail|skip(앞 단계 실패)`. 리포트는 `eval/reports/<at>.json`과 표 형태 텍스트. 실패 열이 "처음 실패한 노드"를 바로 보여 준다.
+- (M7 구현) **읽기 전용 채점기**다. vh는 LLM을 부르지 않고 관문은 사람만 열므로, run을 시작하지 않고 이미 있는 run을 바이너리 해시로 찾아 채점한다. 기준은 가장 최근 run, 이전 run은 `earlier`에 요약. 위 세 값 외에 `wait`(아직 안 감), `n/a`(안전 경로가 올바르게 끝남), `info`(expect에 없는 단계의 값)를 쓴다. `first_fail`은 채점 단계가 아닌 노드(summarize, poc_writer 등)가 포기한 경우에도 그 이름을 적는다. `expect`에 `reason`을 추가했고 값은 배열도 된다. 등록 절차는 `docs/eval-cases.md`.
+- 픽스처 case 5개는 M7에서 등록. 실제 사례 디렉토리는 **빈 자리(README만)**로 둔다(지§11).
+
+---
+
+## 17. 마일스톤별 산출물과 완료 판정
+
+| M | 산출물 | 완료 판정(자동 테스트) | 사람에게 보고할 것 |
+|---|---|---|---|
+| M0 | 패키지, cli, config, ids, jsonio, state, schemas(봉투·state·노드 body 골격), edges/effects/runner, 가짜 노드, replay | 전이 커버리지 = 100%(E01~E33, E33a~e 각각), 상호 배타 테스트, replay 일치 | 전이 표 커버리지 출력 |
+| M1 | 스파이크 보고서 `docs/spike-m1.md`, service/rpc/ops(emulate 제외)/mcp_server, classify/ingest/mark/enumerate, 픽스처 f1~f4 | f1·f2·f4 정답 경로가 큐 상위 3위 안, 같은 입력 2회 → 같은 큐(골든), f4 크로스 바이너리 경로 존재 | 잠금 동작, pyghidra-mcp 재사용 여부와 근거, MCP 헤더 토큰 가능 여부 |
+| M2 | 에이전트 3개(summarize, reason은 실제 / 나머지는 자리), check_types, check, 피드백 루프 | 골든 check 판정표, 틀린 주장 탐지, 요약 캐시 재사용 | 실제 LLM으로 f1·f3 실행 결과 |
+| M3 | emulate, stubs | f1 `local_trigger`, f3 `no_trigger`, f2 `local_trigger` | 엔진 선택 근거 |
+| M4 | sandbox 전부, prove | 16.1의 사람 PoC 5종 기대 판정 | 샌드박스 구성 검사 결과 |
+| M5 | poc_writer, gate, hooks | f1 E2E confirmed(관문 승인만), 훅 우회 테스트(관문 명령 변형 10종, kb 쓰기, 비지시 Agent 호출, 서브에이전트 Bash) 전부 차단 | 훅 입력 필드 프로브 결과 |
+| M6 | WebSearch 프로브, dup_checker, recorder, kb 반영, select | 2번째 run에서 summarize 생략 + 관련 기록 주입 확인 | 프로브 결과(동작 안 하면 질문) |
+| M7 | evalh, 사례 등록 문서 `docs/eval-cases.md` | 픽스처 전체 리포트 생성 | 리포트 |
+
+각 마일스톤 끝에 `pytest` 전체 결과(통과/실패 수, 건너뛴 마커)를 그대로 보고하고 승인을 기다린다.
+
+---
+
+## 18. 결정 기록
+
+### 18.1 지§14 질문 (2026-12-21 답변)
+| Q | 질문 | 결정 |
+|---|---|---|
+| Q-11 | 개발 환경 | 1장 실측값: Python 3.13(uv), Ghidra 12.2 `/opt/tools/ghidra_12.2_PUBLIC`, JDK 25 |
+| Q-08 | 서브에이전트 모델 | (2026-12-23 변경: reason `claude-opus-5-6`, dup_checker `claude-haiku-5-5`) reason만 `claude-sonnet-5-5` effort high, 나머지와 Orchestrator는 OpenCode Go `deepseek-v4.1-flash`, 로컬 라우터 (10.4, D-17) |
+| Q-09 | 1차 러너 | x86_64 native, 그 외 qemu-user, 둘 다 gdb 증거 수집 (11.1) |
+| Q-12 | 저장소 | `~/projects/coldtrace` 루트, 로컬 git 이력만. 원격 push 보류 |
+
+### 18.2 지시서의 공백 (2026-12-21 답변: 모두 제안대로)
+| Q | 공백 | 결정 | 반영 |
+|---|---|---|---|
+| Q-01 | prove `not_runnable`의 행선지 | `prove → recorder` | E31 |
+| Q-02 | gate2 거절의 행선지 | `gate2 → enumerate`, 반영안은 `kb/pending/rejected/` | E32 |
+| Q-03 | 미요약 함수 8개 초과 | 안 A: `summarize → summarize` | E30 |
+| Q-04 | 스키마 검증 3회 실패 | 경로를 `error`로 기록, `→ enumerate` | E33a~e |
+| Q-05 | 대상 실행 파일 모호 | `classify → END(ask_user)`, 사람이 `--target`으로 새 run | E29 |
+| Q-06 | 대상 기동 설정 | 작업 디렉토리 `work/<바이너리명>/`, 인자·포트는 poc_writer 판단 + 코드 검증 | 11.7, D-18 |
+| Q-07 | `mem_write` 확인 주소 | poc_writer에 `marker.addr` 추가, handoff 주소로 제한 | 6.3, 11.5 |
+| Q-10 | MIPS 크로스 컴파일러 | **보류**. 에이전트 완성(M0~M7) 우선 | 16.1 |
+
+### 18.3 이 명세의 구현 결정 (2026-12-21 승인)
+D-01 Python 3.13 · D-02 bwrap 샌드박스 · D-03 `coldtrace.toml` · D-04 주소 형식 `<프로그램>!0x…` · D-05 `fn_hash` · D-06 Ghidra 프로젝트 위치·재사용 · D-07 MCP를 HTTP로 · D-08 `input_format` 구조체 · D-09 no_issue/rejected 기록은 gate2 없이 · D-10 pyghidra-mcp 재사용은 M1 스파이크로 확정 · D-11 경로 모양 down/updown · D-12 주장 타입 7개 · D-13 nonce 실행마다 · D-14 관문 TTY 요구 · D-15 훅 단일 진입점 · D-16 픽스처 바이너리 커밋 · D-17 모델 라우팅 · D-18 `launch` · D-19 Orchestrator 세션 분리 · D-20 자유 메모 전달
+
+### 18.4 구현 중 확인해서 보고할 것 (스파이크·프로브)
+| 시점 | 항목 | 안 될 때 |
+|---|---|---|
+| M1 | Ghidra 프로젝트 잠금, 읽기 전용 객체 동작, 디컴파일러 변경 여부 (8.2) | 보고 |
+| M1 | pyghidra-mcp를 같은 프로세스에 붙일 수 있는가 (D-10) | 자체 구현 |
+| M1 | http MCP 헤더의 환경 변수 치환 (8.1) | loopback만, 보고 후 결정 |
+| M2 | frontmatter `effort: high` 반영 (10.1, 10.4) | **확인됨** (`output_config.effort`) |
+| M2 | Claude가 아닌 모델 이름이 그대로 요청에 실리는가 (10.4) | **확인됨** |
+| M3 | P-code 에뮬레이터 API 선택 (9.6) | **`EmulatorHelper`** |
+| M4 | 샌드박스 구성: 중첩 bwrap 안에서 `/snitch_marker` 비가시, bwrap 안 ptrace(gdb), `--tmp-overlay` 쓰기 층, qemu-user gdbstub(유닉스 소켓)·maps·siginfo (11.3) | **확인됨** (테스트 `test_m4_prove.py`가 실행마다 재확인) |
+| M5 | 훅 입력에 `agent_type`/`agent_id`가 오는가 (13.1) | **확인됨** (서브에이전트 호출에만 있음) |
+| M6 | DeepSeek 요청에서 WebSearch가 URL을 돌려주는가 (10.4) | **안 됨** → dup_checker를 Claude로 (사용자 결정, 현재 Haiku 5.5) |

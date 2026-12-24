@@ -1,0 +1,363 @@
+"""Graph runner: run / next / commit / replay / status, and gate decisions (SPEC 7.4, 7.5, 6.4, 13.3).
+
+`vh next` runs code nodes until it reaches an LLM node, a gate or END, and prints one instruction.
+All transitions go through effects.step(); all state writes go through state.transaction().
+"""
+from __future__ import annotations
+
+import copy
+import json
+import shlex
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from vh import schemas
+from vh.graph import explain
+from vh.graph.edges import AGENT_NAME, LLM_NODES, NODE_KIND, GraphError
+from vh.graph.effects import step
+from vh.graph.gates import Refused, write_decision
+from vh.graph.state import (Layout, StateLocked, active_run, load, new_state, scope_of, set_active,
+                            transaction)
+from vh.hooks_policy import agent_prompt
+from vh.ids import new_run_id, utc_now
+from vh.jsonio import dumps, read_json, sha256_file, write_json, write_text
+from vh.kb import records, store
+from vh.nodes import REGISTRY, CodeNode, NodeContext, prepare_agent
+from vh.nodes import bundles, dup_rules, poc_rules
+from vh.sandbox.base import env_violations
+
+FINISHED = ("done", "failed", "ask_user")
+
+
+# ---- helpers ------------------------------------------------------------------------------------------------------
+def run_config(layout: Layout, run_id: str) -> dict[str, Any]:
+    """Settings frozen at `vh run`, so replay and later commands see exactly what the run started with."""
+    return read_json(layout.run_dir(run_id) / "config.json")
+
+
+def _alloc(s: dict[str, Any], scope: str, node: str) -> int:
+    key = f"{scope}/{node}"
+    s["counters"][key] = s["counters"].get(key, 0) + 1
+    return s["counters"][key]
+
+
+def _envelope(s: dict[str, Any], node: str, scope: str, k: int, body: dict[str, Any]) -> dict[str, Any]:
+    return {"schema": f"snitch/{node}/v1", "node": node, "run_id": s["run_id"], "path_id": scope, "attempt": k,
+            "inputs": [], "body": body, "note": {"reasoning": "", "rejected": [], "open_questions": []}}
+
+
+def _run_tasks(layout: Layout, s: dict[str, Any], body: dict[str, Any], tasks: list[dict[str, Any]]) -> None:
+    for t in tasks:
+        store.execute(layout, records.enrich(layout, s, t, body) if t["op"] == "record" else t)
+
+
+def _node_name(name: str) -> str:
+    node = name.replace("-", "_")
+    if node not in NODE_KIND:
+        raise Refused(f"unknown node '{name}'")
+    return node
+
+
+def _summary(s: dict[str, Any]) -> dict[str, Any]:
+    by = Counter(r["verdict"] for r in s["results"])
+    return {"end_reason": s.get("end_reason"), "paths_done": len(s["results"]), **dict(sorted(by.items())),
+            **({"coverage": s["coverage"]} if s.get("coverage") else {})}
+
+
+# ---- vh run -------------------------------------------------------------------------------------------------------
+def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[str, Any] | None = None,
+               force_switch: bool = False) -> dict[str, Any]:
+    binary = Path(binary)
+    if not binary.is_file():
+        raise Refused(f"not a file: {binary}")
+    active = active_run(layout)
+    if active and not force_switch and layout.state_file(active).is_file():
+        st = load(layout, active)
+        if st["status"] not in FINISHED:
+            raise Refused(f"run {active} is still {st['status']}; finish it or pass --force-switch")
+    sha = sha256_file(binary)
+    now = datetime.now(timezone.utc)
+    run_id = new_run_id(sha, now)
+    for bump in range(1, 61):  # same binary twice within a second (e.g. re-run with --target): next free second
+        if not layout.run_dir(run_id).exists():
+            break
+        run_id = new_run_id(sha, now + timedelta(seconds=bump))
+    else:
+        raise Refused("could not allocate a run id")
+    meta = dict(meta or {})
+    target = {"sha256": sha, "input_path": str(binary.resolve()),
+              **{k: meta.get(k) for k in ("vendor", "platform", "product", "version")},
+              "target_hint": meta.get("target"), "launch": meta.get("launch")}
+    init = new_state(run_id, target, cfg["_sha256"])
+    layout.run_dir(run_id).mkdir(parents=True)
+    write_json(layout.run_dir(run_id) / "config.json", cfg)
+    write_json(layout.run_dir(run_id) / "state.initial.json", init)
+    with transaction(layout, run_id, cfg["state"]["lock_timeout_s"], create=init) as t:
+        t.state, _, _ = step(t.state, "START", {}, cfg, at=utc_now())
+    set_active(layout, run_id)
+    return {"run": run_id, "action": "created", "node": "classify"}
+
+
+# ---- gates --------------------------------------------------------------------------------------------------------
+def gate_command(layout: Layout, gate: str, run_id: str, decision: str = "approve") -> str:
+    """Works when pasted into any terminal: `vh` is on PATH only inside bin/coldtrace sessions."""
+    return f"cd {shlex.quote(str(layout.root.resolve()))} && .venv/bin/vh gate {decision} {gate} --run {run_id}"
+
+
+REVIEW_DETAILS = "\n---\n\n# 자료 원문\n"  # before it: the explanation for the human; after it: the stored outputs
+
+
+def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
+    cur = s["current"]
+    pid = cur["path_id"]
+    outs = {n: read_json(p)["body"] if (p := bundles.latest_out(layout, s["run_id"], pid, n)) else None
+            for n in ("handoff", "dup_checker", "poc_writer", "prove", "recorder")}
+    parts = [explain.text(gate, cur, outs), REVIEW_DETAILS, f"# {gate} — run {s['run_id']} / {pid}", "",
+             f"- path: {' -> '.join(cur['path'].get('nodes', []))}",
+             *[f"- GUESSED call through a function pointer, not proven: {g['caller']} -> {g['callee']} ({g['via']} at "
+               f"{g['site']})" for g in cur["path"].get("guessed") or []],
+             f"- final grade so far: {cur.get('final_grade')}", f"- grade hint: {cur.get('grade_hint')}", ""]
+    show = ("handoff", "dup_checker") if gate == "gate1" else ("handoff", "poc_writer", "prove", "recorder")
+    for node in show:
+        p = bundles.latest_out(layout, s["run_id"], pid, node)
+        if p is not None:
+            parts += [f"## {node} ({layout.rel(p)})", "```json", dumps(read_json(p)["body"]).rstrip(), "```", ""]
+    parts += ["## decide", "", "In the ColdTrace session type `accept` or `reject` (a reason may follow), "
+              "or in your own terminal:", "", *(f"    {gate_command(layout, gate, s['run_id'], d)}"
+                                                         for d in ("approve", "reject")), ""]
+    return "\n".join(parts)
+
+
+# ---- vh next ------------------------------------------------------------------------------------------------------
+def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None = None,
+          prepare: Any = None) -> dict[str, Any]:
+    """`registry`/`prepare` are for tests; the CLI always uses the real nodes and service preparation."""
+    if registry is None:
+        registry, prepare = REGISTRY, prepare_agent
+    cfg = run_config(layout, run_id)
+    with transaction(layout, run_id, cfg["state"]["lock_timeout_s"]) as t:
+        s = t.state
+        if s["status"] == "failed":
+            s["status"] = "running"  # re-run the node that failed
+        out: dict[str, Any]
+        while True:
+            n = s["node"]
+            if n == "END":
+                out = {"action": "end", "summary": _summary(s)}
+                if s["status"] == "ask_user":
+                    cls = bundles.latest_out(layout, run_id, "_run", "classify")
+                    cand = read_json(cls)["body"].get("candidates", []) if cls else []
+                    out = {"action": "ask_user", "question": "Which executable is the target? Start a new run "
+                           "with: vh run <path> --target <one of the candidates>", "options": cand}
+                break
+            kind = NODE_KIND[n]
+            scope = scope_of(s, n)
+            if kind == "code":
+                k = _alloc(s, scope, n)
+                d = layout.node_dir(run_id, scope, n, k)
+                ctx = NodeContext(layout, run_id, copy.deepcopy(s), cfg, scope, k, d)
+                try:
+                    body = registry[n](ctx)
+                except Exception as exc:  # a node failure stops the run visibly; it never picks an edge
+                    write_json(d / "error.json", {"node": n, "error": f"{type(exc).__name__}: {exc}"})
+                    s["status"] = "failed"
+                    out = {"action": "error", "node": n, "error": f"{type(exc).__name__}: {exc}"}
+                    break
+                write_json(d / "out.json", _envelope(s, n, scope, k, body))
+                s, _, tasks = step(s, n, body, cfg, body_ref=layout.rel(d / "out.json"), at=utc_now())
+                _run_tasks(layout, s, body, tasks)
+                continue
+            if kind == "llm":
+                p = s.get("pending")
+                if not p or p.get("kind") != "agent" or p.get("agent") != n:
+                    k = _alloc(s, scope, n)
+                    d = layout.node_dir(run_id, scope, n, k)
+                    inj = bundles.build(layout, s, n, k, d / "out.json", cfg)
+                    write_json(d / "in.json", inj)
+                    p = {"kind": "agent", "agent": n, "in": layout.rel(d / "in.json"),
+                         "out": layout.rel(d / "out.json"), "dir": layout.rel(d), "attempt": k, "commit_tries": 0}
+                    s["pending"] = p
+                if prepare is not None:
+                    try:
+                        prepare(layout, s, cfg, n)
+                    except Exception as exc:  # noqa: BLE001 - e.g. the Ghidra service failed to start
+                        out = {"action": "error", "node": n, "error": f"prepare {n}: {type(exc).__name__}: {exc}"}
+                        break
+                s["status"] = "awaiting_agent"
+                out = {"action": "call_agent", "agent": AGENT_NAME[n], "in": p["in"], "out": p["out"],
+                       "prompt": agent_prompt(p["in"], p["out"]), "retry": p["commit_tries"], "then": f"vh commit {AGENT_NAME[n]} --run {run_id}"}
+                break
+            # gate
+            p = s.get("pending")
+            if not p or p.get("kind") != "gate" or p.get("gate") != n:
+                k = _alloc(s, scope, n)
+                d = layout.node_dir(run_id, scope, n, k)
+                write_text(d / "review.md", _review_text(layout, s, n))
+                p = {"kind": "gate", "gate": n, "dir": layout.rel(d), "attempt": k,
+                     "review": layout.rel(d / "review.md"), "review_sha256": sha256_file(d / "review.md")}
+                s["pending"] = p
+            dec_file = layout.abs(p["dir"]) / "decision.json"
+            problem = None
+            if dec_file.is_file():
+                dec = read_json(dec_file)
+                if dec.get("review_sha256") == p["review_sha256"] == sha256_file(layout.abs(p["review"])):
+                    body = {"decision": dec["decision"]}
+                    outp = layout.abs(p["dir"]) / "out.json"
+                    write_json(outp, _envelope(s, n, scope, p["attempt"], body))
+                    s, _, tasks = step(s, n, body, cfg, body_ref=layout.rel(outp), at=utc_now())
+                    _run_tasks(layout, s, body, tasks)
+                    continue
+                problem = "decision.json does not match the review shown; decide again"
+            s["status"] = "awaiting_gate"
+            out = {"action": "await_gate", "gate": n, "path_id": s["current"]["path_id"], "review": p["review"],
+                   "answer": "type `accept` or `reject` in this session (a reason may follow)",
+                   "human_cmd": gate_command(layout, n, run_id)}
+            shown = layout.abs(p["review"]).read_text(encoding="utf-8")
+            if REVIEW_DETAILS in shown:  # a gate opened before this existed has none
+                out["explain"] = shown.split(REVIEW_DETAILS)[0]
+            if problem:
+                out["problem"] = problem
+            break
+        t.state = s
+    return {"run": run_id, **out}
+
+
+# ---- vh commit ----------------------------------------------------------------------------------------------------
+def _validate(layout: Layout, s: dict[str, Any], node: str, p: dict[str, Any]) -> tuple[list[str], dict | None]:
+    out_path = layout.abs(p["out"])
+    if not out_path.is_file():
+        return [f"{p['out']}: missing"], None
+    try:
+        env = json.loads(out_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return [f"{p['out']}: not JSON ({exc})"], None
+    inj = read_json(layout.abs(p["in"]))
+    if not isinstance(env, dict) or not isinstance(env.get("body"), dict):
+        return ["<root>: must be an object with `body` (and optionally `note`)"], None
+    # The agent answers with body and note; everything around them is known here and nothing it could get wrong.
+    note = env.get("note") if isinstance(env.get("note"), dict) else {"reasoning": str(env.get("note") or "")}
+    env = {**inj["envelope"], "body": env["body"], "note": {"reasoning": "", "rejected": [], "open_questions": [], **note}}
+    errs = schemas.errors("envelope", env)
+    if errs:  # report both at once: tries are few
+        return errs + [f"body/{e}" for e in schemas.errors(node, env["body"])], None
+    for ref in env["inputs"]:
+        f = layout.abs(ref["path"])
+        if not f.is_file() or sha256_file(f) != ref["sha256"]:
+            errs.append(f"inputs: {ref['path']} changed since in.json was built")
+    errs += [f"body/{e}" for e in schemas.errors(node, env["body"])]
+    if not errs:
+        errs += _semantic(layout, s, node, env["body"], inj)
+    return errs, env
+
+
+def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any], inj: dict[str, Any]) -> list[str]:
+    errs = []
+    if node == "summarize":
+        got = {x["addr"]: x["fn_hash"] for x in body["summaries"]}
+        for f in inj["task"]["functions"]:
+            if f["fn"] not in got:
+                errs.append(f"summaries: requested function {f['fn']} missing")
+            elif got[f["fn"]] != f["fn_hash"]:
+                errs.append(f"summaries: {f['fn']} fn_hash must be {f['fn_hash']}")
+        extra = set(got) - {f["fn"] for f in inj["task"]["functions"]}
+        if extra:
+            errs.append(f"summaries: not requested: {sorted(extra)}")
+    elif node == "poc_writer":
+        for k in env_violations(body["launch"]["env"]):
+            errs.append(f"launch/env: {k} is not allowed (it could plant the marker without the target)")
+        errs += poc_rules.errors(body, inj["task"]["runner"])
+    elif node == "recorder":
+        for k, want in (inj["task"].get("kb_key") or {}).items():
+            if body["kb_proposal"][k] != want:
+                errs.append(f"kb_proposal/{k}: must be copied from in.json task.kb_key ({want!r}), "
+                            f"got {body['kb_proposal'][k]!r}")
+    elif node == "dup_checker":
+        errs += dup_rules.errors(body, layout.abs(s["pending"]["dir"]) / "tool_log.jsonl")
+    return errs
+
+
+def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, Any]) -> dict[str, Any] | None:
+    cur = s.get("current") or {}
+    if node == "summarize":
+        prov = {"run_id": s["run_id"], "path_id": cur.get("path_id"), "attempt": env["attempt"]}
+        for summ in env["body"]["summaries"]:
+            store.save_summary(layout, summ, prov, env["note"])
+        return {"missing": [m for m in cur["missing_summaries"] if not store.has_summary(layout, m["fn_hash"])]}
+    if node == "reason" and env["body"].get("hypothesis"):
+        same = bundles.same_as(layout, s, env["body"]["hypothesis"])
+        return {"same_as": same} if same else None
+    if node == "recorder":
+        store.write_pending(layout, s["run_id"], cur["path_id"], env["body"]["kb_proposal"],
+                            source=f"{s['run_id']}/{cur['path_id']}/recorder/a{env['attempt']}")
+    return None
+
+
+def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
+    node = _node_name(name)
+    if node not in LLM_NODES:
+        raise Refused(f"'{name}' is not an LLM node; vh next runs it")
+    cfg = run_config(layout, run_id)
+    with transaction(layout, run_id, cfg["state"]["lock_timeout_s"]) as t:
+        s = t.state
+        p = s.get("pending") or {}
+        if p.get("kind") != "agent" or p.get("agent") != node:
+            t.abort = True
+            raise Refused(f"vh is not waiting for {node} (pending: {p.get('agent') or p.get('gate')})")
+        errs, env = _validate(layout, s, node, p)
+        if errs:
+            p["commit_tries"] += 1
+            if p["commit_tries"] > cfg["graph"]["commit_retries"]:
+                body = {"commit_failed": True, "errors": errs[:20]}
+                fail = layout.abs(p["dir"]) / "commit_failed.json"
+                write_json(fail, _envelope(s, node, s["current"]["path_id"], p["attempt"], body))
+                s, edge, tasks = step(s, node, body, cfg, body_ref=layout.rel(fail), at=utc_now())
+                _run_tasks(layout, s, body, tasks)
+                t.state = s
+                return {"run": run_id, "ok": False, "gave_up": True, "errors": errs, "edge": edge.id, "to": edge.dst}
+            inj = read_json(layout.abs(p["in"]))
+            # keep earlier errors too: an agent that fixes one thing must not bring the previous mistake back
+            inj["retry_errors"] = list(dict.fromkeys(errs + inj["retry_errors"]))[:20]
+            write_json(layout.abs(p["in"]), inj)
+            return {"run": run_id, "ok": False, "errors": errs, "retry": p["commit_tries"],
+                    "then": f"call {AGENT_NAME[node]} again with {p['in']} (retry_errors filled)"}
+        assert env is not None
+        write_json(layout.abs(p["out"]), env)
+        facts = _commit_facts(layout, s, node, env)
+        s, edge, tasks = step(s, node, env["body"], cfg, body_ref=p["out"], facts=facts, at=utc_now())
+        _run_tasks(layout, s, env["body"], tasks)
+        t.state = s
+        return {"run": run_id, "ok": True, "edge": edge.id, "to": edge.dst}
+
+
+# ---- vh status / vh replay ----------------------------------------------------------------------------------------
+def status(layout: Layout, run_id: str) -> dict[str, Any]:
+    s = load(layout, run_id)
+    return {"run": run_id, "node": s["node"], "status": s["status"], "pending": s.get("pending"),
+            "queue_len": len(s["path_queue"] or []), "results": _summary(s),
+            "last_transitions": [{k: h[k] for k in ("seq", "from", "to", "edge")} for h in s["history"][-5:]]}
+
+
+def replay(layout: Layout, run_id: str) -> dict[str, Any]:
+    """Re-evaluate the transition table over the stored node outputs; nodes are not re-run (SPEC 7.5)."""
+    cfg = run_config(layout, run_id)
+    stored = load(layout, run_id)
+    s = read_json(layout.run_dir(run_id) / "state.initial.json")
+    for h in stored["history"]:
+        body = {} if h["body_ref"] is None else read_json(layout.abs(h["body_ref"]))["body"]
+        try:
+            s, edge, _ = step(s, h["from"], body, cfg, body_ref=h["body_ref"], facts=h.get("facts"))
+        except GraphError as exc:
+            return {"run": run_id, "ok": False, "seq": h["seq"], "error": str(exc)}
+        if (edge.id, edge.dst) != (h["edge"], h["to"]):
+            return {"run": run_id, "ok": False, "seq": h["seq"], "expected": [h["edge"], h["to"]],
+                    "got": [edge.id, edge.dst]}
+    for key in ("node", "results", "path_queue"):
+        if s[key] != stored[key]:
+            return {"run": run_id, "ok": False, "error": f"replayed {key} differs from stored state"}
+    return {"run": run_id, "ok": True, "transitions": len(stored["history"])}
+
+
+__all__ = ["Refused", "StateLocked", "GraphError", "create_run", "next_", "commit", "status", "replay",
+           "write_decision", "run_config"]

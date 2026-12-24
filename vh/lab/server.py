@@ -1,0 +1,143 @@
+"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for. Started by Claude Code.
+
+What happens here is exploration. No edge, verifier or verdict reads it; the agent writes what it learned into its output,
+and code checks that. Every command and request is kept in the attempt's `lab_log.jsonl`.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from vh import config
+from vh.graph.runner import run_config
+from vh.graph.state import Layout, active_run, find_root, load
+from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir
+from vh.nodes.handoff import sandbox_path
+
+AGENTS = {"reason", "poc_writer"}
+_machine: Machine | None = None
+
+
+class NoLab(RuntimeError):
+    pass
+
+
+def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]:
+    """(box, target, lab settings, attempt folder) of the path that is being worked on right now."""
+    rid = active_run(layout)
+    s = load(layout, rid) if rid else {}
+    p = s.get("pending") or {}
+    if s.get("status") != "awaiting_agent" or p.get("agent") not in AGENTS:
+        raise NoLab("vh is not waiting for an agent that has a lab")
+    box = box_for(layout, s)
+    return box, s["target"], settings(run_config(layout, rid)), layout.abs(p["dir"])
+
+
+def settings(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {**config.DEFAULTS["lab"], **cfg.get("lab", {})}  # a run made before the lab existed has no such section
+
+
+def box_for(layout: Layout, s: dict[str, Any]) -> Box:
+    """The lab of the current path. reason and poc_writer share it."""
+    t, rid = s["target"], s["run_id"]
+    if t["format"] != "elf":
+        raise NoLab(f"no lab for format {t['format']}")
+    main = next(x for x in t["programs"] if x["role"] == "main")
+    root = t.get("rootfs")
+    files = () if root else tuple((str(Path(x["path"]).resolve()), sandbox_path(t, x).removeprefix("/target/"))
+                                  for x in t["programs"])
+    pkgs = shared_dir(layout.work.resolve(), main)
+    return Box(files, str(Path(root).resolve()) if root else None, sandbox_path(t, main),
+               pkgs.parent / f"{rid}-{s['current']['path_id']}", pkgs)
+
+
+def close() -> None:
+    global _machine
+    if _machine is not None:
+        _machine.close()
+    _machine = None
+
+
+def _log(d: Path, **rec: Any) -> None:
+    with open(d / "lab_log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def do_sh(layout: Layout, command: str, timeout_s: int = 60, fresh: bool = False) -> dict[str, Any]:
+    global _machine
+    box, _, cfg, d = open_lab(layout)
+    t0 = time.monotonic()
+    if _machine is None or fresh or _machine.box != box or not _machine.alive():
+        close()
+        _machine = Machine(box)
+    r = _machine.run(command, max(1, min(int(timeout_s), cfg["max_timeout_s"])), cfg["max_out"])
+    _log(d, tool="sh", command=command, exit=r["exit"], seconds=round(time.monotonic() - t0, 1), output=r["output"][-2000:])
+    return r
+
+
+def do_request(layout: Layout, what: str, why: str) -> dict[str, Any]:
+    box, t, cfg, d = open_lab(layout)
+    if not cfg["fetch"]:
+        return {"ok": False, "error": "fetching is switched off for this run (lab.fetch); do without it"}
+    box.pkgs.mkdir(parents=True, exist_ok=True)
+    if "://" in what:
+        args = ["url", what]
+    elif what.startswith("pypi:"):
+        args = ["pypi", what[5:]]
+    else:
+        name, _, arch = what.partition(":")
+        args = ["package", name, arch or DEB_ARCH.get(t["arch"], t["arch"])]
+    fetcher = Path(__file__).resolve().parents[2] / "infra" / "lab_fetch.py"
+    try:
+        p = subprocess.run([sys.executable, "-I", str(fetcher), *args, str(box.pkgs)], capture_output=True, text=True,
+                           timeout=1200, stdin=subprocess.DEVNULL)
+        r = json.loads(p.stdout)
+    except (subprocess.TimeoutExpired, ValueError) as exc:
+        r = {"ok": False, "error": f"the fetcher failed: {type(exc).__name__}"}
+    if r.get("ok"):
+        r["LAB_LIBS"] = [f"/pkgs/debs/{x}" for x in lib_dirs(box.pkgs / "debs")]
+    _log(d, tool="request", what=what, why=why, result=r)
+    return r
+
+
+def main() -> None:
+    from mcp.server.fastmcp import FastMCP
+
+    mcp, layout = FastMCP("lab"), Layout(find_root())
+
+    def answer(f: Any, *a: Any) -> str:
+        try:
+            return json.dumps(f(layout, *a), ensure_ascii=False)
+        except NoLab as exc:
+            return json.dumps({"error": str(exc)})
+
+    @mcp.tool()
+    def sh(command: str, timeout_s: int = 60, fresh: bool = False) -> str:
+        """Run a bash command in the lab, an isolated machine without network that holds the target.
+        $TARGET is the program, /lab your folder, /pkgs what you requested, $LAB_LIBS the library folders in it
+        (`LD_LIBRARY_PATH=$LAB_LIBS $TARGET ...`). gdb, gdb-multiarch, qemu-<arch>, strace, ltrace, gcc, python3 and tmux are
+        there; you are root. The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
+        go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
+        background."""
+        return answer(do_sh, command, timeout_s, fresh)
+
+    @mcp.tool()
+    def request(what: str, why: str) -> str:
+        """Ask the outside for something the lab lacks, e.g. a library the target needs. `what` is a package name of this
+        machine's Linux distribution (its dependencies come along; for the target's architecture, or `name:amd64` for a tool),
+        `pypi:<name>` or `pypi:<name>==<version>` for a Python package (angr, unicorn, pwntools, ...), or an https address of a .deb from Debian's or Ubuntu's
+        own archives (older versions) or of a source archive on github.com or ftp.gnu.org. It appears below /pkgs."""
+        return answer(do_request, what, why)
+
+    try:
+        mcp.run()
+    finally:
+        close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/dup_checker/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "queries", "evidence"],
+  "properties": {
+    "status": {"enum": ["not_found", "distinct", "duplicate", "unverifiable"]},
+    "queries": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 3, "maxLength": 200}},
+    "evidence": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "title", "same_defect", "relevance"],
+        "properties": {
+          "url": {"type": "string", "pattern": "^https?://"},
+          "title": {"type": "string", "maxLength": 20000},
+          "same_defect": {"type": "boolean"},
+          "relevance": {"type": "string", "maxLength": 20000}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"status": {"const": "not_found"}}},
+     "then": {"properties": {"queries": {"minItems": 2}}}},
+    {"if": {"properties": {"status": {"enum": ["duplicate", "distinct"]}}},
+     "then": {"properties": {"evidence": {"minItems": 1}}}}
+  ]
+}

@@ -1,0 +1,203 @@
+# ColdTrace
+
+컴파일된 바이너리에서 취약점을 찾고, 샌드박스에서 실행해 증명하는 에이전트입니다. Ghidra로 바이너리를 분석하고 Claude Code 위에서 동작합니다.
+
+**조사는 LLM이 자유롭게, 판정은 코드가 엄격하게, 승인은 사람이 합니다.**
+
+> 허가받은 대상에만 사용하세요. 본인 소유의 프로그램, 오픈소스, 버그 바운티 범위 안의 대상이 여기에 해당합니다.
+
+## 동작 방식
+
+```mermaid
+flowchart TD
+    A["경로 뽑기<br/>입력 → 위험한 함수"] --> B["summarize<br/>함수 요약"]
+    B --> C["reason<br/>실험실에서 조사, 가설"]
+    C -->|문제 없음| A
+    C -->|가설| D["check<br/>주장 대조, 재현"]
+    D -->|틀린 주장| C
+    D -->|틀린 주장 없음| E["emulate<br/>함수 단위 실행"]
+    D -->|재현됨| F["dup-checker<br/>공개 여부 검색"]
+    E -->|안 터짐| C
+    E -->|터짐, 판정 불가, 재현됨| F
+    F -->|새로운 결함 후보| G{{"관문 1: 사람"}}
+    F -->|이미 공개됨| J["recorder<br/>기록"]
+    G -->|accept| H["poc-writer<br/>PoC 작성과 시험"]
+    G -->|reject| J
+    H --> I["prove<br/>샌드박스 증명"]
+    I -->|실패| H
+    I -->|증명 또는 시도 소진| J
+    J --> K{{"관문 2: 사람"}}
+    K -->|다음 경로| A
+
+    classDef llm fill:#fde7d3,stroke:#c2703d,color:#222
+    classDef code fill:#dcebf7,stroke:#3f77a6,color:#222
+    classDef human fill:#e3f1dc,stroke:#5b8f3e,color:#222
+    class B,C,F,H,J llm
+    class A,D,E,I code
+    class G,K human
+```
+
+주황은 LLM, 파랑은 코드, 초록은 사람입니다. 일부 재시도와 예외 전이는 생략했습니다.
+
+1. **경로 뽑기:** 외부 입력이 들어오는 곳에서 위험한 함수까지의 호출 경로를 뽑아 순위를 매깁니다.
+2. **조사:** LLM이 네트워크가 끊긴 실험실에서 대상을 자유롭게 실행해 보고 가설을 냅니다. 경로 근처에서 더 나은 결함을 찾으면 그것을 내도 됩니다.
+3. **확인:** 코드가 가설의 주장을 바이너리와 대조하고, 재현 스크립트가 있으면 새 환경에서 직접 다시 실행합니다.
+4. **증명:** 사람이 승인하면 PoC를 만들어 별도의 샌드박스에서 실행합니다. 실행마다 바뀌는 표식이 공격 입력 두 번에서 모두 나오고 정상 입력에서는 나오지 않아야 `confirmed`입니다.
+5. **기록:** 결과에서 얻은 교훈은 사람이 승인해야 다음 분석에 쓰입니다.
+
+PoC가 처음 가설과 다른 결함으로 성공하면, 판정과 기록은 실제로 증명된 결함에 붙습니다. 다음 단계는 언제나 코드가 저장된 상태를 보고 고릅니다. 구조와 설계 이유는 [docs/overview.md](docs/overview.md)에 있습니다.
+
+### LLM 에이전트
+
+| 에이전트 | 하는 일 | 모델 |
+|---|---|---|
+| `summarize` | 경로에 있는 함수를 사실만 요약 | DeepSeek v4.1 flash |
+| `reason` | 조사와 가설, 재현 스크립트 | Claude Opus 5.6 |
+| `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
+| `poc-writer` | PoC와 비교용 정상 입력 작성 | DeepSeek v4.1 flash |
+| `recorder` | 결과와 교훈 기록 | DeepSeek v4.1 flash |
+
+사용자가 보는 창(Orchestrator)도 DeepSeek v4.1 flash로 동작합니다. `vh`가 지목한 에이전트를 부르고 결과를 제출할 뿐, 분석이나 판정은 하지 않습니다.
+
+## 현재 상태
+
+초기 개발 단계입니다(2026-12-24 기준).
+
+- **직접 만든 프로그램:** 취약한 5종은 모두 `confirmed`, 안전한 2종은 모두 `no_issue`로 끝났습니다. 현재 구조로 바꾸기 전의 결과입니다.
+- **실제 프로그램:** 현재 구조로 uftpd 2.10을 분석하고 있습니다. 경로 11개 중 4개가 끝났고 모두 `confirmed`로 기록됐지만, 서로 다른 버그 4개를 증명한 것은 아닙니다.
+  - 3개는 모두 같은 경로 탈출 결함으로 증명됐습니다. 이미 공개된 CVE-2020-5221에 해당하지만 중복 검색은 찾아내지 못했습니다.
+  - 1개는 정상적인 파일 업로드를 명령 실행의 표식으로 인정한 오판입니다.
+  - 그 뒤 표식 규칙, 같은 결함의 반복 처리, 제품 이름 검색을 고쳤습니다. 고친 규칙으로 처음부터 다시 분석하지는 않았습니다.
+- 아직 새로운(공개되지 않은) 취약점을 증명한 적은 없습니다.
+
+| 대상 | 분석 | 증명 |
+|---|---|---|
+| Linux ELF x86_64 | 지원 | 지원 |
+| Linux ELF, 다른 아키텍처 | 지원 | qemu-user 사용 (ARM만 확인) |
+| 펌웨어 이미지 | 안의 ELF를 꺼내 분석 | 프로그램 단위만 |
+| Windows PE | 코드는 있으나 실제 대상으로 확인하지 않음 | 미지원 |
+| Android, .NET, 웹 | 미지원 | 미지원 |
+
+## 설치
+
+Ubuntu 26.04(WSL2)에서만 확인했습니다.
+
+**필요한 것**
+- Python 3.13과 [uv](https://docs.astral.sh/uv/)
+- Ghidra 12.2와 JDK 25
+- `bubblewrap`, `gdb`, `strace`
+- 다른 아키텍처를 증명할 때: `gdb-multiarch`, `qemu-user`
+- 펌웨어 이미지를 분석할 때: `binwalk`
+- [Claude Code](https://code.claude.com/docs) (로그인된 상태)
+- OpenCode API 키 (DeepSeek 모델용)
+
+**1. 패키지 설치**
+
+Ghidra를 `/opt/tools/ghidra_12.2_PUBLIC`이 아닌 곳에 두었다면 먼저 두 곳을 고칩니다.
+- `pyproject.toml`의 `find-links`
+- `coldtrace.toml`에 추가:
+  ```toml
+  [ghidra]
+  install_dir = "/path/to/ghidra"
+  ```
+
+그다음 저장소 폴더에서 실행합니다.
+```bash
+uv sync
+```
+
+**2. API 키 저장**
+```bash
+mkdir -p ~/.config/snitch
+(umask 077; cat > ~/.config/snitch/opencode.key)   # 키를 붙여 넣고 Enter, Ctrl+D
+```
+환경 변수 `COLDTRACE_OPENCODE_KEY`로 줘도 됩니다. `snitch`는 이 프로젝트의 옛 이름입니다.
+
+**3. 명령 등록 (선택)**
+
+저장소 폴더에서 실행합니다. 심볼릭 링크로는 동작하지 않으니 alias를 쓰세요.
+```bash
+echo "alias coldtrace-claude=\"$PWD/bin/coldtrace\"" >> ~/.zshrc   # bash는 ~/.bashrc
+```
+
+## 사용법
+
+```bash
+bin/coldtrace ./target --product uftpd --version 2.11   # 새 분석 시작
+bin/coldtrace                                           # 하던 분석 이어가기
+```
+
+제품 이름과 버전은 선택이며, 이미 공개된 취약점인지 찾을 때 씁니다. 주지 않으면 LLM이 바이너리 안에서 찾은 이름을 쓰고, 그 이름이 실제로 들어 있는지는 코드가 확인합니다. 첫 실행 뒤에는 창을 먼저 열고 바이너리의 절대 경로를 말해도 됩니다.
+
+이후는 자동으로 진행되고, 진행 상황은 상태 줄에 나옵니다. 관문에서 멈추면 입력창에 답하세요.
+
+| 입력 | 관문 1: 증명해 볼까요? | 관문 2: 기억에 남길까요? |
+|---|---|---|
+| `accept` | PoC를 만들어 샌드박스에서 실행 | 교훈을 다음 분석에 사용 |
+| `reject 이유` (이유는 선택) | 증명하지 않고 기록만 남김 | 교훈을 저장하지 않음 |
+
+관문에서는 무엇을 찾았는지, 코드가 무엇을 확인했는지, 무엇을 주의해야 하는지 창에 설명이 나옵니다. 재현 스크립트 같은 자세한 자료는 `runs/<run>/<경로>/<관문>/a1/review.md`에 있습니다.
+
+### 결과
+
+| 판정 | 뜻 |
+|---|---|
+| `confirmed` | 공격자가 실행을 통제할 수 있음을 샌드박스에서 증명함 |
+| `danger_possible` | 통제까지는 못 보였지만, 메모리 덮어쓰기처럼 위험한 행동이 가능한 손상을 확인함 |
+| `crash_only` | 죽기는 하지만 통제했다는 증거가 없음 |
+| `same_defect` | 이번 분석의 앞선 경로에서 이미 다룬 버그 |
+| `duplicate` | 이미 공개된 버그 |
+| `rejected` | 검증을 통과하지 못함. 진짜 버그가 섞일 수 있으니 직접 확인하세요 |
+| `no_issue` | 문제를 찾지 못함. 안전하다는 보장은 아닙니다 |
+
+`confirmed`도 PoC가 실제로 무엇을 했는지 관문 2에서 확인하세요.
+
+## 설정
+
+기본값은 `vh/config.py`에 있고, `coldtrace.toml`에 적은 값만 바뀝니다.
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `enumerate.max_paths` | 200 | 검사할 경로 수 상한 |
+| `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
+| `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
+| `graph.N_PROVE` | 3 | PoC 시도 횟수 |
+
+에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다.
+
+## 안전장치와 외부로 나가는 정보
+
+에이전트의 도구 호출은 실행 전에 훅이 검사하며, 허용 목록에 없으면 거부합니다. 관문은 사람이 입력한 답만 인정합니다.
+
+- **실험실과 샌드박스:** 외부 네트워크가 없고, 호스트의 개인 파일은 보이지 않습니다. PoC는 무해한 표식만 남깁니다.
+- **모델 제공자:** 디컴파일된 코드와 분석 내용이 Anthropic과 OpenCode로 전송됩니다.
+- **웹 검색:** 기본 설정에서는 제품과 프로그램 이름, CVE 번호, 일반적인 버그 용어만 검색합니다. 미공개 대상이라면 `dup.search = "off"`를 권합니다.
+- **패키지 요청:** 실험실에서 필요한 라이브러리나 소스는 바깥의 별도 프로그램이 배포판 저장소, PyPI, GitHub 등 정해진 곳에서만 받습니다. 무엇을 찾는지가 그 서버에 드러납니다. `lab.fetch = false`로 끌 수 있습니다.
+
+모델 요청은 로컬 프록시(`infra/model_router.py`)를 거치며, Claude 요청에는 Claude Code의 로그인이 그대로 쓰입니다. 이 방식이 구독 약관에 맞는지는 확인하지 않았습니다.
+
+## 저장소 구조
+
+```
+bin/coldtrace     실행 명령
+AGENTS.md         Orchestrator 규칙
+.claude/agents/   LLM 에이전트 5개
+.claude/hooks/    도구 호출 검사, 관문 답 기록
+.mcp.json         에이전트가 쓰는 Ghidra와 실험실 연결
+vh/graph/         상태, 전이, 관문
+vh/nodes/         코드 노드와 에이전트 입력 묶음
+vh/schemas/       에이전트 출력 형식
+vh/ghidra/        Ghidra 서비스와 에뮬레이션
+vh/lab/           LLM이 대상을 자유롭게 실행해 보는 실험실과 재현
+vh/sandbox/       PoC 실행과 판정
+vh/kb/            실행 사이의 기억
+infra/            모델 라우터, 창 설정, 패키지 받기
+docs/             설계 설명과 명세
+```
+
+실행하면 `runs/`(분석 기록), `kb/`(기억), `work/`(작업 파일)가 생깁니다. 대상의 분석 내용이 들어 있으므로 git에 올리지 않습니다.
+
+이 저장소에는 에이전트 동작에 필요한 것만 있습니다. 테스트, 평가 사례, 개발 중의 실험 코드는 포함하지 않으며, 명세와 코드 주석에 그 파일 이름이 남아 있을 수 있습니다.
+
+- [docs/overview.md](docs/overview.md): 구조와 설계 이유
+- [docs/SPEC.md](docs/SPEC.md): 상세 명세와 결정 기록

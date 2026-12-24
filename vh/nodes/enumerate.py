@@ -1,0 +1,183 @@
+"""enumerate (SPEC 9.4): source -> sink paths over the call graph, ranked deterministically.
+
+Shapes:
+- down:   the function holding the source call reaches the sink function along call edges (or is it).
+- updown: a pivot reaches the source function within `up_depth` calls and the sink function too
+          (e.g. a handler calls read_packet() and later parse()); nodes = [S .. pivot .. K].
+One path per (source site, sink site): the shortest (BFS over sorted edges), ties broken lexicographically.
+
+Sinks that no direct call chain reaches get at most one more path, over calls through function pointers guessed by
+ingest (`program["pointers"]`). Such a path lists them in `guessed` and ranks lower; nothing treats them as proven.
+"""
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from typing import Any
+
+from vh.ids import path_id
+from vh.jsonio import read_json, write_json
+from vh.kb import store
+from vh.nodes.mark import load_rules
+
+
+def _adjacency(program: dict[str, Any], guessed: bool = False) -> dict[str, list[str]]:
+    adj: dict[str, set[str]] = defaultdict(set)
+    if guessed:
+        for e in program.get("pointers", []):
+            adj[e["caller"]].add(e["callee"])
+    for e in program["callgraph"]:
+        if e["kind"] in ("direct", "cross_binary") and e["callee"] and e["callee"] != e["caller"]:
+            adj[e["caller"]].add(e["callee"])
+    return {k: sorted(v) for k, v in adj.items()}
+
+
+def _bfs(adj: dict[str, list[str]], start: str, limit: int) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """Shortest path (lexicographically first among equals) and number of shortest paths, capped at 100."""
+    best: dict[str, list[str]] = {start: [start]}
+    count: dict[str, int] = {start: 1}
+    q = deque([start])
+    while q:
+        u = q.popleft()
+        if len(best[u]) >= limit:
+            continue
+        for v in adj.get(u, []):
+            if v not in best:
+                best[v] = best[u] + [v]
+                count[v] = count[u]
+                q.append(v)
+            elif len(best[v]) == len(best[u]) + 1:
+                count[v] = min(100, count[v] + count[u])
+    return best, count
+
+
+def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any], rules: dict[str, Any],
+                adj: dict[str, list[str]]) -> list[dict[str, Any]]:
+    max_depth, up_depth, w = int(ecfg["max_depth"]), int(ecfg["up_depth"]), ecfg["weights"]
+    radj: dict[str, list[str]] = defaultdict(list)
+    for u, vs in adj.items():
+        for v in vs:
+            radj[v].append(u)
+    hashes = {f["id"]: f["fn_hash"] for f in program["functions"]}
+    names = {f["id"]: f["name"] for f in program["functions"]}
+    sinks_by_fn: dict[str, list[dict]] = defaultdict(list)
+    for s in marks["sinks"]:
+        sinks_by_fn[s["fn"]].append(s)
+    check_fns = {c["fn"] for c in marks["checks"]}
+
+    cands: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def offer(src: dict, snk: dict, nodes: list[str], shape: str, pivot: str | None, alternates: int) -> None:
+        if len(nodes) > max_depth or len(set(nodes)) != len(nodes):
+            return
+        key = (src["site"], snk["site"])
+        rank = (len(nodes), 0 if shape == "down" else 1, nodes)
+        cur = cands.get(key)
+        if cur is None or rank < cur["_rank"]:
+            cands[key] = {"_rank": rank, "src": src, "snk": snk, "nodes": nodes, "shape": shape, "pivot": pivot,
+                          "alternates": alternates}
+
+    for src in sorted(marks["sources"], key=lambda s: (s["fn"], s["site"])):
+        best, count = _bfs(adj, src["fn"], max_depth)
+        for k, path in best.items():
+            for snk in sinks_by_fn.get(k, []):
+                offer(src, snk, path, "down", None, count[k] - 1)
+        # updown: pivots reaching src["fn"] within up_depth
+        up: dict[str, list[str]] = {src["fn"]: [src["fn"]]}
+        frontier = [src["fn"]]
+        for _ in range(up_depth):
+            nxt = []
+            for v in frontier:
+                for u in sorted(radj.get(v, [])):
+                    if u not in up:
+                        up[u] = [u] + up[v]
+                        nxt.append(u)
+            frontier = nxt
+        for pivot, chain in sorted(up.items()):
+            if pivot == src["fn"]:
+                continue
+            pb, pc = _bfs(adj, pivot, max_depth)
+            for k, path in pb.items():
+                if k in chain:
+                    continue
+                for snk in sinks_by_fn.get(k, []):
+                    offer(src, snk, list(reversed(chain)) + path[1:], "updown", pivot, pc[k] - 1)
+
+    exposure = rules["exposure"]
+    out = []
+    for c in cands.values():
+        n = len(c["nodes"])
+        length = 1.0 if max_depth <= 1 else 1 - (n - 1) / (max_depth - 1)
+        nocheck = 0.0 if any(f in check_fns for f in c["nodes"]) else 1.0
+        score = round(w["risk"] * c["snk"]["risk"] + w["exposure"] * exposure.get(c["src"]["kind"], 0.0)
+                      + w["length"] * length + w["nocheck"] * nocheck, 4)
+        fns = [{"fn": f, "fn_hash": hashes[f]} for f in c["nodes"] if f in hashes]
+        out.append({
+            "nodes": c["nodes"], "fns": fns, "fn_hashes": [x["fn_hash"] for x in fns],
+            "names": [names.get(f, "?") for f in c["nodes"]],
+            "source": f"{c['src']['rule']}@{c['src']['site']}", "source_kind": c["src"]["kind"],
+            "sink": f"{c['snk']['rule']}@{c['snk']['site']}", "sink_cwe": c["snk"]["cwe"],
+            "shape": c["shape"], "pivot": c["pivot"], "alternates": c["alternates"], "score": score,
+        })
+    return out
+
+
+def _order(p: dict[str, Any]) -> tuple:
+    return (-p["score"], len(p["nodes"]), p["source"], p["sink"], p["nodes"])
+
+
+def _guessed(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any], rules: dict[str, Any],
+             have: set[str]) -> list[dict[str, Any]]:
+    """The best path over guessed pointer calls for each sink without a direct one."""
+    left = [s for s in marks["sinks"] if f"{s['rule']}@{s['site']}" not in have]
+    if not left or not program.get("pointers"):
+        return []
+    direct = _adjacency(program)
+    ptr = {(e["caller"], e["callee"]): e for e in program["pointers"]}
+    best: dict[str, dict[str, Any]] = {}
+    for p in _candidates(program, {**marks, "sinks": left}, ecfg, rules, _adjacency(program, guessed=True)):
+        k = p["nodes"].index(p["pivot"]) if p["pivot"] else 0
+        hops = list(zip(p["nodes"][1:k + 1], p["nodes"][:k])) + list(zip(p["nodes"][k:], p["nodes"][k + 1:]))
+        used = [ptr[h] for h in hops if h[1] not in direct.get(h[0], ())]
+        p["guessed"] = [{x: e[x] for x in ("caller", "callee", "site", "via")} for e in used]
+        p["score"] = round(p["score"] * float(ecfg["guess_factor"]) ** len(used), 4)
+        if p["sink"] not in best or _order(p) < _order(best[p["sink"]]):
+            best[p["sink"]] = p
+    return list(best.values())
+
+
+def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[str, Any],
+                    rules: dict[str, Any]) -> list[dict[str, Any]]:
+    ecfg = cfg["enumerate"]
+    out = _candidates(program, marks, ecfg, rules, _adjacency(program))
+    out += _guessed(program, marks, ecfg, rules, {p["sink"] for p in out})
+    out.sort(key=_order)
+    if only := ecfg.get("only_sink"):  # absent in runs made before the setting
+        out = [p for p in out if p["sink"].endswith("@" + only)]
+        if not out:
+            raise ValueError(f"enumerate.only_sink: no path ends at {only}")
+    limit = int(ecfg["max_paths"])
+    if len(out) > limit:  # keep the best path of every sink before a second path to the same one
+        seen: set[str] = set()
+        first = [p for p in out if not (p["sink"] in seen or seen.add(p["sink"]))]
+        ids = {id(p) for p in first}
+        out = sorted((first + [p for p in out if id(p) not in ids])[:limit], key=_order)
+    for i, p in enumerate(out, 1):
+        p["path_id"] = path_id(i)
+    return [{"path_id": p.pop("path_id"), **p} for p in out]
+
+
+def run(ctx: Any) -> dict[str, Any]:
+    st = ctx.state
+    body: dict[str, Any] = {}
+    if st["path_queue"] is None:
+        run_dir = ctx.layout.run_dir(ctx.run_id)
+        queue = enumerate_paths(read_json(run_dir / "program.json"), read_json(run_dir / "marks.json"), ctx.cfg,
+                                load_rules())
+        write_json(run_dir / "paths.json", queue)
+        body["queue"] = queue
+    else:
+        queue = st["path_queue"]
+    nxt = queue[0] if queue else None
+    body["next"] = nxt
+    body["missing"] = [] if nxt is None else [f for f in nxt["fns"] if not store.has_summary(ctx.layout, f["fn_hash"])]
+    return body

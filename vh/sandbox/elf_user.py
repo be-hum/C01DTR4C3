@@ -1,0 +1,227 @@
+"""First runner (SPEC 11.1-11.3): bubblewrap + native or qemu-user + gdb, for one Linux ELF target (or a firmware
+rootfs run in user mode).
+
+Outer sandbox: every namespace unshared (network = loopback only), rootfs read-only with a throwaway overlay, the
+marker directory bound only here. The PoC runs in a nested sandbox started by driver.py that shares the network
+namespace and nothing of the file system that matters (no /target, no /snitch_marker).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from vh.sandbox import marker
+from vh.sandbox.base import EnvError, Evidence, PocSpec, TargetSpec
+
+RUNNER_VERSION = "elf_user/2"
+HERE = Path(__file__).resolve().parent
+HOST_ARCH = "x86_64"
+ROOT_LINKS = (("usr/bin", "/bin"), ("usr/lib", "/lib"), ("usr/lib64", "/lib64"), ("usr/sbin", "/sbin"))
+
+# classify arch name -> (qemu-user binary, candidate cross sysroots for a single ELF)
+QEMU: dict[str, tuple[str, tuple[str, ...]]] = {
+    "arm32le": ("qemu-arm", ("/usr/arm-linux-gnueabihf", "/usr/arm-linux-gnueabi")),
+    "arm32be": ("qemu-armeb", ()),
+    "aarch64": ("qemu-aarch64", ("/usr/aarch64-linux-gnu",)),
+    "mips32be": ("qemu-mips", ("/usr/mips-linux-gnu",)),
+    "mips32le": ("qemu-mipsel", ("/usr/mipsel-linux-gnu",)),
+    "mips64be": ("qemu-mips64", ("/usr/mips64-linux-gnuabi64",)),
+    "mips64le": ("qemu-mips64el", ("/usr/mips64el-linux-gnuabi64",)),
+    "x86": ("qemu-i386", ("/usr/i686-linux-gnu",)),
+    "ppc32be": ("qemu-ppc", ("/usr/powerpc-linux-gnu",)),
+}
+
+
+def mode_for(arch: str) -> str:
+    return "native" if arch == HOST_ARCH else "qemu-user"
+
+
+def _tree_hash(root: Path) -> str:
+    h = hashlib.sha256(RUNNER_VERSION.encode())
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            h.update(f"L {rel} {os.readlink(p)}\n".encode())
+        elif p.is_file():
+            h.update(f"F {rel} {hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def _make_readonly(root: Path) -> None:
+    for p in sorted(root.rglob("*"), reverse=True):
+        if not p.is_symlink():
+            p.chmod(0o555)
+    root.chmod(0o555)
+
+
+def _rm_tree(root: Path) -> None:
+    if root.exists():
+        for p in [root, *root.rglob("*")]:
+            if p.is_dir() and not p.is_symlink():
+                p.chmod(0o755)
+        shutil.rmtree(root)
+
+
+class ElfUserRunner:
+    def __init__(self, work: Path, prove_cfg: dict[str, Any]):
+        self.work = work
+        self.cfg = prove_cfg
+        self._snap: dict[str, tuple[TargetSpec, Path]] = {}
+
+    # -- environment ----------------------------------------------------------------------------------------------
+    def tools(self, target: TargetSpec) -> dict[str, str]:
+        """The executables this target needs. Missing ones are an environment error (-> not_runnable)."""
+        need = {"bwrap": "bwrap", "python3": "python3", "setarch": "setarch"}
+        if mode_for(target.arch) == "native":
+            need["gdb"] = "gdb"
+        else:
+            if target.arch not in QEMU:
+                raise EnvError(f"no qemu-user mapping for arch {target.arch}")
+            need["qemu"] = QEMU[target.arch][0]
+            need["gdb"] = "gdb-multiarch"
+        found = {}
+        for k, exe in need.items():
+            p = shutil.which(exe, path="/usr/bin:/usr/sbin")  # not PATH: a venv may shadow python3
+            if p is None:
+                raise EnvError(f"{exe} not found under /usr (the sandbox only sees /usr)")
+            found[k] = p
+        return found
+
+    def qemu_prefix(self, target: TargetSpec) -> tuple[str, str]:
+        """(-L for qemu, sysroot for gdb). Firmware: the rootfs itself. Single ELF: the host cross sysroot."""
+        if target.rootfs:
+            return "/target", "/target"
+        for cand in QEMU[target.arch][1]:
+            if Path(cand).is_dir():
+                return cand, cand
+        raise EnvError(f"no cross sysroot for {target.arch} (looked in {', '.join(QEMU[target.arch][1]) or '-'})")
+
+    # -- Runner ---------------------------------------------------------------------------------------------------
+    def prepare(self, target: TargetSpec) -> str:
+        """Build work/<name>/rootfs (single ELF) or use the extracted rootfs as is; snapshot id = content hash."""
+        if target.rootfs:
+            root = Path(target.rootfs)
+        else:
+            root = self.work / target.name / "rootfs"
+            stage = self.work / target.name / "rootfs.new"
+            _rm_tree(stage)
+            stage.mkdir(parents=True)
+            for host, inner in target.files:
+                dst = stage / inner
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(host, dst)
+            new_id = _tree_hash(stage)
+            if not root.exists() or _tree_hash(root) != new_id:
+                _rm_tree(root)
+                stage.rename(root)
+                _make_readonly(root)
+            else:
+                _rm_tree(stage)
+        sid = _tree_hash(root)
+        self._snap[sid] = (target, root)
+        return sid
+
+    def outer_argv(self, root: Path, ex: Path) -> list[str]:
+        a = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr"]
+        for src, dst in ROOT_LINKS:
+            a += ["--symlink", src, dst]
+        a += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+              "--ro-bind", str(HERE.parent / "lab" / "etc"), "/etc",  # user names, hosts: programs look them up
+              "--overlay-src", str(root), "--tmp-overlay", "/target",
+              "--bind", str(ex / "marker"), "/snitch_marker",
+              "--ro-bind", str(HERE / "driver.py"), "/snitch/driver.py",
+              "--ro-bind", str(HERE / "gdbscript.py"), "/snitch/gdbscript.py",
+              "--ro-bind", str(ex / "job.json"), "/job/job.json",
+              "--ro-bind", str(ex / "poc"), "/job/poc",
+              "--bind", str(ex / "out"), "/job/out",
+              "--bind", str(ex / "result"), "/job/result",
+              "--chdir", "/tmp", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+              "--", "/usr/bin/python3", "-I", "/snitch/driver.py"]
+        return a
+
+    def job(self, target: TargetSpec, poc: PocSpec, nonce: str, tools: dict[str, str]) -> dict[str, Any]:
+        mode = mode_for(target.arch)
+        launch = poc.launch
+        pc = marker.derive_pc(nonce, target.bits)
+        j: dict[str, Any] = {
+            "mode": mode, "gdb": tools["gdb"], "argv": list(launch["argv"]), "env": dict(launch.get("env") or {}),
+            "cwd": str(Path(launch["argv"][0]).parent), "channel": poc.channel, "port": launch.get("port"),
+            "ready": launch.get("ready", "delay") if poc.channel == "tcp" else "none",
+            "ready_delay_s": self.cfg["ready_delay_s"], "boot_timeout_s": self.cfg["boot_timeout_s"],
+            "run_timeout_s": self.cfg["run_timeout_s"], "settle_s": self.cfg["settle_s"],
+            "bits": target.bits, "endian": target.endian, "watch": poc.marker_addr,
+            "forbidden_env": list(self.cfg["forbidden_env"]), "forbidden_env_prefix": list(self.cfg["forbidden_env_prefix"]),
+            "poc_env": {"SNITCH_NONCE": nonce, "SNITCH_PC": hex(pc), "SNITCH_HOST": "127.0.0.1",
+                        "SNITCH_PORT": str(launch.get("port") or ""), "SNITCH_CHANNEL": poc.channel,
+                        "SNITCH_ARCH": target.arch},
+        }
+        if mode == "qemu-user":
+            j["qemu"] = tools["qemu"]
+            j["qemu_L"], j["sysroot"] = self.qemu_prefix(target)
+            if poc.marker_type == "cmd_exec":
+                j["strace"] = shutil.which("strace", path="/usr/bin")
+                if j["strace"] is None:
+                    raise EnvError("strace not found under /usr (needed to see commands under qemu)")
+        return j
+
+    def run(self, snapshot_id: str, poc: PocSpec, nonce: str, run_kind: str) -> Evidence:
+        if snapshot_id not in self._snap:
+            raise EnvError(f"unknown snapshot {snapshot_id}")
+        target, root = self._snap[snapshot_id]
+        tools = self.tools(target)
+        base = self.work / target.name / "exec"
+        base.mkdir(parents=True, exist_ok=True)
+        ex = Path(tempfile.mkdtemp(prefix=f"{run_kind}-", dir=base))
+        try:
+            for d in ("poc", "out", "result", "marker"):
+                (ex / d).mkdir()
+            (ex / "poc" / "poc.py").write_text(poc.code)
+            (ex / "job.json").write_text(json.dumps(self.job(target, poc, nonce, tools), sort_keys=True))
+            limit = self.cfg["boot_timeout_s"] + 2 * self.cfg["run_timeout_s"] + self.cfg["settle_s"] + 60
+            try:
+                p = subprocess.run(self.outer_argv(root, ex), capture_output=True, timeout=limit)
+            except subprocess.TimeoutExpired:
+                raise EnvError(f"sandbox did not finish within {limit}s")
+            rp = ex / "result" / "result.json"
+            if not rp.is_file():
+                raise EnvError(f"sandbox produced no result (exit {p.returncode}): "
+                               + p.stderr[-800:].decode("utf-8", "replace"))
+            r = json.loads(rp.read_text())
+            gdb_log = (ex / "result" / "gdb.log").read_text(errors="replace") if (ex / "result" / "gdb.log").is_file() else ""
+            # The host lists the marker directory itself; the driver's own listing is only a cross-check.
+            files = sorted(f.name for f in (ex / "marker").iterdir())
+            return self._evidence(r, run_kind, nonce, snapshot_id, files, gdb_log)
+        finally:
+            shutil.rmtree(ex, ignore_errors=True)
+
+    @staticmethod
+    def _evidence(r: dict[str, Any], run_kind: str, nonce: str, sid: str, files: list[str],
+                  gdb_log: str) -> Evidence:
+        t = r.get("target") or {}
+        ev: Evidence = {
+            "run_kind": run_kind, "nonce": nonce, "snapshot_id": sid,
+            "exit": {"code": t.get("code")} if t.get("event") == "exited" else {},
+            "crash": t.get("crash") if t.get("event") == "signal" else None,
+            "target_event": t.get("event"), "still_running": r.get("still_running", False),
+            "marker_files": files, "marker_dir_empty_before": r.get("marker_dir_empty_before"),
+            "mem_hits": r.get("mem_hits", []), "commands": r.get("commands", []), "ready": r.get("ready"),
+            "launch_error": r.get("launch_error"), "env_error": r.get("env_error"),
+            "poc": r.get("poc", {}), "poc_violations": r.get("poc_violations", []),
+            "launch_used": r.get("launch"), "stdout_tail": r.get("stdout_tail", ""),
+            "stderr_tail": r.get("stderr_tail", ""), "duration": r.get("duration"),
+            "timeline": r.get("timeline", []), "gdb_log": gdb_log[-20000:],
+            "config_check": r.get("config_check", {}),
+        }
+        if ev["crash"] is None and t.get("event") == "signal":
+            ev["crash"] = {}
+        if t.get("event") == "error":
+            ev["env_error"] = ev["env_error"] or f"gdb: {t.get('error')}"
+        if ev["crash"]:
+            ev["exit"] = {"signal": ev["crash"].get("signal")}
+        return ev

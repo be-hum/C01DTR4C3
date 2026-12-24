@@ -1,0 +1,108 @@
+"""coverage (SPEC 9.8): what this run looked at, and which marked sinks it did not examine and why.
+
+Runs once, when the path queue is empty, so that "nothing found" and "not looked at" can be told apart.
+Counts only: it changes no verdict and picks no path.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict, deque
+from typing import Any, Iterable
+
+from vh.jsonio import read_json, write_json
+from vh.kb import store
+from vh.nodes.enumerate import _adjacency, enumerate_paths
+from vh.nodes.mark import load_rules
+
+REASONS = {
+    "error": "a path was queued but the agents gave up on it (invalid output)",
+    "cut": "a path exists but fell below enumerate.max_paths",
+    "limits": "input can reach it, but only on a path longer than enumerate.max_depth",
+    "uncalled": "no caller found, not even a guessed function pointer: dead code, or a pointer set at run time",
+    "no_input": "its callers are known, but none of them is reached from a marked input",
+}
+STARTUP = {"main", "_start", "entry", "_init", "_fini", "init", "fini"}
+
+
+def _reach(adj: dict[str, Any], starts: Iterable[str], limit: int | None = None) -> set[str]:
+    seen = set(starts)
+    q = deque((s, 0) for s in sorted(seen))
+    while q:
+        u, d = q.popleft()
+        if limit is not None and d >= limit:
+            continue
+        for v in adj.get(u, ()):
+            if v not in seen:
+                seen.add(v)
+                q.append((v, d + 1))
+    return seen
+
+
+def _site(ref: str) -> str:
+    return ref.split("@", 1)[-1]
+
+
+def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str, Any]],
+            results: list[dict[str, Any]], cfg: dict[str, Any], rules: dict[str, Any],
+            read_hashes: set[str]) -> dict[str, Any]:
+    """`queue` is paths.json (every queued path), `results` the verdicts of the run. Pure."""
+    fns = [f for f in program["functions"] if not f["is_thunk"]]
+    names = {f["id"]: f["name"] for f in program["functions"]}
+    verdict = {r["path_id"]: r["verdict"] for r in results}
+    done = [p for p in queue if verdict.get(p["path_id"], "error") != "error"]
+    examined = {_site(p["sink"]) for p in done}
+    queued = {_site(p["sink"]) for p in queue}
+
+    unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "only_sink": ""}}
+    every = enumerate_paths(program, marks, unlimited, rules) if (
+        cfg["enumerate"].get("only_sink") or len(queue) >= int(cfg["enumerate"]["max_paths"])) else queue
+    has_path = {_site(p["sink"]) for p in every}
+
+    adj = _adjacency(program, guessed=True)
+    radj: dict[str, list[str]] = defaultdict(list)
+    for u, vs in adj.items():
+        for v in vs:
+            radj[v].append(u)
+    # same two shapes as enumerate: below the input function, or below a caller of it within up_depth
+    starts = _reach(radj, {s["fn"] for s in marks["sources"]}, int(cfg["enumerate"]["up_depth"]))
+    reachable = _reach(adj, starts)
+
+    def why(s: dict[str, Any]) -> str:
+        if s["site"] in queued:
+            return "error"
+        if s["site"] in has_path:
+            return "cut"
+        if s["fn"] in reachable:
+            return "limits"
+        roots = [f for f in _reach(radj, [s["fn"]]) if not radj.get(f)]
+        return "uncalled" if any(names.get(f) not in STARTUP for f in roots) else "no_input"
+
+    missed = [{"sink": f"{s['rule']}@{s['site']}", "fn": s["fn"], "name": names.get(s["fn"], "?"), "risk": s["risk"],
+               "why": why(s)} for s in marks["sinks"] if s["site"] not in examined]
+    missed.sort(key=lambda m: (-m["risk"], m["sink"]))
+    sites = {s["site"] for s in marks["sinks"]}
+    unread = [f["id"] for f in fns if f["fn_hash"] not in read_hashes]
+    return {
+        "functions": {"total": len(fns), "read": len(fns) - len(unread),
+                      "on_examined_paths": len({n for p in done for n in p["nodes"]})},
+        "sinks": {"total": len(sites), "examined": len(sites & examined),
+                  "proved_safe": len(marks.get("safe", [])),  # by code in mark; not part of total
+                  "missed": dict(sorted(Counter(m["why"] for m in missed).items()))},
+        "paths": {"found": len(every), "queued": len(queue), "examined": len(done),
+                  "guessed": sum(bool(p.get("guessed")) for p in queue)},
+        "sources": len({s["site"] for s in marks["sources"]}),
+        "indirect_calls": sum(e["kind"] == "indirect" for e in program["callgraph"]),
+        "complete": not missed,
+        "missed_sinks": missed,
+        "unread_functions": sorted(unread),
+    }
+
+
+def run(ctx: Any) -> dict[str, Any]:
+    d = ctx.layout.run_dir(ctx.run_id)
+    program = read_json(d / "program.json")
+    read = {f["fn_hash"] for f in program["functions"] if store.has_summary(ctx.layout, f["fn_hash"])}
+    res = measure(program, read_json(d / "marks.json"), read_json(d / "paths.json"), ctx.state["results"], ctx.cfg,
+                  load_rules(), read)
+    write_json(d / "coverage.json", {**res, "reasons": REASONS})
+    lists = ("missed_sinks", "unread_functions")
+    return {"coverage_json": ctx.layout.rel(d / "coverage.json"), **{k: v for k, v in res.items() if k not in lists}}

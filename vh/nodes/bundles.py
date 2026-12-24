@@ -1,0 +1,192 @@
+"""Inputs for LLM nodes: runs/<id>/<path>/<node>/a<k>/in.json (SPEC 10.2).
+
+The agent reads in.json, writes out.json, and copies `envelope` into it unchanged (vh commit checks).
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from vh.graph.edges import AGENT_NAME
+from vh.graph.state import Layout
+from vh.jsonio import read_json, sha256_file
+from vh.kb import records, select, store
+from vh.nodes import dup_rules
+from vh.nodes.poc_rules import CHANNEL_RULES
+
+IN_SCHEMA = "snitch/in/v1"
+
+
+def latest_out(layout: Layout, run_id: str, scope: str, node: str) -> Path | None:
+    base = layout.run_dir(run_id) / scope / node
+    if not base.is_dir():
+        return None
+    ks = sorted((int(d.name[1:]) for d in base.iterdir() if d.name.startswith("a") and d.name[1:].isdigit()),
+                reverse=True)
+    for k in ks:
+        p = base / f"a{k}" / "out.json"
+        if p.is_file():
+            return p
+    return None
+
+
+def _ref(layout: Layout, p: Path) -> dict[str, str]:
+    return {"path": layout.rel(p), "sha256": sha256_file(p)}
+
+
+def _inputs(layout: Layout, state: dict[str, Any], node: str) -> list[Path]:
+    rid = state["run_id"]
+    cur = state.get("current") or {}
+    pid: str = cur.get("path_id") or "_run"
+    found: list[Path | None] = []
+    if node == "reason":
+        found += [store.summary_path(layout, h) for h in cur.get("path", {}).get("fn_hashes", [])
+                  if store.has_summary(layout, h)]
+        found.append(latest_out(layout, rid, pid, "reason"))  # a retry sees what it said before
+    elif node == "dup_checker":
+        found.append(latest_out(layout, rid, pid, "poc_writer" if cur.get("other_defect") else "handoff"))
+    elif node == "poc_writer":
+        # A retry gets its previous code; prove's evidence arrives as the summary in `feedback` (build prompt 7.7).
+        found += [latest_out(layout, rid, pid, "handoff"), latest_out(layout, rid, pid, "poc_writer")]
+    elif node == "recorder":
+        pdir = layout.run_dir(rid) / pid
+        found += sorted(p for p in pdir.glob("*/a*/out.json") if p.parent.parent.name != "recorder")
+    return [p for p in found if p is not None]
+
+
+def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[str, Any]]:
+    """Free notes of earlier LLM nodes that may help this one (SPEC 6.5). Which notes go where is decided here.
+
+    Hints only: every item says verified=false, they sit apart from handoff.claims_verified, and no edge, verifier
+    or verdict reads them. dup_checker gets none (it searches the web; notes must not leak into queries).
+    """
+    cur = state.get("current") or {}
+    rid, pid = state["run_id"], cur.get("path_id")
+    items: list[tuple[str, Any, dict[str, Any] | None]] = []
+
+    def earlier(n: str) -> None:
+        d = layout.run_dir(rid) / str(pid) / n
+        for p in sorted(d.glob("a*/out.json"), key=lambda q: int(q.parent.name[1:])):
+            items.append((n, int(p.parent.name[1:]), read_json(p).get("note")))
+
+    if node == "reason":
+        seen = set()
+        for h in cur.get("path", {}).get("fn_hashes", []):
+            if store.has_summary(layout, h):
+                rec = read_json(store.summary_path(layout, h))
+                src = tuple((rec.get("from") or {}).get(k) for k in ("run_id", "path_id", "attempt"))
+                if src not in seen:  # one note covers a whole summarize batch
+                    seen.add(src)
+                    items.append(("summarize", src[2], rec.get("note")))
+        earlier("reason")
+    elif node == "poc_writer":
+        earlier("reason")
+        earlier("poc_writer")
+    return [{"from": n, "attempt": k, "verified": False, "note": note} for n, k, note in items
+            if note and any(note.get(x) for x in ("reasoning", "rejected", "open_questions"))]
+
+
+def found_here(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Defects earlier paths of this run already took as far as the web search, one entry each."""
+    out = []
+    for r in state.get("results") or []:
+        pid = r["path_id"]
+        if latest_out(layout, state["run_id"], pid, "handoff") is None:
+            continue
+        rp, pp = (latest_out(layout, state["run_id"], pid, n) for n in ("reason", "prove"))
+        hyp = (read_json(rp)["body"].get("hypothesis") if rp else None) or {}
+        other = read_json(pp)["body"].get("other_defect") if pp else None
+        for d, verdict in ((hyp, None if other else r["verdict"]), (other or {}, r["verdict"])):
+            if d.get("defect_site"):
+                out.append({"path_id": pid, "verdict": verdict or "not proved", "cwe": d["cwe"], "defect_site": d["defect_site"],
+                            "summary": d["summary"][:600]})
+    return out
+
+
+def same_as(layout: Layout, state: dict[str, Any], hyp: dict[str, Any]) -> str | None:
+    """The earlier path of this run with the same place and kind of defect."""
+    key = (hyp.get("defect_site"), hyp.get("cwe"))
+    return next((d["path_id"] for d in found_here(layout, state) if (d["defect_site"], d["cwe"]) == key), None)
+
+
+NAME = re.compile(r"[A-Za-z][A-Za-z0-9._+-]{2,39}")
+VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{2,19}")
+
+
+def product_seen(layout: Layout, state: dict[str, Any]) -> dict[str, str]:
+    """Product name and version reason read in the program, for the web search. Only what really is in the file: a name
+    made up or remembered would send the search astray."""
+    files = [Path(p["path"]) for p in state["target"].get("programs", [])]
+    data = [f.read_bytes() for f in files if f.is_file()]
+    for p in sorted(layout.run_dir(state["run_id"]).glob("p*/reason/a*/out.json"), key=lambda q: q.stat().st_mtime, reverse=True):
+        if (p.parent / "commit_failed.json").is_file():
+            continue
+        got = read_json(p)["body"].get("product") or {}
+        name, version = str(got.get("name") or ""), str(got.get("version") or "")
+        if NAME.fullmatch(name) and any(name.encode() in d for d in data):
+            ok = VERSION.fullmatch(version) and any(version.encode() in d for d in data)
+            return {"product": name, **({"version": version} if ok else {})}
+    return {}
+
+
+def _program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
+    """Strings and imports that hint at arguments and ports (SPEC 10.2). Only strings the code refers to."""
+    p = layout.run_dir(state["run_id"]) / "program.json"
+    if not p.is_file():
+        return {"imports": [], "strings": []}
+    prog = read_json(p)
+    strings = [s["value"][:200] for s in prog.get("strings", []) if s.get("refs") and len(s["value"]) >= 2]
+    return {"imports": sorted({i["name"] for i in prog.get("imports", [])})[:200],
+            "strings": list(dict.fromkeys(strings))[:120]}
+
+
+def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    cur = state.get("current") or {}
+    t = state["target"]
+    if node == "summarize":
+        return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
+    if node == "reason":
+        return {"path": cur["path"], "related_records": select.related(layout, state),
+                "found_in_this_run": found_here(layout, state)}
+    if node == "dup_checker":
+        # Search clues only, never host paths (SPEC 10.2). Clues from inside the binary only when they may be searched.
+        path = cur["path"]
+        target = {k: t.get(k) for k in ("vendor", "platform", "product", "version")}
+        if not target["product"]:
+            target.update(product_seen(layout, state))
+        programs = [p["id"] for p in t.get("programs", [])]
+        mode = cfg.get("dup", {}).get("search", "names")  # a run made before the setting existed gets the strict mode
+        task = {"target": target, "programs": programs, "search": dup_rules.search_task(mode, target, programs),
+                **({"defect": cur["other_defect"]} if cur.get("other_defect") else {})}
+        if mode != "open":
+            return task
+        return {**task, "functions": path.get("names", []), "sink": select.sink_name(path.get("sink")),
+                "strings": [x for x in _program_hints(layout, state)["strings"] if "/home/" not in x][:60]}
+    if node == "poc_writer":
+        ho = latest_out(layout, state["run_id"], cur["path_id"], "handoff")
+        runner = (read_json(ho)["body"].get("runner") if ho else None) or {}
+        fixed = runner.get("fixed_launch")
+        return {"runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
+                "channel_rules": CHANNEL_RULES, "program_hints": _program_hints(layout, state),
+                **({"launch_note": f"launch is pinned by a human ({fixed}); yours is ignored"} if fixed else {})}
+    if node == "recorder":
+        return records.recorder_task(layout, state)
+    raise ValueError(node)
+
+
+def build(layout: Layout, state: dict[str, Any], node: str, k: int, out: Path,
+          cfg: dict[str, Any]) -> dict[str, Any]:
+    cur = state.get("current") or {}
+    inputs = [_ref(layout, p) for p in _inputs(layout, state, node)]
+    return {
+        "schema": IN_SCHEMA,
+        "agent": AGENT_NAME[node],
+        "out": layout.rel(out),
+        "task": _task(layout, state, node, cfg),
+        "feedback": None if node == "dup_checker" else cur.get("feedback"),  # written for reason, never for a searcher
+        "prior_notes": prior_notes(layout, state, node),
+        "retry_errors": [],
+        "envelope": {"schema": f"snitch/{node}/v1", "node": node, "run_id": state["run_id"],
+                     "path_id": cur.get("path_id") or "_run", "attempt": k, "inputs": inputs},
+    }

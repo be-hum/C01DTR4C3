@@ -1,0 +1,38 @@
+# Sources and sinks for mark (SPEC 9.3). Matched against callee names of external/cross-binary calls,
+# then propagated to small wrapper functions. Extend freely; enumerate ranks with `risk` and `exposure`.
+# Sources with buf_arg and len_arg (a list is multiplied) are also checked for lengths larger than the buffer; the _chk
+# variants that shift the arguments therefore have their own line.
+sources:
+  - { name: recv,      kind: network, buf_arg: 1, len_arg: 2, ret: length, aliases: [__recv_chk] }
+  - { name: recvfrom,  kind: network, buf_arg: 1, len_arg: 2, ret: length, aliases: [__recvfrom_chk] }
+  - { name: recvmsg,   kind: network, ret: length }
+  - { name: read,      kind: file,    buf_arg: 1, len_arg: 2, ret: length, aliases: [__read_chk] }
+  - { name: fread,     kind: file,    buf_arg: 0, len_arg: [1, 2], ret: length }
+  - { name: __fread_chk, kind: file,  buf_arg: 0, len_arg: [2, 3], ret: length }
+  - { name: fgets,     kind: file,    buf_arg: 0, len_arg: 1, ret: buffer }
+  - { name: __fgets_chk, kind: file,  buf_arg: 0, len_arg: 2, ret: buffer }
+  - { name: getline,   kind: file,    buf_arg: 0, ret: length }
+  - { name: getenv,    kind: env,     ret: buffer, aliases: [secure_getenv] }
+  - { name: nvram_get, kind: nvram,   ret: buffer, aliases: [nvram_safe_get, acosNvramConfig_get, nvram_bufget] }
+  - { name: websGetVar, kind: network, ret: buffer, aliases: [webGetVar, httpGetEnv, get_cgi, cgi_get] }
+sinks:
+  - { name: gets,     cwe: [CWE-121, CWE-122], risk: 1.0, dst_arg: 0 }
+  - { name: strcpy,   cwe: [CWE-121, CWE-122], risk: 0.9, dst_arg: 0, src_arg: 1, aliases: [__strcpy_chk, stpcpy] }
+  - { name: strcat,   cwe: [CWE-121, CWE-122], risk: 0.9, dst_arg: 0, src_arg: 1, aliases: [__strcat_chk] }
+  - { name: memcpy,   cwe: [CWE-121, CWE-122], risk: 0.8, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__memcpy_chk] }
+  - { name: memmove,  cwe: [CWE-121, CWE-122], risk: 0.7, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__memmove_chk] }
+  - { name: sprintf,  cwe: [CWE-121, CWE-134], risk: 0.8, dst_arg: 0, fmt_arg: 1, aliases: [__sprintf_chk] }
+  - { name: vsprintf, cwe: [CWE-121, CWE-134], risk: 0.8, dst_arg: 0, fmt_arg: 1, aliases: [__vsprintf_chk] }
+  - { name: sscanf,   cwe: [CWE-121],          risk: 0.6, fmt_arg: 1, aliases: [scanf, fscanf, __isoc99_sscanf, __isoc99_scanf, __isoc99_fscanf] }
+  - { name: strncpy,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2 }
+  - { name: strncat,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2 }
+  - { name: snprintf, cwe: [CWE-134],          risk: 0.3, fmt_arg: 2, aliases: [__snprintf_chk, vsnprintf] }
+  - { name: printf,   cwe: [CWE-134],          risk: 0.3, fmt_arg: 0, aliases: [fprintf, syslog, __printf_chk, __fprintf_chk] }
+  - { name: system,   cwe: [CWE-78],           risk: 1.0, cmd_arg: 0 }
+  - { name: popen,    cwe: [CWE-78],           risk: 1.0, cmd_arg: 0 }
+  - { name: execve,   cwe: [CWE-78],           risk: 0.9, cmd_arg: 0, aliases: [execv, execvp, execl, execlp, execle, doSystemCmd, twsystem] }
+read_overflow: { cwe: [CWE-121], risk: 0.8 }  # a source whose length may exceed the stack buffer it fills
+checks:   # an intermediate check on the path lowers the rank (SPEC 9.4)
+  - { name: strlen }
+  - { name: strnlen }
+exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4 }

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/reason/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict"],
+  "properties": {
+    "verdict": {"enum": ["no_issue", "hypothesis"]},
+    "no_issue_basis": {"type": "string", "maxLength": 20000},
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {"name": {"type": "string", "maxLength": 200}, "version": {"type": ["string", "null"], "maxLength": 200}}
+    },
+    "hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cwe", "defect_site", "summary", "entry", "input_format", "reach_condition", "expected_symptom"],
+      "properties": {
+        "cwe": {"type": "string", "pattern": "^CWE-[0-9]+$"},
+        "defect_site": {"$ref": "#/$defs/addr"},
+        "summary": {"type": "string", "maxLength": 20000},
+        "explanation": {"type": "string", "maxLength": 20000},
+        "entry": {"$ref": "#/$defs/addr"},
+        "input_format": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["channel", "entry", "fields", "emu_args"],
+          "properties": {
+            "channel": {"enum": ["tcp", "file", "argv", "env", "stdin"]},
+            "entry": {"$ref": "#/$defs/addr"},
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "offset", "size", "role"],
+                "properties": {
+                  "name": {"type": "string", "maxLength": 20000},
+                  "offset": {"type": "integer", "minimum": 0},
+                  "size": {"type": "integer", "minimum": 1},
+                  "endian": {"enum": ["be", "le"]},
+                  "role": {"enum": ["length", "payload", "selector", "padding", "other"]},
+                  "value": {"type": "string", "minLength": 1, "maxLength": 100000},
+                  "fill": {"type": "string", "maxLength": 20000}
+                }
+              }
+            },
+            "emu_args": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["param"],
+                "properties": {
+                  "param": {"type": "string", "maxLength": 20000},
+                  "points_to": {"type": "string", "maxLength": 20000},
+                  "value": {"type": "string", "pattern": "^0x[0-9a-fA-F]+$"}
+                }
+              }
+            },
+            "emu_globals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["addr"],
+                "properties": {
+                  "addr": {"$ref": "#/$defs/addr"},
+                  "size": {"type": "integer", "minimum": 1, "maximum": 4096},
+                  "value": {"type": "string", "pattern": "^0x[0-9a-fA-F]+$"},
+                  "text": {"type": "string", "maxLength": 100000},
+                  "points_to": {"type": "string", "maxLength": 20000}
+                },
+                "oneOf": [{"required": ["value"]}, {"required": ["text"]}, {"required": ["points_to"]}]
+              }
+            }
+          }
+        },
+        "reach_condition": {"type": "array", "items": {"type": "string", "maxLength": 20000}},
+        "expected_symptom": {"type": "string", "maxLength": 20000}
+      }
+    },
+    "claims": {"type": "array", "items": {"$ref": "#/$defs/claim"}},
+    "repro": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["script", "faked"],
+      "properties": {
+        "script": {"type": "string", "minLength": 1, "maxLength": 200000},
+        "faked": {"type": "array", "items": {"type": "string", "maxLength": 20000}}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"verdict": {"const": "hypothesis"}}},
+      "then": {"required": ["hypothesis"], "anyOf": [{"required": ["claims"], "properties": {"claims": {"minItems": 1}}}, {"required": ["repro"]}]},
+      "else": {"required": ["no_issue_basis"], "not": {"anyOf": [{"required": ["hypothesis"]}, {"required": ["claims"]}, {"required": ["repro"]}]}}
+    }
+  ],
+  "$defs": {
+    "addr": {"type": "string", "pattern": "^[A-Za-z0-9._@+-]+!0x[0-9a-f]+$"},
+    "claim": {"$comment": "replaced at load time from vh/nodes/check_types.py"}
+  }
+}

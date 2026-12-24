@@ -1,0 +1,10 @@
+*:Zone.Identifier
+__pycache__/
+.venv/
+*.egg-info/
+/runs/
+/work/
+/kb/
+/eval/reports/
+.claude/settings.local.json
+.pytest_cache/

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/recorder/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["record", "kb_proposal"],
+  "properties": {
+    "explanation": {"type": "string", "maxLength": 20000},
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "cause", "repro_steps"],
+      "properties": {
+        "environment": {"type": "string", "maxLength": 20000},
+        "cause": {"type": "string", "maxLength": 20000},
+        "repro_steps": {"type": "array", "maxItems": 200, "items": {"type": "string", "maxLength": 20000}}
+      }
+    },
+    "kb_proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor", "platform", "cwe", "sink", "outcome", "why"],
+      "properties": {
+        "vendor": {"type": ["string", "null"], "maxLength": 20000},
+        "platform": {"type": ["string", "null"], "maxLength": 20000},
+        "cwe": {"type": ["string", "null"], "pattern": "^CWE-[0-9]+$"},
+        "sink": {"type": ["string", "null"], "maxLength": 20000},
+        "outcome": {"enum": ["success", "failure", "known"]},
+        "why": {"type": "string", "maxLength": 20000}
+      }
+    }
+  }
+}

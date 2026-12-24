@@ -1,0 +1,253 @@
+"""prove (SPEC 11): run the PoC in the sandbox twice with the trigger and once with the benign input, a fresh nonce
+for every execution, then judge with code (11.6). The sandbox reports; only `judge` decides.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from elftools.elf.elffile import ELFFile
+
+from vh.jsonio import read_json, sha256_file, write_json
+from vh.lab import attach
+from vh.nodes import bundles
+from vh.sandbox import marker
+from vh.sandbox.base import FORBIDDEN_ENV, FORBIDDEN_ENV_PREFIX, EnvError, Evidence, PocSpec, TargetSpec, env_violations
+from vh.sandbox.elf_user import ElfUserRunner
+
+TRIGGER_RUNS = 2
+STDERR_LINES = 20
+
+
+# -- judgement (pure) ------------------------------------------------------------------------------------------------
+def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits: int, endian: str,
+          cwe: str | None = None, launch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """SPEC 11.6. Deterministic over the evidence; no clock, no randomness."""
+    runs = trig + ([ben] if ben else [])
+    conds = {"c1": False, "c2": False, "c3": False, "c4": False}
+    if any(r.get("launch_error") for r in runs):
+        return {"verdict": "launch_error", "conditions": conds}
+    if any(r.get("env_error") for r in runs):
+        return {"verdict": "not_runnable", "conditions": conds}
+    if ben is None or len(trig) < TRIGGER_RUNS:
+        raise ValueError("judge needs every run unless one hit a launch or environment error")
+    nonces = [r["nonce"] for r in runs]
+    c1 = all(marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian) for r in trig)
+    c2 = not marker.marker_any(ben, marker_type, nonces, bits=bits, endian=endian)
+    c3 = (c1 and len(set(nonces)) == len(nonces)
+          and all(marker.controlled(r, marker_type, r["nonce"], bits=bits) for r in trig))
+    c4 = all((r.get("config_check") or {}).get("inner_sees_marker") is False
+             and (r.get("config_check") or {}).get("inner_binds_marker") is False for r in runs)
+    conds = {"c1": c1, "c2": c2, "c3": c3, "c4": c4}
+    if c1 and c2 and c3 and c4:
+        return {"verdict": "confirmed", "conditions": conds}
+    seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in runs]
+    if c4 and all(seen[:-1]) and not seen[-1]:
+        return {"verdict": "danger_possible", "conditions": conds, "danger": sorted({str(x) for x in seen[:-1]})}
+    if any(r.get("crash") for r in trig):
+        verdict = "crash_only"
+    else:
+        verdict = "failed"
+    return {"verdict": verdict, "conditions": conds}
+
+
+# -- inputs ----------------------------------------------------------------------------------------------------------
+def _elf_type(path: str) -> str:
+    with open(path, "rb") as f:
+        return ELFFile(f)["e_type"]
+
+
+def mem_write_addr(addr: str, host_paths: dict[str, str]) -> int:
+    """marker.addr -> runtime address. Only position-dependent programs (ET_EXEC) for now: their addresses are the
+    load addresses. A shared object or PIE would need its load base (not supported yet -> not_runnable)."""
+    prog, _, hexa = addr.partition("!")
+    if prog not in host_paths:
+        raise EnvError(f"marker.addr program {prog} is not part of the target")
+    if _elf_type(host_paths[prog]) != "ET_EXEC":
+        raise EnvError(f"mem_write in position-independent {prog} is not supported yet")
+    return int(hexa, 16)
+
+
+def target_spec(handoff: dict[str, Any], state_target: dict[str, Any]) -> TargetSpec:
+    t = handoff["target"]
+    host = {p["id"]: p["path"] for p in state_target["programs"]}
+    main = next(p for p in t["programs"] if p["role"] == "main")
+    rootfs = state_target.get("rootfs")
+    files = () if rootfs else tuple((host[p["id"]], p["sandbox_path"].removeprefix("/target/"))
+                                    for p in t["programs"])
+    return TargetSpec(name=main["id"], arch=t["arch"], bits=int(t["bits"]), endian=t["endian"], fmt=t["format"],
+                      files=files, rootfs=rootfs, main=main["sandbox_path"])
+
+
+def with_libs(spec: TargetSpec, launch: dict[str, Any], libs: list[dict[str, str]], root: Path) -> tuple[TargetSpec, dict]:
+    """Add the libraries handoff listed (SPEC 11.8) next to the target and to its library path. Same for every run."""
+    if not libs:
+        return spec, launch
+    for x in libs:
+        if not (root / x["path"]).is_file() or sha256_file(root / x["path"]) != x["sha256"]:
+            raise EnvError(f"attached library {x['name']} is gone or has changed since handoff")
+    env = dict(launch.get("env") or {})
+    env["LD_LIBRARY_PATH"] = ":".join(x for x in (env.get("LD_LIBRARY_PATH"), f"/target/{attach.INNER}") if x)
+    files = tuple((str(root / x["path"]), f"{attach.INNER}/{x['name']}") for x in libs)
+    return replace(spec, files=spec.files + files), {**launch, "env": env}
+
+
+def fixed_launch(layout: Any, state_target: dict[str, Any]) -> dict[str, Any] | None:
+    """`vh run --launch <file>` pins the launch for regression runs (11.7); poc_writer's launch is then ignored."""
+    ref = state_target.get("launch")
+    if not ref:
+        return None
+    p = Path(ref)
+    return read_json(p if p.is_absolute() else layout.root / p)
+
+
+def prove_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The driver applies the strict list to env.json written by the PoC (any LD_* is refused there)."""
+    return {**cfg["prove"], "forbidden_env": list(FORBIDDEN_ENV),
+            "forbidden_env_prefix": list(FORBIDDEN_ENV_PREFIX) + ["LD_", "SNITCH_"]}
+
+
+# -- evidence --------------------------------------------------------------------------------------------------------
+def _last_lines(text: str, n: int = STDERR_LINES) -> list[str]:
+    return text.splitlines()[-n:]
+
+
+def run_summary(i: int, r: Evidence, marker_type: str, bits: int, endian: str) -> dict[str, Any]:
+    c = r.get("crash") or {}
+    out: dict[str, Any] = {
+        "run": i, "kind": r["run_kind"], "nonce": r["nonce"],
+        "signal": c.get("signal"), "pc": hex(c["pc"]) if c.get("pc") is not None else None,
+        "insn": c.get("insn"), "exit_code": (r.get("exit") or {}).get("code"),
+        "marker_found": marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian),
+        "still_running": r.get("still_running"),
+        "stderr_tail": _last_lines(r.get("stderr_tail", "")),
+        "poc_exit": (r.get("poc") or {}).get("exit"), "poc_stderr_tail": _last_lines((r.get("poc") or {}).get("stderr_tail", "")),
+    }
+    if marker_type == "pc_control":
+        out["expected_pc"] = hex(marker.derive_pc(r["nonce"], bits))
+    for k in ("launch_error", "env_error"):
+        if r.get(k):
+            out[k] = r[k]
+    if r.get("poc_violations"):
+        out["poc_violations"] = r["poc_violations"]
+    if r.get("launch_error"):
+        out["open_ports"] = (r.get("ready") or {}).get("open_ports")
+    return out
+
+
+def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, endian: str) -> None:
+    tag = f"{i}-{r['run_kind']}"
+    rec = dict(r)
+    (d / f"gdb-{tag}.log").write_text(rec.pop("gdb_log", "") or "")
+    crash = dict(rec.get("crash") or {})
+    (d / f"regs-{tag}.txt").write_text(crash.pop("regs", "") or "")
+    if rec.get("crash"):
+        rec["crash"] = crash
+    write_json(d / f"run-{tag}.json", rec)
+    m: dict[str, Any] = {"type": marker_type, "nonce": r["nonce"],
+                         "found": marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian)}
+    if marker_type == "pc_control":
+        m.update(expected=hex(marker.derive_pc(r["nonce"], bits)),
+                 observed_pc=hex(crash["pc"]) if crash.get("pc") is not None else None,
+                 mapped=marker.is_mapped(marker.derive_pc(r["nonce"], bits), crash.get("maps")))
+    elif marker_type == "cmd_exec":
+        m.update(expected=f"/snitch_marker/{r['nonce']}", files=r.get("marker_files"), commands=r.get("commands"),
+                 dir_empty_before=r.get("marker_dir_empty_before"))
+    else:
+        m.update(expected=marker.mem_value(r["nonce"], endian).hex(), hits=r.get("mem_hits"))
+    write_json(d / f"marker-{tag}.json", m)
+
+
+# -- node ------------------------------------------------------------------------------------------------------------
+def execute(ctx: Any, runner: Any) -> dict[str, Any]:
+    cur = ctx.state["current"]
+    pid = cur["path_id"]
+    ho_p = bundles.latest_out(ctx.layout, ctx.run_id, pid, "handoff")
+    pw_p = bundles.latest_out(ctx.layout, ctx.run_id, pid, "poc_writer")
+    if ho_p is None or pw_p is None:
+        raise ValueError("prove needs handoff and poc_writer outputs on this path")
+    ho, pw = read_json(ho_p)["body"], read_json(pw_p)["body"]
+    t = ho["target"]
+    bits, endian, mt = int(t["bits"]), t["endian"], pw["marker_type"]
+    ev_dir = ctx.dir / "evidence"
+    (ev_dir / "poc").mkdir(parents=True, exist_ok=True)
+    (ev_dir / "poc" / "trigger.py").write_text(pw["trigger"]["code"])
+    (ev_dir / "poc" / "benign.py").write_text(pw["benign"]["code"])
+    base = {"evidence_dir": ctx.layout.rel(ev_dir), "marker_type": mt, "inputs": {
+        "handoff": ctx.layout.rel(ho_p), "poc_writer": ctx.layout.rel(pw_p)}}
+
+    def not_runnable(why: str) -> dict[str, Any]:
+        summary = {"verdict": "not_runnable", "reason": why}
+        write_json(ev_dir / "summary.json", summary)
+        return {**base, "verdict": "not_runnable", "conditions": {f"c{i}": False for i in range(1, 5)},
+                "runs": [], "nonce_ids": [], "summary": summary}
+
+    if t["format"] != "elf":
+        return not_runnable(f"no runner for format {t['format']} (PE runner is an interface only)")
+    fixed = fixed_launch(ctx.layout, ctx.state["target"])
+    launch = fixed or pw["launch"]
+    # Defence in depth: commit already checks these (11.7); prove refuses to run a launch that breaks them.
+    bad = []
+    if launch["argv"][0] != ho["runner"]["target_path"]:
+        bad.append(f"argv[0] must be {ho['runner']['target_path']}, got {launch['argv'][0]}")
+    bad += [f"env {k} is not allowed" for k in env_violations(launch.get("env") or {})]
+    if bad:
+        summary = {"verdict": "launch_error", "reason": "; ".join(bad)}
+        write_json(ev_dir / "summary.json", summary)
+        return {**base, "verdict": "launch_error", "conditions": {f"c{i}": False for i in range(1, 5)},
+                "runs": [], "nonce_ids": [], "summary": summary}
+    try:
+        host = {p["id"]: p["path"] for p in ctx.state["target"]["programs"]}
+        maddr = mem_write_addr(pw["marker"]["addr"], host) if mt == "mem_write" else None
+        libs = {x["name"]: x for x in [*({**x, "path": ctx.layout.rel(Path(x["path"]))}
+                                         for x in attach.libraries(ctx.layout.work, ctx.state["target"])),
+                                       *(ho["runner"].get("attached_libs") or [])]}  # poc_writer may have fetched more
+        spec, launch = with_libs(target_spec(ho, ctx.state["target"]), launch, [libs[k] for k in sorted(libs)], ctx.layout.root)
+        sid = runner.prepare(spec)
+    except EnvError as e:
+        return not_runnable(str(e))
+    (ev_dir / "snapshot_id").write_text(sid + "\n")
+
+    nonces: list[dict[str, Any]] = []
+    trig: list[Evidence] = []
+    ben: Evidence | None = None
+    plan = ["trigger"] * TRIGGER_RUNS + ["benign"]
+    for i, kind in enumerate(plan, 1):
+        n = marker.new_nonce()
+        nonces.append({"run": i, "kind": kind, "nonce": n,
+                       "issued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+        write_json(ctx.dir / "nonces.json", {"nonces": nonces})  # before the run: an issued nonce is on record
+        code = pw["trigger" if kind == "trigger" else "benign"]
+        poc = PocSpec(marker_type=mt, channel=code["channel"], code=code["code"], launch=launch, marker_addr=maddr)
+        try:
+            r = runner.run(sid, poc, n, kind)
+        except EnvError as e:
+            r = {"run_kind": kind, "nonce": n, "env_error": str(e), "snapshot_id": sid}
+        write_evidence(ev_dir, i, r, mt, bits, endian)
+        if kind == "trigger":
+            trig.append(r)
+        else:
+            ben = r
+        if r.get("launch_error") or r.get("env_error"):
+            break  # the verdict is already fixed (11.6); later runs would only cost time
+    other = pw.get("other_defect")
+    j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=(other or ho.get("hypothesis") or {}).get("cwe"), launch=launch)
+    if other:  # the verdict is about that one; the hypothesis keeps what the lab showed for it
+        base.update(other_defect=other, hypothesis_grade="crash_only" if (ho.get("repro") or {}).get("reproduced") else "failed")
+    runs = [run_summary(i, r, mt, bits, endian) for i, r in enumerate(trig + ([ben] if ben else []), 1)]
+    warnings = []
+    if ben and ben.get("crash"):
+        warnings.append("benign_crashed")
+    if mt == "cmd_exec" and any(r["nonce"] in (r.get("marker_files") or []) and not marker.by_command(r, r["nonce"]) for r in trig):
+        warnings.append("the marker file was written by the target itself, not by a command it ran: this does not count")
+    summary = {"verdict": j["verdict"], "conditions": j["conditions"], "runs": runs, "warnings": warnings, **({"danger": j["danger"]} if "danger" in j else {}),
+               "launch_fixed": fixed is not None, "attached_libs": sorted(libs)}
+    write_json(ev_dir / "summary.json", summary)
+    return {**base, **j, "runs": runs, "nonce_ids": [x["nonce"] for x in nonces], "snapshot_id": sid,
+            "benign_crashed": bool(ben and ben.get("crash")), "summary": summary}
+
+
+def run(ctx: Any) -> dict[str, Any]:
+    return execute(ctx, ElfUserRunner(ctx.layout.work, prove_cfg(ctx.cfg)))

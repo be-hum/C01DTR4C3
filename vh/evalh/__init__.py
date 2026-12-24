@@ -1,0 +1,228 @@
+"""`vh eval` (SPEC 16.3): score finished or paused runs against cases with a known answer, stage by stage.
+
+Read-only over runs/: it never starts a run, calls an agent or opens a gate (vh has no LLM, and gates are human).
+A case is scored on the newest run of the same binary (by sha256); older runs are listed with their first failure.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+from vh.graph.state import Layout, load
+from vh.ids import utc_now
+from vh.jsonio import read_json, sha256_file, write_json, write_text
+
+STAGES = ("in_queue", "reason", "check", "emulate", "prove")
+# value sets a case may expect. STOPS end a safe path properly: nothing after them is required
+VALUES = {"reason": {"hypothesis", "no_issue"}, "check": {"verified", "mismatch"},
+          "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
+          "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
+STOPS = {("reason", "no_issue"), ("check", "mismatch"), ("emulate", "no_trigger")}
+PATH_NODES = ("summarize", "reason", "check", "emulate", "handoff", "dup_checker", "gate1", "poc_writer", "prove",
+              "recorder", "gate2")
+CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+class CaseError(ValueError):
+    """A case.json that cannot be used. Message is user-facing."""
+
+
+# ---- cases --------------------------------------------------------------------------------------------------------
+def load_case(layout: Layout, case_id: str) -> dict[str, Any]:
+    f = layout.root / "eval" / "cases" / case_id / "case.json"
+    if not CASE_ID.match(case_id) or not f.is_file():
+        raise CaseError(f"no such case: {case_id}")
+    try:
+        c = read_json(f)
+    except ValueError as exc:
+        raise CaseError(f"{case_id}: case.json is not JSON ({exc})") from exc
+    known, exp = c.get("known"), c.get("expect")
+    if not isinstance(c.get("binary"), str) or not isinstance(known, dict) or not isinstance(exp, dict):
+        raise CaseError(f"{case_id}: needs `binary`, `known` and `expect`")
+    for key in ("source", "sink_site"):
+        if not isinstance(known.get(key), str):
+            raise CaseError(f"{case_id}: known.{key} is missing")
+    if exp.get("in_queue") is not True:
+        raise CaseError(f"{case_id}: expect.in_queue must be true (a case names a path that must be examined)")
+    for k, v in exp.items():
+        vals = v if isinstance(v, list) else [v]
+        if k != "in_queue" and (k not in VALUES or not vals or not set(map(str, vals)) <= VALUES[k]):
+            raise CaseError(f"{case_id}: expect.{k} = {v!r}; allowed: {sorted(VALUES.get(k, [])) or list(STAGES)}")
+    return {"id": case_id, **c}
+
+
+def case_ids(layout: Layout) -> list[str]:
+    return sorted(p.parent.name for p in (layout.root / "eval" / "cases").glob("*/case.json"))
+
+
+# ---- one run ------------------------------------------------------------------------------------------------------
+def _rank(layout: Layout, run_id: str, known: dict[str, Any]) -> tuple[int, str] | None:
+    """1-based queue position of the first path with the known source and sink that visits known.path in order."""
+    f = layout.run_dir(run_id) / "paths.json"
+    if not f.is_file():
+        return None
+    for i, p in enumerate(read_json(f), 1):
+        if p["source"] != known["source"] or p["sink"].split("@", 1)[-1] != known["sink_site"]:
+            continue
+        nodes = iter(p["nodes"])
+        if all(want in nodes for want in known.get("path", [])):
+            return i, p["path_id"]
+    return None
+
+
+def _value(node: str, body: dict[str, Any]) -> str:
+    if body.get("commit_failed"):
+        return "error"
+    if node == "check":
+        return "verified" if body["all_verified"] else "mismatch"
+    return body["result"] if node == "emulate" else body["verdict"]
+
+
+def _reached(layout: Layout, s: dict[str, Any], pid: str) -> dict[str, str]:
+    """Last value of each stage on this path. A new attempt of a stage drops the later stages of the old attempt."""
+    got: dict[str, str] = {}
+    for h in s["history"]:
+        n = h["from"]
+        if h["path_id"] == pid and n in VALUES:
+            for later in STAGES[STAGES.index(n):]:
+                got.pop(later, None)
+            got[n] = _value(n, read_json(layout.abs(h["body_ref"]))["body"])
+    cur = s.get("current") or {}
+    if cur.get("path_id") == pid and s["node"] in PATH_NODES and not any(r["path_id"] == pid for r in s["results"]):
+        at = PATH_NODES.index(s["node"])  # a retry is under way: what it is about to redo does not count
+        got = {n: v for n, v in got.items() if PATH_NODES.index(n) < at}
+    return got
+
+
+def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, Any]:
+    s = load(layout, run_id)
+    exp = case["expect"]
+    out: dict[str, Any] = {"run": run_id, "status": s["status"], "stages": {}, "rank": None, "path_id": None,
+                           "first_fail": None}
+    st = out["stages"]
+
+    def mark(stage: str, result: str, value: Any = None) -> None:
+        st[stage] = {"result": result, "expected": exp.get(stage), "actual": value}
+
+    def finish(rest: str) -> dict[str, Any]:
+        for name in STAGES:
+            if name in exp and name not in st:
+                mark(name, rest)
+        results = {x["result"] for x in st.values()}
+        out["overall"] = "fail" if out["first_fail"] else "wait" if "wait" in results else \
+            "incomplete" if out.get("ended") else "pass"
+        return out
+
+    hit = _rank(layout, run_id, case["known"])
+    if hit is None:
+        if s["path_queue"] is None:  # classify..enumerate has not finished
+            if s["status"] in ("failed", "done", "ask_user"):
+                out["first_fail"] = s["node"] if s["node"] != "END" else "classify"
+                return finish("skip")
+            return finish("wait")
+        out["first_fail"] = "in_queue"
+        mark("in_queue", "fail", False)
+        return finish("skip")
+    out["rank"], out["path_id"] = hit
+    mark("in_queue", "pass", True)
+    got = _reached(layout, s, out["path_id"])
+    end = next((r for r in s["results"] if r["path_id"] == out["path_id"]), None)
+    for name in STAGES[1:]:
+        if name not in got:
+            continue
+        want = exp.get(name)
+        if want is None:
+            mark(name, "info", got[name])  # not part of this case's expectation; shown only
+            if (name, got[name]) in STOPS and end:
+                out["first_fail"] = name  # the path ended here although the case expects a later stage
+                return finish("skip")
+            continue
+        ok = got[name] in (want if isinstance(want, list) else [want])
+        mark(name, "pass" if ok else "fail", got[name])
+        if not ok:
+            out["first_fail"] = name
+            return finish("skip")
+        if end and (name, got[name]) in STOPS:
+            return finish("n/a")
+    if end and any(n in exp and n not in got for n in STAGES[1:]):
+        if end["verdict"] == "error":
+            out["first_fail"] = end["stage"]  # e.g. summarize or poc_writer gave up
+        else:
+            out["ended"] = f"{end['verdict']} at {end['stage']}"  # e.g. a human rejected gate1
+        return finish("skip")
+    if s["status"] == "failed" and s["node"] in PATH_NODES and (s.get("current") or {}).get("path_id") == out["path_id"]:
+        out["first_fail"] = s["node"]
+        return finish("skip")
+    return finish("wait")
+
+
+# ---- report -------------------------------------------------------------------------------------------------------
+def _runs_by_sha(layout: Layout) -> dict[str, list[str]]:
+    by: dict[str, list[str]] = {}
+    for rid in sorted((d.name for d in layout.runs.glob("r*") if layout.state_file(d.name).is_file()), reverse=True):
+        by.setdefault(load(layout, rid)["target"]["sha256"], []).append(rid)  # ids start with the time: newest first
+    return by
+
+
+def evaluate(layout: Layout, only: str | None = None) -> dict[str, Any]:
+    runs = _runs_by_sha(layout)
+    rows = []
+    for cid in [only] if only else case_ids(layout):
+        row: dict[str, Any] = {"case": cid}
+        rows.append(row)
+        try:
+            case = load_case(layout, cid)
+        except CaseError as exc:
+            if only:
+                raise
+            row.update(overall="bad_case", detail=str(exc))
+            continue
+        binary = layout.root / case["binary"]  # an absolute path stays absolute
+        if not binary.is_file():
+            row.update(overall="no_binary", detail=case["binary"])
+            continue
+        ids = runs.get(sha256_file(binary), [])
+        if not ids:
+            row.update(overall="no_run", detail=f"vh run {case['binary']}")
+            continue
+        scored = [score_run(layout, case, r) for r in ids]
+        row.update(scored[0], earlier=[{k: x[k] for k in ("run", "overall", "first_fail")} for x in scored[1:]])
+    return {"schema": "snitch/eval/v1", "at": utc_now(), "cases": rows}
+
+
+def table(rep: dict[str, Any]) -> str:
+    head = ["case", *STAGES, "overall", "first_fail", "earlier", "run"]
+    lines = [head]
+    for r in rep["cases"]:
+        cells = []
+        for name in STAGES:
+            x = r.get("stages", {}).get(name)
+            if x is None:
+                cells.append("-")
+            elif name == "in_queue" and x["result"] == "pass":
+                cells.append(f"pass(#{r['rank']})")
+            elif x["actual"] in (None, False):
+                cells.append(x["result"])
+            else:
+                cells.append(f"{x['result']}({x['actual']})")
+        old = r.get("earlier") or []
+        lines.append([r["case"], *cells, r["overall"], r.get("first_fail") or r.get("ended") or "-",
+                      f"{sum(x['overall'] == 'pass' for x in old)}/{len(old)} pass" if old else "-",
+                      r.get("run") or r.get("detail", "-")])
+    width = [max(len(str(row[i])) for row in lines) for i in range(len(head))]
+    return "\n".join("  ".join(str(c).ljust(w) for c, w in zip(row, width)).rstrip() for row in lines) + "\n"
+
+
+def report(layout: Layout, only: str | None = None) -> tuple[dict[str, Any], str]:
+    """Evaluate, write eval/reports/<at>.json and .txt; return the CLI line and the table."""
+    rep = evaluate(layout, only)
+    stem = layout.root / "eval" / "reports" / re.sub(r"[^0-9TZ]", "", rep["at"])
+    txt = table(rep)
+    write_json(Path(f"{stem}.json"), rep)
+    write_text(Path(f"{stem}.txt"), txt)
+    counts: dict[str, int] = {}
+    for r in rep["cases"]:
+        counts[r["overall"]] = counts.get(r["overall"], 0) + 1
+    return {"ok": True, "report": layout.rel(Path(f"{stem}.json")), "cases": len(rep["cases"]),
+            **dict(sorted(counts.items()))}, txt
