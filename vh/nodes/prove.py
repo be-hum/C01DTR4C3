@@ -119,7 +119,10 @@ def run_summary(i: int, r: Evidence, marker_type: str, bits: int, endian: str) -
     out: dict[str, Any] = {
         "run": i, "kind": r["run_kind"], "nonce": r["nonce"],
         "signal": c.get("signal"), "pc": hex(c["pc"]) if c.get("pc") is not None else None,
-        "insn": c.get("insn"), "exit_code": (r.get("exit") or {}).get("code"),
+        "insn": c.get("insn"),
+        # where the input landed: the word a return would take, and the address an access failed at
+        "sp_word": hex(c["sp_word"]) if c.get("sp_word") is not None else None,
+        "fault_addr": hex(c["fault_addr"]) if c.get("fault_addr") is not None else None, "exit_code": (r.get("exit") or {}).get("code"),
         "marker_found": marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian),
         "still_running": r.get("still_running"),
         "stderr_tail": _last_lines(r.get("stderr_tail", "")),
@@ -161,7 +164,8 @@ def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, en
 
 
 # -- node ------------------------------------------------------------------------------------------------------------
-def execute(ctx: Any, runner: Any) -> dict[str, Any]:
+def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
+    """`quick` is for try_poc (vh/lab/trial.py): stop after a first trigger run that shows nothing. prove never sets it."""
     cur = ctx.state["current"]
     pid = cur["path_id"]
     ho_p = bundles.latest_out(ctx.layout, ctx.run_id, pid, "handoff")
@@ -213,6 +217,9 @@ def execute(ctx: Any, runner: Any) -> dict[str, Any]:
     nonces: list[dict[str, Any]] = []
     trig: list[Evidence] = []
     ben: Evidence | None = None
+    other = pw.get("other_defect")
+    cwe = (other or ho.get("hypothesis") or {}).get("cwe")
+    missed = False
     plan = ["trigger"] * TRIGGER_RUNS + ["benign"]
     for i, kind in enumerate(plan, 1):
         n = marker.new_nonce()
@@ -232,8 +239,14 @@ def execute(ctx: Any, runner: Any) -> dict[str, Any]:
             ben = r
         if r.get("launch_error") or r.get("env_error"):
             break  # the verdict is already fixed (11.6); later runs would only cost time
-    other = pw.get("other_defect")
-    j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=(other or ho.get("hypothesis") or {}).get("cwe"), launch=launch)
+        if quick and i == 1 and not marker.marker_ok(r, mt, n, bits=bits, endian=endian) and not marker.danger(
+                r, n, cwe=cwe, launch=launch):
+            missed = True
+            break
+    if missed:
+        j = {"verdict": "crash_only" if trig[0].get("crash") else "failed", "conditions": {f"c{i}": False for i in range(1, 5)}}
+    else:
+        j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch)
     if other:  # the verdict is about that one; the hypothesis keeps what the lab showed for it
         base.update(other_defect=other, hypothesis_grade="crash_only" if (ho.get("repro") or {}).get("reproduced") else "failed")
     runs = [run_summary(i, r, mt, bits, endian) for i, r in enumerate(trig + ([ben] if ben else []), 1)]
