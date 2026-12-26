@@ -4,11 +4,14 @@ from __future__ import annotations
 import ast
 from typing import Any
 
+from vh.nodes import scene as scenes
+
 CHANNEL_RULES = """\
 vh refuses the output, before running anything, unless all of this holds:
-- trigger reads SNITCH_NONCE or SNITCH_PC from the environment by that name, also when no marker can be reached.
-- launch.env sets no LD_*, SNITCH_*, QEMU_* or GDB* variable. Only LD_LIBRARY_PATH may name folders under /target; vh adds
-  runner.attached_libs itself.
+- there is an environment (set_scene). Its launch.env sets no LD_*, SNITCH_*, QEMU_* or GDB* variable. Only LD_LIBRARY_PATH
+  may name folders under /target; vh adds runner.attached_libs itself.
+- with pc_control, mem_write or cmd_exec, trigger reads SNITCH_NONCE or SNITCH_PC from the environment by that name.
+- marker_type goal needs an environment that holds GOAL; crash is refused for defects that write memory or run commands.
 The code is a standalone Python 3 script (standard library only), run alone in a sandbox with no internet.
 - tcp: vh starts the target, waits for launch.port, then runs the script; connect to env SNITCH_HOST:SNITCH_PORT.
 - stdin: write the bytes to /out/stdin.bin; vh then starts the target with them as stdin.
@@ -25,16 +28,24 @@ def channel_rules(prove_cfg: dict[str, Any]) -> str:
                             "happened until then; the target is slower there than in the lab (gdb).\n")
 
 
-def errors(body: dict[str, Any], runner: dict[str, Any]) -> list[str]:
-    errs = []
-    launch = body["launch"]
-    want = runner.get("target_path")
-    if want and launch["argv"][0] != want:
-        errs.append(f"launch/argv: argv[0] must be {want}, got {launch['argv'][0]}")
+# These can do more than end the service, so a crash is never all there is to show for them.
+MORE_THAN_CRASH = {f"CWE-{n}" for n in (77, 78, 88, 94, 120, 121, 122, 123, 124, 134, 415, 416, 787)}
+
+
+def errors(body: dict[str, Any], runner: dict[str, Any], scene: dict[str, Any] | None, cwe: str | None = None) -> list[str]:
+    if scene is None:
+        return ["environment: none yet. Call set_scene first, then write the PoC for it"]
+    errs, launch, mt = [], scene["launch"], body["marker_type"]
+    if body.get("launch") not in (None, launch):
+        errs.append("launch: belongs to the environment (set_scene); leave it out here")
+    if mt == "goal" and not scenes.reaches_goal(scene):
+        errs.append("marker_type: goal needs GOAL in the environment (set_scene: lock, or {{GOAL}} / SNITCH_GOAL)")
+    if mt == "crash" and cwe in MORE_THAN_CRASH:
+        errs.append(f"marker_type: {cwe} can do more than end the service; crash is for defects that cannot")
     if body["trigger"]["channel"] != body["benign"]["channel"]:
         errs.append("benign/channel: must equal trigger/channel (only the input may differ)")
     if body["trigger"]["channel"] == "tcp" and "port" not in launch:
-        errs.append("launch/port: required for channel tcp")
+        errs.append("trigger/channel: tcp needs an environment with launch.port")
     if body["marker_type"] == "mem_write":
         allowed = runner.get("marker_addrs") or []
         if body["marker"]["addr"] not in allowed:
@@ -49,6 +60,6 @@ def errors(body: dict[str, Any], runner: dict[str, Any]) -> list[str]:
             ast.parse(code)
         except (SyntaxError, ValueError) as exc:
             errs.append(f"{kind}/code: not valid Python ({exc})")
-    if not any(v in body["trigger"]["code"] for v in ("SNITCH_NONCE", "SNITCH_PC")):
+    if mt in ("pc_control", "mem_write", "cmd_exec") and not any(v in body["trigger"]["code"] for v in ("SNITCH_NONCE", "SNITCH_PC")):
         errs.append("trigger/code: must read SNITCH_NONCE (or SNITCH_PC); the marker changes on every execution")
     return errs

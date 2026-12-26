@@ -20,12 +20,18 @@ GRADE = {"confirmed": "증명됨: 공격 입력 두 번에서 모두 표식이 �
          "launch_error": "증명 실패: 샌드박스에서 프로그램이 제대로 시작되지 않았습니다.",
          "not_runnable": "증명 불가: 이 환경에서는 프로그램을 실행할 수 없습니다.",
          "duplicate": "이미 공개된 버그라 증명하지 않았습니다.", "gate1_rejected": "관문 1에서 거절하셔서 증명하지 않았습니다."}
+REACHED = ("증명됨: 공격자가 시나리오에서 노리는 값을 두 번 모두 가져왔고, 정상 사용에서는 나오지 않았습니다. "
+           "이 값은 실행마다 바뀌며 PoC는 미리 알 수 없습니다.")
+ENDS = ("서비스 중단 확인: 공격 입력 두 번에서 모두 프로그램이 죽었고 정상 입력에서는 죽지 않았습니다. "
+        "이 결함으로 할 수 있는 일은 여기까지라고 보고 더 시도하지 않았습니다.")
 MARKER = {"pc_control": "실행 위치를 매번 바뀌는 주소로 옮기기", "mem_write": "지정한 메모리에 매번 바뀌는 값 쓰기",
-          "cmd_exec": "매번 바뀌는 이름의 파일을 만드는 명령 실행시키기"}
+          "cmd_exec": "매번 바뀌는 이름의 파일을 만드는 명령 실행시키기",
+          "goal": "시나리오에서 공격자가 노리는 값까지 가져오기", "crash": "서비스가 죽는 것 보이기"}
 DANGER = {"stack_overwritten": "스택의 버퍼 밖을 덮어쓴 것을 스택 보호장치가 발견했습니다. 이 보호장치를 피하지 못하면 피해는 프로그램 중단에 그칩니다.",
           "heap_corrupted": "힙 관리 정보가 망가진 것을 메모리 할당기가 발견했습니다.",
           "jump_to_bad_address": "프로그램이 엉뚱한 주소로 실행을 옮겼습니다.",
           "write_to_bad_address": "프로그램이 엉뚱한 주소에 값을 쓰려고 했습니다.",
+          "secret_leaked": "프로그램이 지키던 비밀값을 공격자가 빼냈습니다. 그 값으로 얻는 것까지는 보이지 못했습니다.",
           "file_written_outside": "실행 설정에서 열어 주지 않은 폴더에 파일을 썼습니다."}
 
 
@@ -98,6 +104,50 @@ def _known(dup: dict[str, Any] | None) -> list[str]:
     return [*out, ""]
 
 
+def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """The environment the verdict holds in. vh's own list of what was made up comes first; the reasons are the agent's."""
+    if not env:
+        return [], []
+    launch = env.get("launch") or {}
+    out = ["## 증명한 환경", "대상 프로그램은 분석한 그대로이고, 아래는 시나리오에 맞춰 주변에 꾸민 것입니다.", "",
+           "공격 시나리오 (에이전트):", *_quote(env.get("story"), 1500), "",
+           "- **실행 명령:** `" + _line(" ".join(str(a) for a in launch.get("argv") or [])) + "`"]
+    if launch.get("env"):
+        out.append("- **환경 변수:** " + _line(", ".join(f"`{k}={v}`" for k, v in launch["env"].items())))
+    if env.get("files"):
+        out.append("- **넣은 파일:** " + _line(", ".join(f"`{f}`" for f in env["files"]), 1500))
+    for p in env.get("peers") or []:
+        out.append(f"- **꾸민 상대 서버:** 포트 {p.get('port') or '없음'}, {_line(p.get('why'))}")
+    if env.get("victim"):
+        out.append("- **피해자 역할:** 공격 전에 프로그램을 정상적으로 사용했습니다.")
+    if env.get("lock"):
+        out.append("- **비밀값이 있어야 열리는 문:** ColdTrace가 띄운 것으로, 비밀값으로 인증해야만 목표 값을 줍니다.")
+    if env.get("protected"):
+        out.append(f"- **정상 사용으로는 얻을 수 없는 이유 (에이전트):** {_line(env['protected'], 800)}")
+    warn = [f"이 환경에서만 확인한 조건입니다: {_line(c)}" for c in env.get("conditions") or []]
+    if (env.get("versions") or 1) > 1:
+        warn.append(f"시도하는 동안 환경을 {env['versions']}번 새로 정했습니다. 판정은 마지막 환경에 대한 것입니다.")
+    if env.get("protected"):
+        warn.append("비밀값이나 목표 값을 정상 기능으로도 얻을 수 있는 환경이라면 이 증명은 의미가 없습니다. 위의 이유가 맞는지 봐 주세요.")
+    return [*out, ""], warn
+
+
+def _steps(runs: list[dict[str, Any]]) -> list[str]:
+    """What the attacker got, next to what vh had planted. The values are made up for one execution and worthless after it."""
+    if not any((r.get("planted") and (r.get("got") or {}).get("secret")) or (r.get("got") or {}).get("goal") for r in runs):
+        return []
+    out = ["", "### 공격이 가져온 것", "비밀값과 목표 값은 ColdTrace가 실행마다 새로 만든 가짜 값이고, PoC에는 알려 주지 않습니다.", "",
+           "| 실행 | 심어 둔 비밀값 | 빼냈나 | 심어 둔 목표 값 | 가져왔나 |", "|---|---|---|---|---|"]
+    for r in runs:
+        p, g = r.get("planted") or {}, r.get("got") or {}
+        out.append(f"| {'공격' if r.get('kind') == 'trigger' else '정상'} {r.get('run')} | `{p.get('secret')}` | "
+                   f"{'예' if g.get('secret') else '아니오'} | `{p.get('goal')}` | {'예' if g.get('goal') else '아니오'} |")
+    says = next((r["poc_says"] for r in runs if r.get("kind") == "trigger" and r.get("poc_says")), [])
+    if says:
+        out += ["", "공격 과정 (PoC가 출력한 말):", *_quote("\n".join(says), 2000)]
+    return out
+
+
 def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None) -> tuple[list[str], list[str]]:
     out, warn = ["## 결과", f"**`{grade}`** {GRADE.get(str(grade), '')}".rstrip()], []
     if not prove:
@@ -105,20 +155,28 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None)
     mt = prove.get("marker_type")
     for d in prove.get("danger") or []:
         out.append(f"- **확인한 손상:** {DANGER.get(d, d)}")
+    if grade == "confirmed" and mt == "goal":
+        out[1] = f"**`{grade}`** {REACHED}"
+    if prove.get("effect_shown"):
+        out[1] = f"**`{grade}`** {ENDS}"
+    env, more = _scene(prove.get("environment"))
+    warn += more
     if poc:
         out.append(f"- **시도한 증명 방식:** {MARKER.get(str(mt), mt)}")
-        out.append("- **실행 명령:** `" + _line(" ".join(str(a) for a in (poc.get("launch") or {}).get("argv") or [])) + "`")
+        if not env:
+            out.append("- **실행 명령:** `" + _line(" ".join(str(a) for a in (poc.get("launch") or {}).get("argv") or [])) + "`")
     for r in prove.get("runs") or []:
         what = f"신호 {r['signal']}로 죽음" if r.get("signal") else "죽지 않음"
         mark = "표식 있음" if r.get("marker_found") else "표식 없음"
         out.append(f"- {'공격' if r.get('kind') == 'trigger' else '정상'} 입력: {what}, {mark}")
+    out += _steps(prove.get("runs") or [])
     if poc and poc.get("explanation"):
         out += ["", "에이전트의 PoC 설명:", *_quote(poc["explanation"], 1500)]
     if any("written by the target itself" in str(w) for w in (prove.get("summary") or {}).get("warnings") or []):
         warn.append("표식 파일이 생겼지만 명령 실행이 아니라 프로그램이 직접 쓴 것이라 명령 실행의 증거로 인정하지 않았습니다.")
     if prove.get("benign_crashed"):
         warn.append("정상 입력에서도 프로그램이 죽었습니다.")
-    return [*out, ""], warn
+    return [*out, "", *env], warn
 
 
 def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None]) -> str:

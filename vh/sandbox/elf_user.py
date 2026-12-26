@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -77,7 +78,30 @@ class Outcome:
     seen: dict[str, Any] = field(default_factory=dict)
 
 
+def _read(p: Path, limit: int = 1 << 20) -> bytes:
+    """A file code in a sandbox wrote: never through a link it may have planted."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return b""
+    with os.fdopen(fd, "rb") as f:
+        return f.read(limit) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
+
+
+def loot(ex: Path, scene: dict[str, Any], channel: str) -> dict[str, Any]:
+    """What came back of the values planted for this execution. A PoC that talks to the target reports it; otherwise it can
+    only show in what the target itself prints, since the PoC is over before the target starts."""
+    secret, goal = scene["secret"].encode(), scene["goal"].encode()
+    if channel == "tcp":
+        seen_s, seen_g = _read(ex / "out" / "secret"), _read(ex / "out" / "goal")
+    else:
+        seen_s = seen_g = _read(ex / "result" / "target.out")
+    return {"secret": scene["secret"], "goal": scene["goal"], "got_secret": secret in seen_s, "got_goal": goal in seen_g}
+
+
 class ElfUserRunner:
+    scenes = False  # can it set up more than a launch? (vh/sandbox/docker.py can)
+
     def __init__(self, work: Path, prove_cfg: dict[str, Any]):
         self.work = work
         self.cfg = prove_cfg
@@ -178,6 +202,7 @@ class ElfUserRunner:
             "ready_delay_s": self.cfg["ready_delay_s"], "boot_timeout_s": self.cfg["boot_timeout_s"],
             "run_timeout_s": self.cfg["run_timeout_s"], "settle_s": self.cfg["settle_s"],
             "bits": target.bits, "endian": target.endian, "watch": poc.marker_addr,
+            "programs": poc.extra.get("programs") or {},
             "forbidden_env": list(self.cfg["forbidden_env"]), "forbidden_env_prefix": list(self.cfg["forbidden_env_prefix"]),
             "poc_env": {"SNITCH_NONCE": nonce, "SNITCH_PC": hex(pc), "SNITCH_HOST": "127.0.0.1",
                         "SNITCH_PORT": str(launch.get("port") or ""), "SNITCH_CHANNEL": poc.channel,
@@ -203,6 +228,9 @@ class ElfUserRunner:
         if snapshot_id not in self._snap:
             raise EnvError(f"unknown snapshot {snapshot_id}")
         target, root = self._snap[snapshot_id]
+        scene = poc.extra.get("scene")
+        if scene and not self.scenes and any(scene.get(k) for k in ("files", "peers", "victim", "lock")):
+            raise EnvError("this scenario needs containers (prove.backend = \"docker\")")
         tools = self.tools(target)
         base = self.work / target.name / "exec"
         base.mkdir(parents=True, exist_ok=True)
@@ -212,8 +240,12 @@ class ElfUserRunner:
                 (ex / d).mkdir()
             (ex / "poc" / "poc.py").write_text(poc.code)
             job = self.job(target, poc, nonce, tools)
+            if scene:
+                (ex / "scene.json").write_text(json.dumps(scene))  # for the host side only; nothing mounts it
             (ex / "job.json").write_text(json.dumps(job, sort_keys=True))
             limit = self.cfg["boot_timeout_s"] + 2 * self.cfg["run_timeout_s"] + self.cfg["settle_s"] + 60
+            if scene:
+                limit += self.cfg["boot_timeout_s"] * 6 + self.cfg["run_timeout_s"] + 120  # peers and the victim
             p = self.launch(root, ex, job, limit)
             rp = ex / "result" / "result.json"
             if not rp.is_file():
@@ -222,7 +254,11 @@ class ElfUserRunner:
             gdb_log = (ex / "result" / "gdb.log").read_text(errors="replace") if (ex / "result" / "gdb.log").is_file() else ""
             # The host lists the marker directory itself; the driver's own listing is only a cross-check.
             files = sorted(f.name for f in (ex / "marker").iterdir())
-            return self._evidence(r, run_kind, nonce, snapshot_id, files, gdb_log)
+            ev = self._evidence(r, run_kind, nonce, snapshot_id, files, gdb_log)
+            if scene:
+                ev["loot"] = loot(ex, scene, poc.channel)
+                ev["around"] = r.get("around", {})
+            return ev
         finally:
             shutil.rmtree(ex, ignore_errors=True)
 

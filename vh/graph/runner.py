@@ -41,8 +41,8 @@ from vh.nodes import (
     dup_rules,
     poc_rules,
     prepare_agent,
+    scene,
 )
-from vh.sandbox.base import env_violations
 
 FINISHED = ("done", "failed", "ask_user")
 
@@ -281,9 +281,9 @@ def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any]
         if extra:
             errs.append(f"summaries: not requested: {sorted(extra)}")
     elif node == "poc_writer":
-        for k in env_violations(body["launch"]["env"]):
-            errs.append(f"launch/env: {k} is not allowed (it could plant the marker without the target)")
-        errs += poc_rules.errors(body, inj["task"]["runner"])
+        p = s["pending"]
+        errs += poc_rules.errors(body, inj["task"]["runner"], scene.find(layout, s["run_id"], s["current"]["path_id"], p["attempt"]),
+                                 ((inj["task"].get("finding") or {}).get("hypothesis") or {}).get("cwe"))
     elif node == "recorder":
         for k, want in (inj["task"].get("kb_key") or {}).items():
             if body["kb_proposal"][k] != want:

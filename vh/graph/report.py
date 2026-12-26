@@ -15,9 +15,9 @@ from vh.jsonio import read_json
 
 # verdict -> (label, what it means); most important first
 VERDICT = {
-    "confirmed": ("증명됨", "공격자가 실행을 통제할 수 있음을 샌드박스에서 보였습니다"),
+    "confirmed": ("증명됨", "공격자가 실행을 통제하거나 노리는 값을 얻는 것까지 샌드박스에서 보였습니다"),
     "danger_possible": ("위험 행동 가능", "위험한 손상은 확인했지만 통제까지는 보이지 못했습니다"),
-    "crash_only": ("크래시만 확인", "죽기는 하지만 통제했다는 증거가 없습니다"),
+    "crash_only": ("크래시만 확인", "죽기는 하지만 그 이상을 했다는 증거가 없습니다"),
     "rejected": ("검증 탈락", "진짜 버그가 섞일 수 있으니 직접 확인하세요"),
     "failed": ("증명 실패", "공격 입력으로 아무 일도 일어나지 않았습니다"),
     "launch_error": ("증명 실패", "샌드박스에서 프로그램이 제대로 시작되지 않았습니다"),

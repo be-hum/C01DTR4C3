@@ -43,14 +43,20 @@ def _why(verdict: str, stage: str, get: Any, last: dict[str, Any], hyp: dict[str
         return "a human rejected it at gate1"
     pr = get("prove")
     if verdict == "confirmed":
-        return f"proved in the sandbox ({pr.get('marker_type')}): " + str(hyp.get("summary", ""))
+        return f"proved in the sandbox ({pr.get('marker_type')}{_where(pr)}): " + str(hyp.get("summary", ""))
     if verdict == "danger_possible":
-        return (f"a dangerous action is possible ({', '.join(pr.get('danger') or [])}), control was not shown: "
+        return (f"a dangerous action is possible ({', '.join(pr.get('danger') or [])}), the end of the attack was not shown{_where(pr)}: "
                 + str(hyp.get("summary", "")))
     summ = pr.get("summary") or {}
     runs = "; ".join(f"run {r['run']}: signal {r.get('signal')}, pc {r.get('pc')}, launch_error "
                      f"{(r.get('launch_error') or {}).get('reason')}" for r in summ.get("runs", []))
     return f"prove {verdict}: " + str(summ.get("reason") or runs)
+
+
+def _where(pr: dict[str, Any]) -> str:
+    """Conditions of the environment a proof holds in."""
+    c = (pr.get("environment") or {}).get("conditions")
+    return "; only with " + "; ".join(c) if c else ""
 
 
 OUTCOME = {"confirmed": "success", "danger_possible": "success", "duplicate": "known"}  # any other grade: failure

@@ -3,9 +3,10 @@ runs the PoC in the inner sandbox, collects what happened into /job/result/resul
 
 Layout inside the outer sandbox: /target (rootfs + throwaway write layer), /snitch_marker (target side only),
 /snitch/{driver,gdbscript}.py, /job/job.json, /job/poc (ro), /job/out (PoC output, rw), /job/result (rw).
-With job["poc_by"] == "host" (vh/sandbox/docker.py) the PoC runs in a container of its own: the driver asks for it with a file
-in /job/result and waits; the host adds what it saw of the PoC to the result.
+With job["poc_by"] == "host" (vh/sandbox/docker.py) the PoC, and the peers and the victim of a scenario, run in containers of
+their own: the driver asks for each with a file in /job/result and waits; the host adds what it saw of them to the result.
 """
+import hashlib
 import json
 import os
 import re
@@ -136,13 +137,19 @@ class Driver:
                                   "inner_binds_marker": any(MARKER_DIR in a for a in argv),
                                   "inner_argv": argv}
 
+    def ask_host(self, what):
+        open(os.path.join(RESULT, what + ".wanted"), "w").close()
+        done = os.path.join(RESULT, what + ".done")
+        # starting the container takes time of its own, on top of what the code in it may use
+        if not self.wait_for(lambda: os.path.exists(done), self.j["run_timeout_s"] + 60):
+            raise OSError("the host did not run: " + what)
+        with open(done) as f:
+            return json.load(f)
+
     def run_poc(self):
         self.mark("poc start")
         if self.j.get("poc_by") == "host":
-            open(os.path.join(RESULT, "poc.wanted"), "w").close()
-            # starting the container takes time of its own, on top of what the PoC may use
-            if not self.wait_for(lambda: os.path.exists(os.path.join(RESULT, "poc.done")), self.j["run_timeout_s"] + 60):
-                raise OSError("the host did not run the PoC")
+            self.ask_host("poc")
             self.mark("poc end")
             return
         cmd = inner_argv(self.poc_env()) + ["/usr/bin/python3", "-I", "/poc/poc.py"]
@@ -267,19 +274,55 @@ class Driver:
             kill_group(p)
         self.mark("target collected")
 
+    # -- scenario -------------------------------------------------------------------------------------------------
+    def check_programs(self):
+        """The scenario may change anything around the target, but the target itself is the one that was analysed."""
+        for path, want in sorted((self.j.get("programs") or {}).items()):
+            with open(path, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != want:
+                    raise OSError("the target's program is not the analysed one: " + path)
+
+    def start_peers(self):
+        if not self.j.get("peers"):
+            return True
+        self.ask_host("peers")
+        missing = []
+        for p in self.j["peers"]["ports"]:
+            if not self.wait_for(lambda p=p: p in listening_ports(), self.j["boot_timeout_s"]):
+                missing.append(p)
+        if self.j["peers"]["settle"]:
+            time.sleep(1)  # one without a TCP port: nothing to wait for
+        if missing:
+            self.r["launch_error"] = {"reason": "peer_port_not_open", "ports": missing, "open_ports": listening_ports()}
+        self.mark("peers ready")
+        return not missing
+
+    def run_victim(self):
+        """Normal use by someone else, before the attack. The target has to survive it."""
+        if not self.j.get("victim"):
+            return True
+        got = self.ask_host("victim")
+        if not got.get("ok"):
+            self.r["launch_error"] = {"reason": "victim_failed", "open_ports": listening_ports()}
+        elif self.target_done():
+            self.r["launch_error"] = {"reason": "target_ended_during_normal_use", "open_ports": listening_ports()}
+        self.mark("victim ready")
+        return "launch_error" not in self.r
+
     # -- main -----------------------------------------------------------------------------------------------------
     def run(self):
         j = self.j
         self.config_check()
+        self.check_programs()
         self.r["marker_dir_empty_before"] = os.listdir(MARKER_DIR) == []
         if j["channel"] != "tcp":
             self.run_poc()
             self.apply_poc_files()
         self.r["launch"] = {"argv": self.argv, "env_keys": sorted(self.env), "stdin": self.stdin}
-        if not self.start_target():
+        if not self.start_peers() or not self.start_target():
             return
         if j["channel"] == "tcp":
-            if not self.wait_ready():
+            if not self.wait_ready() or not self.run_victim():
                 self.finish_target(0)
                 return
             self.run_poc()
@@ -303,6 +346,9 @@ class Driver:
                               if "exec" in h and h["exec"] != own][:200]
         self.r["marker_files_driver"] = sorted(os.listdir(MARKER_DIR))
         self.r["stdout_tail"] = tail(T_OUT)
+        if os.path.exists(T_OUT):  # all of it, for values the target gives away there
+            with open(T_OUT, "rb") as f, open(os.path.join(RESULT, "target.out"), "wb") as g:
+                g.write(f.read(MAX_POC_FILE))
         self.r["stderr_tail"] = tail(T_ERR)
         self.r["duration"] = round(time.monotonic() - self.t0, 3)
         for name in ("/tmp/gdb.log",):

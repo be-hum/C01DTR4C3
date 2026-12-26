@@ -15,7 +15,7 @@ from vh.graph.edges import AGENT_NAME
 from vh.graph.state import Layout
 from vh.jsonio import read_json, sha256_file
 from vh.kb import records, select, store
-from vh.nodes import dup_rules
+from vh.nodes import dup_rules, scene
 from vh.nodes.poc_rules import channel_rules
 
 IN_SCHEMA = "snitch/in/v1"
@@ -181,7 +181,7 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
     """What poc_writer has to trigger, from the handoff: all of it in in.json, so nothing has to be looked up first."""
     rep = ho.get("repro")
     runs = (rep or {}).get("runs") or [{}]
-    return {"hypothesis": {k: v for k, v in (ho.get("hypothesis") or {}).items() if k != "explanation"},  # that is for the human
+    return {"hypothesis": ho.get("hypothesis") or {},  # its explanation tells who attacks, how and under which conditions
             "claims_verified": ho.get("claims_verified") or [], "claims_open": ho.get("claims_open") or [],
             "repro": {**{k: rep.get(k) for k in ("reproduced", "script", "faked")}, "events": runs[0].get("events")} if rep else None}
 
@@ -216,7 +216,9 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
         prev = latest_out(layout, state["run_id"], cur["path_id"], "poc_writer")
         runner = found.get("runner") or {}
         fixed = runner.get("fixed_launch")
+        env = scene.find(layout, state["run_id"], cur["path_id"], int(out.parent.name[1:]))
         return {"finding": _finding(found), **({"previous": read_json(prev)["body"]} if prev else {}),
+                **({"environment": env} if env else {}),
                 "runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
                 "found_in_this_run": found_here(layout, state),
                 "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state),

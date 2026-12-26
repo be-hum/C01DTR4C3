@@ -303,8 +303,8 @@ class Edge:
 | E22 | gate1 → recorder | 사람 거절 | — |
 | E23 | poc_writer → prove | 항상 | — |
 | E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
-| E25 | prove → poc_writer | `verdict ∈ {failed, crash_only, launch_error}` AND `attempt.prove < N_PROVE` | `feedback(prove)` |
-| E26 | prove → recorder | `verdict ∈ {failed, crash_only, launch_error}` AND `attempt.prove >= N_PROVE` | — |
+| E25 | prove → poc_writer | `verdict ∈ {failed, crash_only, launch_error}` AND `effect_shown` 아님 AND `attempt.prove < N_PROVE` | `feedback(prove)` |
+| E26 | prove → recorder | `verdict ∈ {failed, crash_only, launch_error}` AND (`effect_shown` OR `attempt.prove >= N_PROVE`) | — |
 | E27 | recorder → gate2 | 항상 | — |
 | E28 | gate2 → enumerate | 사람 승인 | `apply_kb_pending`, `record_result(<최종 등급>)` |
 | E29 | classify → END | 지원 형식 AND `body.ambiguous == true` | `finish(ask_user)` — Q-05 |
@@ -713,6 +713,8 @@ host vh
 | `pc_control` | `derive_pc(nonce, arch)`: 아키텍처별 "매핑되지 않을 기준 주소" + `(nonce & 정렬 마스크)`. 예) x86_64 `0x0000133700000000 | (n & 0xfffffff0)`, 32비트 `0x5a000000 | (n & 0x00fffffc)` | 크래시 PC == 유도값. x86_64에서 비정규 주소로 `ret`할 때 PC가 안 바뀌는 경우를 위해 "fault 명령이 ret이고 `[sp]` == 유도값"도 인정. 유도값이 크래시 시점 maps에 매핑돼 있으면 무효 |
 | `mem_write` | (M4 한계: 위치 고정 프로그램 `ET_EXEC`만. PIE·공유 라이브러리 주소는 `not_runnable`) 주소 = poc_writer의 `marker.addr`(6.3에서 handoff 주소로 제한), 값 = nonce 4바이트(대상 엔디안) | gdb가 정지 시점(크래시 또는 지정 중단점)에 그 주소를 읽어 대조 |
 | `cmd_exec` | 파일 `/snitch_marker/<nonce>` | 대상이 띄운 명령의 인자에 nonce가 있고(11.6), 실행 후 호스트의 marker_dir에 정확히 그 이름의 파일 존재. 다른 이름(이전 nonce 등)은 무효 |
+| `goal` | 시나리오의 GOAL(11.10). 실행마다 새로 만들고 PoC에는 알려 주지 않는다 | PoC가 `/out/goal`에 쓴 것(tcp가 아니면 대상의 출력)에 GOAL이 있음. benign은 끝까지 실행되고(exit 0) SECRET도 GOAL도 얻지 못해야 한다 |
+| `crash` | 없음. 서비스가 죽는 것이 전부인 결함용 | `confirmed`가 될 수 없다. 두 trigger가 죽고 benign이 살면 `crash_only`에 `effect_shown`을 붙이고 재시도하지 않는다. 메모리를 덮거나 명령을 실행하는 CWE에는 쓸 수 없다(commit이 거부) |
 
 - nonce는 `secrets.token_hex(4)`, 발급 기록을 `runs/<id>/<path_id>/prove/a<k>/nonces.json`에 남김. 확인은 **그 실행에 발급한 nonce**와만 대조 → 이전 nonce 재사용은 자동 무효(M4 테스트).
 
@@ -731,7 +733,7 @@ elif c4 and all(danger(r) for r in trig) and not danger(ben): -> danger_possible
 elif any(r.crash for r in trig):                     -> crash_only
 else:                                                -> failed
 ```
-- **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 파일 경로 계열 CWE에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
+- **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 파일 경로 계열 CWE에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`), 시나리오의 SECRET이 나왔지만 GOAL까지는 못 감(`secret_leaked`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
 - **cmd_exec은 명령 실행이어야 한다 (2026-12-24)**: 대상이 띄운 프로그램의 명령줄에 nonce가 있어야 c3가 참이다(native는 gdb의 exec 감시, qemu-user는 strace 기록). 대상이 스스로 쓴 파일은 인정하지 않는다. uftpd에서 정상 업로드로 만든 표식이 `confirmed`가 된 일이 있었다.
 - benign이 크래시하면 판정은 바꾸지 않고 증거에 `benign_crashed: true` 경고를 남긴다.
 - `env_error`: 샌드박스·qemu·gdb·교차 sysroot 없음/오류처럼 재시도로 바뀌지 않는 것. 대상 자체의 크래시는 env_error가 아니다.
@@ -743,7 +745,7 @@ else:                                                -> failed
 
 ### 11.7 대상 기동 설정 `launch` (D-18, 사용자 지시 2026-12-21)
 - **작업 디렉토리**: 대상별 폴더 `work/<바이너리명>/`. 그 아래 `rootfs/`(읽기 전용 기준본: 단일 ELF면 바이너리와 필요한 lib, 펌웨어면 추출 rootfs)와 `ghidra/`(D-06). 샌드박스 안에서 이 rootfs를 `/target`으로 묶고, 실행 때마다 쓰기 층을 새로 얹는다(조건 1). 대상의 cwd는 `/target/<바이너리가 있는 디렉토리>`.
-- **인자·포트는 poc_writer가 정한다.** poc_writer body에 아래 필드를 더한다. trigger와 benign은 **같은 launch**로 실행한다(음성 대조가 성립하려면 입력만 달라야 하므로).
+- **인자·포트는 poc_writer가 정한다.** 2026-12-26부터 환경(11.10)의 일부이며, body의 `launch`는 이전 run을 읽을 때만 쓴다. trigger와 benign은 **같은 launch**로 실행한다(음성 대조가 성립하려면 입력만 달라야 하므로).
   ```json
   "launch": { "argv": ["/target/usr/sbin/httpd", "-p", "8080", "-f"],
               "env": { "HOME": "/tmp" }, "port": 8080, "ready": "port|delay", "why": "문자열 '-p <port>' 사용법과 bind() 인자에서" }
@@ -761,7 +763,7 @@ else:                                                -> failed
 - **도구 (reason, poc_writer)**: MCP 서버 `lab`(stdio, `vh/lab/server.py`)의 `sh`와 `request`. `vh`가 그 에이전트를 기다리는 동안에만 동작한다. ELF만 지원한다. 같은 경로의 두 에이전트는 `/lab`을 함께 쓴다.
 - **`sh(command, timeout_s, fresh)`**: bubblewrap 안의 기계 한 대에서 bash 명령을 실행한다. 기계는 명령 사이에도 켜져 있어(`vh/lab/agent.py`) 서버, tmux, gdb 세션이 이어진다. `fresh`면 새로 시작하고 `/lab`만 남는다. 네임스페이스를 모두 분리하고(loopback뿐) 호스트는 `/usr`만 읽기 전용으로 보인다. 안에서는 root이고 1024 아래 포트, chroot, 기본 `/etc`(사용자, 호스트 이름)를 쓸 수 있다. `CAP_SYS_ADMIN`은 없다(읽기 전용 연결을 풀 수 있다). 표식 디렉토리, `runs/`, `kb/`는 없다. 제한: 명령 하나 600초, 파일 하나 4GiB, 프로세스당 데이터 8GiB. 디스크 전체 사용량은 제한하지 않는다.
 - **`try_poc()`** (poc_writer만, 2026-12-26, `vh/lab/trial.py`): 써 둔 out 파일을 commit과 같은 검사, prove와 같은 샌드박스와 `judge`로 실행해 결과를 돌려준다. 첫 공격 실행에서 표식도 위험한 손상도 없으면 거기서 멈춘다. 판정으로 쓰이지 않는다: 제출한 PoC는 prove가 새 nonce로 다시 실행한다. 관문 1 승인 뒤에만 부를 수 있다. 기록은 시도 폴더의 `try<n>/`.
-- **poc_writer의 호출 상한**: 시도마다 `sh`와 `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
+- **poc_writer의 호출 상한**: 시도마다 `sh`, `set_scene`, `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
 - **기본 도구 `/tools`** (2026-12-24): valgrind(크래시가 없어도 힙 오류를 보고)와 gef. 컴퓨터마다 한 번 `infra/lab_fetch.py tools work/_lab_tools`로 받는다. 있을 때만 `sh` 설명에 나온다. Docker에서 도는 poc_writer의 실험실에는 없다: valgrind는 함께 받은 libc 기호와 맞는 libc에서만 돌고, 이미지의 libc는 날짜가 고정되어 다르다. 쓸지는 LLM이 정하고, 판정은 읽지 않는다.
 - **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
@@ -778,6 +780,17 @@ poc_writer의 실험실, `try_poc`, prove는 `infra/docker/Dockerfile`로 만든
 - **제한**: 외부 네트워크 없음, capability 없음, `no-new-privileges`, 일반 사용자. `/target`은 컨테이너마다 새 사본이다. `seccomp.json`은 Docker 기본 프로필(moby/profiles, Apache-2.0)에 `personality(ADDR_NO_RANDOMIZE)`만 더했다. 없으면 gdb가 주소 무작위화를 끄지 못한다.
 - **`request`**: PoC 단계에서는 이미지 안에서 받는다(이 컨테이너만 네트워크가 있고 대상은 없다). 이미지에 이미 있는지, 어느 라이브러리를 prove에 붙일지도 이미지를 기준으로 정한다.
 - **Docker가 없거나 죽으면** 판정하지 않고 run이 멈춘다. 고친 뒤 이어서 할 수 있다. `prove.backend = "bwrap"`이면 예전 방식이고, 이 설정이 없던 때 만든 run도 예전 방식으로 끝난다.
+
+### 11.10 시나리오 환경 (사용자 지시 2026-12-26)
+PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 관점에서 결함의 효과를 끝 지점까지 보인다. 이전에는 표식이 실행 통제뿐이라 읽기 결함은 값을 빼내도 `failed`나 `crash_only`였고, 바뀔 수 없는 판정을 두고 세 번 모두 시도했다.
+- **`set_scene(scene)`** (poc_writer만, `vh/lab/trial.py`, 형식은 `vh/schemas/scene.v1.json`, 검사는 `vh/nodes/scene.py`): 이야기(`story`), 정상 사용으로 비밀값을 얻을 수 없는 이유(`protected`), 실제와 다른 설정(`conditions`), `launch`, 대상이 필요로 하는 파일(`files`), 대상이 접속하는 상대 서버(`peers`), 공격 전에 정상적으로 쓰는 사람(`victim`), `lock`을 정한다.
+- **PoC보다 먼저 고정한다**: vh가 PoC 없이 대상을 한 번 띄워 정상으로 돌고 `victim`을 견뎌야 `scene.json`으로 남긴다. 그 시도의 첫 `try_poc` 뒤에는 바꿀 수 없다. 다음 시도는 앞의 환경을 이어받거나 새로 정할 수 있고, 몇 번 정했는지 관문 2에 나온다.
+- **대상은 진짜다**: 시스템 폴더, ELF 파일, `ld.so.preload`는 넣을 수 없고, driver가 실행 때마다 대상 프로그램들의 sha256을 분석한 것과 비교한다. 다르면 `env_error`다.
+- **SECRET과 GOAL은 vh가 만든다**: 실행마다 새 난수다. `{{SECRET}}`, `{{GOAL}}`(파일, launch)이나 `SNITCH_SECRET`, `SNITCH_GOAL`(victim)로만 들어간다. peers에는 줄 수 없고 victim은 포트를 열 수 없다. PoC가 대상 대신 그쪽에 물어볼 수 있기 때문이다.
+- **빼낸 값을 써야 한다**: GOAL은 대상 자신의 인증 뒤에 두거나, 대상에 그런 것이 없으면 `lock`(`vh/sandbox/lock.py`)이 가진다. lock은 매번 다른 문제를 내고 SECRET으로 만든 HMAC에만 GOAL을 준다.
+- **실행**: 상대 서버, lock, victim은 저마다 컨테이너 하나이고 대상과 loopback만 공유한다. 순서는 peers와 lock, 대상, victim, PoC다. launch만 있는 환경은 bubblewrap에서도 돈다.
+- **코드가 모르는 것**: 정상 기능으로도 SECRET이나 GOAL을 얻을 수 있는 환경인지는 benign이 시도한 만큼만 걸러진다. 그래서 `protected`를 적게 하고 관문 2에서 사람이 본다. `conditions`에 빠진 것이 있어도 코드는 모르므로, 넣은 파일과 서버의 목록은 vh가 따로 보여 준다.
+- **한계**: tcp가 아니면 PoC가 대상보다 먼저 끝나므로 빼낸 값을 이어서 쓰는 것은 보일 수 없고, 대상의 출력에 나온 값만 본다. 모두 일반 사용자로 돌므로 root가 필요한 대상은 환경을 꾸며도 뜨지 않을 수 있다. 실험실(`sh`)에는 시나리오의 파일이 없다.
 
 ---
 

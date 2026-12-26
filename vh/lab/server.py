@@ -1,4 +1,5 @@
-"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for, `try_poc` for poc_writer.
+"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for, `set_scene` and
+`try_poc` for poc_writer.
 Started by Claude Code.
 
 What happens here is exploration. No edge, verifier or verdict reads it; the agent writes what it learned into its output,
@@ -76,10 +77,10 @@ def _log(d: Path, **rec: Any) -> None:
 
 
 def _spent(d: Path) -> int:
-    """sh and try_poc calls of this attempt so far. A draft refused before it ran is not one."""
+    """Calls of this attempt that ran something so far. A draft refused before it ran is not one."""
     f = d / "lab_log.jsonl"
     recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
-    return sum(r["tool"] == "sh" or (r["tool"] == "try_poc" and "verdict" in r) for r in recs)
+    return sum(r["tool"] == "sh" or (r["tool"] == "try_poc" and "verdict" in r) or (r["tool"] == "set_scene" and "ok" in r) for r in recs)
 
 
 def _calls_left(cfg: dict[str, Any], d: Path) -> int | None:
@@ -122,6 +123,22 @@ def do_try(layout: Layout) -> dict[str, Any]:
     r = trial.run(layout, load(layout, d.parents[2].name), n)
     _log(d, tool="try_poc", seconds=round(time.monotonic() - t0, 1), **({"errors": r["errors"]} if "errors" in r else
                                                                       {"try": n, "verdict": r["verdict"]}))
+    return {**r, **_left(cfg, d)}
+
+
+def do_scene(layout: Layout, sc: Any) -> dict[str, Any]:
+    from vh.lab import trial
+
+    _, _, cfg, d = open_lab(layout)
+    if d.parent.name != "poc_writer":
+        raise NoLab("set_scene is for poc_writer")
+    _need_call(cfg, d)
+    if any(d.glob("try*")):  # a draft only gets that far in an environment that is set
+        raise NoLab("the environment is fixed since your first try_poc: change the PoC, not what it runs in. If the environment "
+                    "itself is wrong, say why in note.open_questions; the next attempt may set another one")
+    t0 = time.monotonic()
+    r = trial.set_scene(layout, load(layout, d.parents[2].name), sc)
+    _log(d, tool="set_scene", scene=sc, seconds=round(time.monotonic() - t0, 1), **{k: r[k] for k in ("errors", "ok") if k in r})
     return {**r, **_left(cfg, d)}
 
 
@@ -180,6 +197,13 @@ def main() -> None:
         and get the verdict, per run signal, pc against expected_pc, sp_word (the word a return takes), fault_addr, stderr,
         and the registers. It stops after the first trigger run if that shows nothing. No arguments: write the file first."""
         return answer(do_try)
+
+    @mcp.tool()
+    def set_scene(scene: dict[str, Any]) -> str:
+        """Set the environment of the PoC: {story, protected, conditions, launch, files, peers, victim, lock} as described in
+        your instructions. vh checks it, starts the real target in it once, lets the victim use it, and keeps it when the
+        target runs normally. Fixed from the first try_poc on."""
+        return answer(do_scene, scene)
 
     @mcp.tool()
     def request(what: str, why: str) -> str:

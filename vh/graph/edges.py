@@ -93,6 +93,11 @@ def _proved_other(s: State) -> bool:
     return bool((s.get("current") or {}).get("other_defect"))
 
 
+def _at_its_end(b: Body) -> bool:
+    """The defect does all it can do (the service is gone) and that was shown: trying again cannot raise the verdict."""
+    return b.get("effect_shown") is True
+
+
 def _known_here(b: Body) -> bool:
     return bool((b.get("_vh") or {}).get("same_as"))
 
@@ -162,11 +167,11 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E38", "prove", "dup_checker", lambda s, b, c: _other(b), (("set_grade_from_body",), ("note_other",)),
      "proved, but through another defect"),
     ("E25", "prove", "poc_writer",
-     lambda s, b, c: b.get("verdict") in PROVE_RETRY and _att(s, "prove") < _cfg(c, "N_PROVE"),
+     lambda s, b, c: b.get("verdict") in PROVE_RETRY and not _at_its_end(b) and _att(s, "prove") < _cfg(c, "N_PROVE"),
      (("feedback", "prove"),), "not confirmed, retry"),
     ("E26", "prove", "recorder",
-     lambda s, b, c: b.get("verdict") in PROVE_RETRY and _att(s, "prove") >= _cfg(c, "N_PROVE"),
-     (("set_grade_from_body",),), "not confirmed, attempts exhausted"),
+     lambda s, b, c: b.get("verdict") in PROVE_RETRY and (_at_its_end(b) or _att(s, "prove") >= _cfg(c, "N_PROVE")),
+     (("set_grade_from_body",),), "not confirmed, and another attempt would not change that"),
     ("E31", "prove", "recorder", lambda s, b, c: b.get("verdict") == "not_runnable",
      (("set_grade_from_body",),), "not runnable"),
     ("E27", "recorder", "gate2", _always, (), "record written"),

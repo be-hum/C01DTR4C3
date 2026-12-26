@@ -8,12 +8,15 @@ which shares nothing with it but the network namespace (loopback only).
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
@@ -22,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from vh.lab.box import Box, Machine
+from vh.sandbox import lock
 from vh.sandbox.base import EnvError, TargetSpec
 from vh.sandbox.elf_user import QEMU, ElfUserRunner, Outcome
 
@@ -119,6 +123,30 @@ def copy_target(root: Path, name: str) -> None:
     cli("cp", "-a", f"{root}/.", f"{name}:/target", timeout=600)
 
 
+def add_files(files: list[dict[str, Any]], name: str) -> None:
+    """The scenario's files, owned by the user everything runs as. Folders that are missing come along."""
+    if not files:
+        return
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for f in files:
+            i = tarfile.TarInfo(f["path"].strip("/"))
+            i.uid, i.gid = os.getuid(), os.getgid()
+            if f["path"].endswith("/"):
+                i.type, i.mode = tarfile.DIRTYPE, int(f.get("mode", "755"), 8)
+                t.addfile(i)
+            else:
+                data = base64.b64decode(f["base64"]) if "base64" in f else f.get("text", "").encode()
+                i.size, i.mode = len(data), int(f.get("mode", "644"), 8)
+                t.addfile(i, io.BytesIO(data))
+    try:
+        p = subprocess.run(["docker", "cp", "-a", "-", f"{name}:/"], input=buf.getvalue(), capture_output=True, timeout=CLI_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise DockerUnavailable("docker cp did not answer") from None
+    if p.returncode:
+        raise EnvError("the scenario's files could not be put in place: " + p.stderr.decode("utf-8", "replace").strip()[-500:])
+
+
 # -- lab -------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DockerBox(Box):
@@ -158,6 +186,7 @@ class DockerMachine(Machine):
 # -- proof -----------------------------------------------------------------------------------------------------------
 class DockerRunner(ElfUserRunner):
     """ElfUserRunner with the image's tools instead of the host's, and the PoC in a container of its own."""
+    scenes = True
 
     def which(self, exe: str) -> str | None:
         return f"/usr/bin/{exe}" if exe in contents()["bin"] else None
@@ -176,10 +205,20 @@ class DockerRunner(ElfUserRunner):
         return {"backend": "docker", "image": tag(), "image_id": image()}
 
     def job(self, target: TargetSpec, poc: Any, nonce: str, tools: dict[str, str]) -> dict[str, Any]:
-        return {**super().job(target, poc, nonce, tools), "poc_by": "host"}
+        sc = poc.extra.get("scene") or {}
+        peers = sc.get("peers") or []
+        j = {**super().job(target, poc, nonce, tools), "poc_by": "host", "victim": bool(sc.get("victim"))}
+        if peers or sc.get("lock"):
+            j["peers"] = {"ports": [p["port"] for p in peers if "port" in p] + ([lock.PORT] if sc.get("lock") else []),
+                          "settle": any("port" not in p for p in peers)}
+        if sc.get("lock"):
+            j["poc_env"]["SNITCH_LOCK_PORT"] = str(lock.PORT)
+        return j
 
     def launch(self, root: Path, ex: Path, job: dict[str, Any], limit: float) -> Outcome:
         t, p = new_name("target"), new_name("poc")
+        sc = json.loads((ex / "scene.json").read_text()) if (ex / "scene.json").is_file() else {}
+        around = Around(t, ex, sc, job)
         client: subprocess.Popen[bytes] | None = None
         with tempfile.TemporaryFile() as err:
             try:
@@ -189,28 +228,36 @@ class DockerRunner(ElfUserRunner):
                     *_bind(ex / "out", "/job/out"), *_bind(ex / "result", "/job/result", ro=False),
                     image(), "/usr/bin/python3", "-I", "/snitch/driver.py")
                 copy_target(root, t)
+                add_files(sc.get("files") or [], t)
                 client = subprocess.Popen(["docker", "start", "-a", t], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=err, start_new_session=True)
-                return self._drive(client, err, t, p, ex, job, limit)
+                return self._drive(client, err, t, p, ex, job, limit, around)
             finally:
-                remove(p, t)
+                remove(p, *around.names, t)
                 if client is not None and client.poll() is None:
                     os.killpg(client.pid, signal.SIGKILL)
                     client.wait()
 
     def _drive(self, client: subprocess.Popen[bytes], err: Any, t: str, p: str, ex: Path, job: dict[str, Any],
-               limit: float) -> Outcome:
-        """Wait for the driver; when it asks for the PoC, run that in its own container and tell the driver."""
-        end, seen, done = time.monotonic() + limit, {}, False
+               limit: float, around: Around) -> Outcome:
+        """Wait for the driver; when it asks for the PoC (or the peers, or the victim), run that in its own container and
+        tell the driver."""
+        end, seen, done = time.monotonic() + limit, {}, set()
+        steps = {"peers": around.start_peers, "victim": around.run_victim, "poc": lambda: self._poc(t, p, ex, job)}
         while client.poll() is None:
             if time.monotonic() > end:
                 raise EnvError(f"sandbox did not finish within {limit}s")
-            if not done and (ex / "result" / "poc.wanted").exists():
-                seen, done = self._poc(t, p, ex, job), True
-                tmp = ex / "result" / "poc.done.tmp"
-                tmp.write_text("{}")
-                tmp.rename(ex / "result" / "poc.done")
+            for what, step in steps.items():
+                if what not in done and (ex / "result" / f"{what}.wanted").exists():
+                    got = step()
+                    done.add(what)
+                    if what == "poc":
+                        seen, got = got, {}
+                    tmp = ex / "result" / f"{what}.done.tmp"
+                    tmp.write_text(json.dumps(got))
+                    tmp.rename(ex / "result" / f"{what}.done")
             time.sleep(0.03)
+        seen["around"] = around.seen()
         err.seek(0)
         return Outcome(client.returncode, err.read()[-800:].decode("utf-8", "replace"), seen)
 
@@ -236,6 +283,64 @@ class DockerRunner(ElfUserRunner):
             "inner_sees_marker": look.stdout.strip() != "False",
             "inner_binds_marker": any("/snitch_marker" in (m.get("Destination") or "") or m.get("Source") == str(ex / "marker")
                                       for m in mounts), "inner_mounts": [m.get("Destination") for m in mounts]}}
+
+
+class Around:
+    """Peers, lock and victim of a scenario, each in a container that shares only the target's loopback. Only the lock and the
+    victim know SECRET and GOAL."""
+
+    def __init__(self, target: str, ex: Path, sc: dict[str, Any], job: dict[str, Any]):
+        self.t, self.ex, self.sc, self.job = target, ex, sc, job
+        self.names: list[str] = []
+        self.who: dict[str, str] = {}
+
+    def _start(self, who: str, code: Path, env: dict[str, str]) -> str:
+        name = new_name(who.rstrip("0123456789"))
+        self.names.append(name)
+        self.who[who] = name
+        sets = [x for k in sorted(env) for x in ("--env", f"{k}={env[k]}")]
+        cli("run", "-d", *common(name, f"container:{self.t}"), "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
+            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), image(),
+            "/usr/bin/python3", "-I", "-u", "/code.py")
+        return name
+
+    def _values(self) -> dict[str, str]:
+        return {"SNITCH_SECRET": self.sc["secret"], "SNITCH_GOAL": self.sc["goal"]}
+
+    def start_peers(self) -> dict[str, Any]:
+        for i, p in enumerate(self.sc.get("peers") or []):
+            f = self.ex / f"peer{i}.py"
+            f.write_text(p["code"])
+            self._start(f"peer{i}", f, {"SNITCH_PORT": str(self.job.get("port") or "")})
+        if self.sc.get("lock"):
+            self._start("lock", HERE / "lock.py", self._values())
+        return {}
+
+    def run_victim(self) -> dict[str, Any]:
+        """Done when it ends, or prints READY and stays (someone who is still connected while the attack runs)."""
+        f = self.ex / "victim.py"
+        f.write_text(self.sc["victim"]["code"])
+        name = self._start("victim", f, {**self._values(), "SNITCH_HOST": "127.0.0.1", "SNITCH_PORT": str(self.job["port"])})
+        end = time.monotonic() + self.job["run_timeout_s"]
+        while time.monotonic() < end:
+            state = self._state(name)
+            if not state["Running"]:
+                return {"ok": state["ExitCode"] == 0}
+            if "READY" in cli("logs", name, check=False).stdout.split():
+                return {"ok": True}
+            time.sleep(0.1)
+        return {"ok": False}
+
+    @staticmethod
+    def _state(name: str) -> dict[str, Any]:
+        return json.loads(cli("inspect", "-f", "{{json .State}}", name).stdout)
+
+    def seen(self) -> dict[str, Any]:
+        out = {}
+        for who, name in self.who.items():
+            state, logs = self._state(name), cli("logs", name, check=False)
+            out[who] = {"exit": None if state["Running"] else state["ExitCode"], "says": (logs.stdout + logs.stderr)[-1500:]}
+        return out
 
 
 def fetch_command(script: Path, args: list[str], pkgs: Path) -> list[str]:

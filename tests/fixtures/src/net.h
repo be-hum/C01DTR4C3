@@ -1,4 +1,5 @@
-/* One TCP connection on 127.0.0.1:4444, handed to handle(). Shared by the fixtures that read from the network. */
+/* One TCP connection on 127.0.0.1:4444, handed to handle(). Shared by the fixtures that read from the network.
+ * With MANY it goes on to the next connection, for programs that more than one person uses. */
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,10 +16,19 @@ int main(void) {
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 1))
         return 1;
+#ifdef MANY
+    for (;;) {
+        int c = accept(s, NULL, NULL);
+        if (c >= 0)
+            handle(c);
+        close(c);
+    }
+#else
     int c = accept(s, NULL, NULL);
     if (c < 0)
         return 1;
     handle(c);
     close(c);
     return 0;
+#endif
 }

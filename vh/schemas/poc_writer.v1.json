@@ -3,9 +3,9 @@
   "$id": "snitch/poc_writer/v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["marker_type", "trigger", "benign", "explanation", "launch"],
+  "required": ["marker_type", "trigger", "benign", "explanation"],
   "properties": {
-    "marker_type": {"enum": ["pc_control", "mem_write", "cmd_exec"]},
+    "marker_type": {"enum": ["pc_control", "mem_write", "cmd_exec", "goal", "crash"]},
     "marker": {
       "type": "object",
       "additionalProperties": false,
@@ -44,7 +44,7 @@
     {"if": {"properties": {"marker_type": {"const": "mem_write"}}},
      "then": {"required": ["marker"]},
      "else": {"not": {"required": ["marker"]}}},
-    {"if": {"properties": {"launch": {"properties": {"ready": {"const": "port"}}}}},
+    {"if": {"required": ["launch"], "properties": {"launch": {"properties": {"ready": {"const": "port"}}}}},
      "then": {"properties": {"launch": {"required": ["port"]}}}}
   ],
   "$defs": {

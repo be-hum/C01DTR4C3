@@ -1,0 +1,144 @@
+"""The environment a PoC is proved in (SPEC 11.10): what surrounds the real target in the scenario of the finding.
+
+poc_writer describes it (`set_scene`), code checks it, starts it once without a PoC, and keeps it as `scene.json` in the
+attempt folder. From the first try_poc on it is fixed, so that it cannot be bent until a PoC passes. Only the surroundings are
+made up: the target's programs stay the real ones, which the driver checks again before every start.
+
+Two values stand for what an attacker is after. vh makes both up for every execution and the PoC is never told either:
+- SECRET, what the scenario protects (a key, a password, another user's data),
+- GOAL, what only becomes reachable with it. It lies in the target behind the target's own checks, or behind vh's lock
+  (vh/sandbox/lock.py), which gives it only to someone who can use SECRET.
+"""
+from __future__ import annotations
+
+import ast
+import base64
+import binascii
+import posixpath
+import re
+from pathlib import Path
+from typing import Any
+
+from vh import schemas
+from vh.graph.state import Layout
+from vh.jsonio import read_json
+from vh.sandbox.base import env_violations
+
+SECRET, GOAL = "{{SECRET}}", "{{GOAL}}"
+# System programs and libraries, what vh itself puts into the container, and what Docker mounts over
+CLOSED = ("usr", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev", "tmp", "run", "job", "snitch", "snitch_marker", "poc", "out")
+CLOSED_FILES = {"/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/protocols", "/etc/services", "/etc/hosts",
+                "/etc/hostname", "/etc/resolv.conf"}
+LISTENS = re.compile(r"\b(?:bind|listen|create_server|start_server|socketserver|http\.server|AF_UNIX|socketpair)\b")
+
+
+def needs_docker(sc: dict[str, Any] | None) -> bool:
+    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock"))
+
+
+def _content(f: dict[str, Any]) -> bytes:
+    return base64.b64decode(f["base64"], validate=True) if "base64" in f else f.get("text", "").encode()
+
+
+def _planted(sc: dict[str, Any], what: str) -> bool:
+    """Does the scenario hold this value anywhere? The victim gets both in its environment (SNITCH_SECRET, SNITCH_GOAL)."""
+    launch = sc["launch"]
+    return (any(what in f.get("text", "") for f in sc.get("files") or [])
+            or any(what in v for v in [*launch["argv"], *launch["env"].values()])
+            or "SNITCH_" + what.strip("{}") in (sc.get("victim") or {}).get("code", ""))
+
+
+def _file_errors(i: int, f: dict[str, Any], rootfs: str | None) -> list[str]:
+    path, where = f["path"], f"files/{i}"
+    if posixpath.normpath(path) != (path.rstrip("/") or "/") or path == "/":
+        return [f"{where}/path: must be a plain absolute path"]
+    if path.split("/")[1] in CLOSED or path.rstrip("/") in CLOSED_FILES or path.startswith("/etc/ld.so"):
+        return [f"{where}/path: {path} belongs to the system or to vh. Use other folders (/etc, /var, /srv, /home, /opt, /target)"]
+    if path.endswith("/"):
+        return [f"{where}: a path that ends with / makes an empty folder and has no content"] if "text" in f or "base64" in f else []
+    try:
+        data = _content(f)
+    except (binascii.Error, ValueError):
+        return [f"{where}/base64: not valid base64"]
+    if data[:4] == b"\x7fELF":
+        return [f"{where}: compiled programs and libraries are not surroundings; the target runs with its real ones"]
+    if rootfs and path.startswith("/target/"):
+        old = Path(rootfs) / path.removeprefix("/target/")
+        if old.is_file() and old.open("rb").read(4) == b"\x7fELF":
+            return [f"{where}/path: {path} is a program of the target and stays as it is"]
+    return []
+
+
+def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[str]:
+    errs = schemas.errors("scene", sc)
+    if errs:
+        return errs
+    launch, want = sc["launch"], runner.get("target_path")
+    if want and launch["argv"][0] != want:
+        errs.append(f"launch/argv: argv[0] must be {want}, got {launch['argv'][0]}")
+    errs += [f"launch/env: {k} is not allowed (it could plant the marker without the target)" for k in env_violations(launch["env"])]
+    for i, f in enumerate(sc.get("files") or []):
+        errs += _file_errors(i, f, rootfs)
+    codes = [(f"peers/{i}", p["code"]) for i, p in enumerate(sc.get("peers") or [])]
+    if any("{{" + w in c or "SNITCH_" + w in c for _, c in codes for w in ("SECRET", "GOAL")):
+        errs.append("peers: a peer gets neither SECRET nor GOAL: the PoC could ask it instead of the target. Put them into files, "
+                    "launch or victim")
+    if sc.get("victim"):
+        codes.append(("victim", sc["victim"]["code"]))
+        if "port" not in launch:
+            errs.append("victim: needs a target with a port (launch.port)")
+        if LISTENS.search(sc["victim"]["code"]):
+            errs.append("victim/code: must only connect to the target, not listen: the PoC could ask it instead of the target")
+    for where, code in codes:
+        try:
+            ast.parse(code)
+        except (SyntaxError, ValueError) as exc:
+            errs.append(f"{where}/code: not valid Python ({exc})")
+    secret, goal = _planted(sc, SECRET), _planted(sc, GOAL)
+    if sc.get("lock") and goal:
+        errs.append("lock: the lock holds GOAL. Leave GOAL out of files, launch and victim, or do without the lock")
+    if sc.get("lock") and not secret:
+        errs.append(f"lock: nothing in the scenario holds SECRET, so nobody could open it. Put {SECRET} into a file or let the "
+                    "victim hand over SNITCH_SECRET")
+    if (secret or goal) and not sc.get("protected"):
+        errs.append("protected: say why normal use of the target does not give SECRET or GOAL to the attacker (a human reads it)")
+    return errs
+
+
+def reaches_goal(sc: dict[str, Any] | None) -> bool:
+    """Is there a GOAL a PoC could show?"""
+    return bool(sc) and bool(sc.get("lock") or _planted(sc, GOAL))
+
+
+def find(layout: Layout, run_id: str, path_id: str, attempt: int) -> dict[str, Any] | None:
+    """The environment that holds in this attempt of poc_writer: its own, else that of the attempt before."""
+    base = layout.run_dir(run_id) / path_id / "poc_writer"
+    for k in range(attempt, 0, -1):
+        p = base / f"a{k}" / "scene.json"
+        if p.is_file():
+            return read_json(p)
+    return None
+
+
+def count(layout: Layout, run_id: str, path_id: str, attempt: int) -> int:
+    base = layout.run_dir(run_id) / path_id / "poc_writer"
+    return sum((base / f"a{k}" / "scene.json").is_file() for k in range(1, attempt + 1))
+
+
+def filled(sc: dict[str, Any], launch: dict[str, Any], secret: str, goal: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(scene, launch) of one execution, with its values in place."""
+    def put(x: str) -> str:
+        return x.replace(SECRET, secret).replace(GOAL, goal)
+
+    files = [{**f, "text": put(f["text"])} if "text" in f else f for f in sc.get("files") or []]
+    return ({**sc, "files": files, "secret": secret, "goal": goal},
+            {**launch, "argv": [put(a) for a in launch["argv"]], "env": {k: put(v) for k, v in (launch.get("env") or {}).items()}})
+
+
+def summary(sc: dict[str, Any], launch: dict[str, Any], n: int) -> dict[str, Any]:
+    """What goes with the verdict: a proof holds in this environment and says nothing about others."""
+    return {"story": sc["story"], "protected": sc.get("protected"), "conditions": sc["conditions"],
+            "launch": {k: launch.get(k) for k in ("argv", "env", "port")},
+            "files": [f["path"] for f in sc.get("files") or []],
+            "peers": [{"port": p.get("port"), "why": p["why"]} for p in sc.get("peers") or []],
+            "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n}

@@ -39,7 +39,7 @@ DEFAULTS: dict[str, Any] = {
             "osv": True},  # code asks osv.dev for the product's published vulnerabilities (never when search is "off")
     # the room without network where reason tries the target; `fetch`: may it ask for packages from outside
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
-            # sh and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
+            # sh, set_scene and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
             "poc_calls": 30},
     # backend: "docker" (one fixed image for all of the PoC stage, SPEC 11.9) or "bwrap" (the tools of this computer)
     "prove": {"backend": "docker", "boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},

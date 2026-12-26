@@ -12,7 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 from vh.jsonio import read_json, sha256_file, write_json
 from vh.lab import attach
-from vh.nodes import bundles
+from vh.nodes import bundles, scene
 from vh.sandbox import docker, marker
 from vh.sandbox.base import (
     FORBIDDEN_ENV,
@@ -54,6 +54,8 @@ def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits:
     seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in runs]
     if c4 and all(seen[:-1]) and not seen[-1]:
         return {"verdict": "danger_possible", "conditions": conds, "danger": sorted({str(x) for x in seen[:-1]})}
+    if marker_type == "crash" and c1 and c2 and c4:  # all this defect can do; the graph does not ask for another attempt
+        return {"verdict": "crash_only", "conditions": conds, "effect_shown": True}
     if any(r.get("crash") for r in trig):
         verdict = "crash_only"
     else:
@@ -143,6 +145,12 @@ def run_summary(i: int, r: Evidence, marker_type: str, bits: int, endian: str) -
     }
     if marker_type == "pc_control":
         out["expected_pc"] = hex(marker.derive_pc(r["nonce"], bits))
+    if r.get("loot"):  # both values are made up for this execution and worthless afterwards
+        out["planted"] = {k: r["loot"][k] for k in ("secret", "goal")}
+        out["got"] = {k: r["loot"][f"got_{k}"] for k in ("secret", "goal")}
+        out["poc_says"] = _last_lines((r.get("poc") or {}).get("stdout_tail", ""))
+    if r.get("around"):
+        out["around"] = r["around"]
     for k in ("launch_error", "env_error"):
         if r.get(k):
             out[k] = r[k]
@@ -171,9 +179,37 @@ def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, en
     elif marker_type == "cmd_exec":
         m.update(expected=f"/snitch_marker/{r['nonce']}", files=r.get("marker_files"), commands=r.get("commands"),
                  dir_empty_before=r.get("marker_dir_empty_before"))
+    elif marker_type == "goal":
+        m.update(r.get("loot") or {})
+    elif marker_type == "crash":
+        m.update(signal=(rec.get("crash") or {}).get("signal"))
     else:
         m.update(expected=marker.mem_value(r["nonce"], endian).hex(), hits=r.get("mem_hits"))
     write_json(d / f"marker-{tag}.json", m)
+
+
+# -- setting up ------------------------------------------------------------------------------------------------------
+def snapshot(ctx: Any, ho: dict[str, Any], launch: dict[str, Any], runner: Any) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """(snapshot id, launch with the attached libraries on its path, those libraries by name)"""
+    libs = {x["name"]: x for x in [*({**x, "path": ctx.layout.rel(Path(x["path"]))}
+                                     for x in attach.libraries(ctx.layout.work, ctx.state["target"], docker.has_lib if uses_docker(ctx.cfg) else None)),
+                                   *(ho["runner"].get("attached_libs") or [])]}  # poc_writer may have fetched more
+    spec, launch = with_libs(target_spec(ho, ctx.state["target"]), launch, [libs[k] for k in sorted(libs)], ctx.layout.root)
+    return runner.prepare(spec), launch, libs
+
+
+def program_hashes(ho: dict[str, Any], state_target: dict[str, Any]) -> dict[str, str]:
+    """Path in the sandbox -> sha256 of the program that was analysed (the driver compares before every start)."""
+    host = {p["id"]: p["path"] for p in state_target["programs"]}
+    return {p["sandbox_path"]: sha256_file(Path(host[p["id"]])) for p in ho["target"]["programs"]}
+
+
+def in_scene(sc: dict[str, Any] | None, launch: dict[str, Any], programs: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(launch, PocSpec.extra) of one execution. SECRET and GOAL are new every time."""
+    if not sc:
+        return launch, {"programs": programs}
+    full, launch = scene.filled(sc, launch, marker.new_secret(), "goal-" + marker.new_secret())
+    return launch, {"programs": programs, "scene": full}
 
 
 # -- node ------------------------------------------------------------------------------------------------------------
@@ -204,7 +240,12 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     if t["format"] != "elf":
         return not_runnable(f"no runner for format {t['format']} (PE runner is an interface only)")
     fixed = fixed_launch(ctx.layout, ctx.state["target"])
-    launch = fixed or pw["launch"]
+    attempt = int(pw_p.parent.name[1:])
+    sc = scene.find(ctx.layout, ctx.run_id, pid, attempt)
+    launch = fixed or (sc or pw)["launch"]  # runs from before scenarios have the launch in the PoC
+    if sc:
+        write_json(ev_dir / "scene.json", sc)
+        base["environment"] = scene.summary(sc, launch, scene.count(ctx.layout, ctx.run_id, pid, attempt))
     # Defence in depth: commit already checks these (11.7); prove refuses to run a launch that breaks them.
     bad = []
     if launch["argv"][0] != ho["runner"]["target_path"]:
@@ -218,11 +259,8 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     try:
         host = {p["id"]: p["path"] for p in ctx.state["target"]["programs"]}
         maddr = mem_write_addr(pw["marker"]["addr"], host) if mt == "mem_write" else None
-        libs = {x["name"]: x for x in [*({**x, "path": ctx.layout.rel(Path(x["path"]))}
-                                         for x in attach.libraries(ctx.layout.work, ctx.state["target"], docker.has_lib if uses_docker(ctx.cfg) else None)),
-                                       *(ho["runner"].get("attached_libs") or [])]}  # poc_writer may have fetched more
-        spec, launch = with_libs(target_spec(ho, ctx.state["target"]), launch, [libs[k] for k in sorted(libs)], ctx.layout.root)
-        sid = runner.prepare(spec)
+        sid, launch, libs = snapshot(ctx, ho, launch, runner)
+        programs = program_hashes(ho, ctx.state["target"])
     except EnvError as e:
         return not_runnable(str(e))
     (ev_dir / "snapshot_id").write_text(sid + "\n")
@@ -240,7 +278,8 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
                        "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
         write_json(ctx.dir / "nonces.json", {"nonces": nonces})  # before the run: an issued nonce is on record
         code = pw["trigger" if kind == "trigger" else "benign"]
-        poc = PocSpec(marker_type=mt, channel=code["channel"], code=code["code"], launch=launch, marker_addr=maddr)
+        used, extra = in_scene(sc, launch, programs)
+        poc = PocSpec(marker_type=mt, channel=code["channel"], code=code["code"], launch=used, marker_addr=maddr, extra=extra)
         try:
             r = runner.run(sid, poc, n, kind)
         except EnvError as e:
