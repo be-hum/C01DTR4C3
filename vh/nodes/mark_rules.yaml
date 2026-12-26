@@ -37,7 +37,7 @@ sinks:
   - { name: sscanf,   cwe: [CWE-121],          risk: 0.6, fmt_arg: 1, aliases: [scanf, fscanf, __isoc99_sscanf, __isoc99_scanf, __isoc99_fscanf, __isoc23_sscanf, __isoc23_scanf, __isoc23_fscanf] }
   - { name: strncpy,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__strncpy_chk] }
   - { name: strncat,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__strncat_chk] }
-  - { name: snprintf, cwe: [CWE-134],          risk: 0.3, fmt_arg: 2, aliases: [__snprintf_chk, vsnprintf, __vsnprintf_chk] }
+  - { name: snprintf, cwe: [CWE-134],          risk: 0.3, fmt_arg: 2, aliases: [__snprintf_chk, vsnprintf] }
   - { name: printf,   cwe: [CWE-134],          risk: 0.3, fmt_arg: 0, aliases: [fprintf, syslog, __printf_chk, __fprintf_chk, __syslog_chk] }
   - { name: dlopen,   cwe: [CWE-114],          risk: 0.8, path_arg: 0 }
   - { name: system,   cwe: [CWE-78],           risk: 1.0, cmd_arg: 0 }

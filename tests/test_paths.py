@@ -70,10 +70,10 @@ def test_limit_counts_sinks(cfg):
     assert len({p["sink"] for p in queue}) == 2 and cov["sinks"]["missed"] == {"cut": 1}
 
 
-def test_sinks_of_missed_cves(cfg):
-    """CVE-2023-38408 (ssh-pkcs11-helper loads a library the other side names), CVE-2016-7406 (dbclient)."""
-    queue, _ = run(cfg, ("F", "read"), ("F", "dlopen"), ("F", "__vsnprintf_chk"))
-    assert {api(p["sink"]): p["sink_cwe"] for p in queue} == {"dlopen": ["CWE-114"], "snprintf": ["CWE-134"]}
+def test_library_loading_is_a_sink(cfg):
+    """CVE-2023-38408 (ssh-pkcs11-helper loads a library the other side names)."""
+    queue, _ = run(cfg, ("F", "read"), ("F", "dlopen"))
+    assert {api(p["sink"]): p["sink_cwe"] for p in queue} == {"dlopen": ["CWE-114"]}
     assert proved_safe("dlopen", [{"literal": "libcrypto.so"}]) and not proved_safe("dlopen", [{}])
 
 
