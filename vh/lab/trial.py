@@ -26,7 +26,7 @@ def run(layout: Layout, s: dict[str, Any], n: int, runner: Any = None) -> dict[s
     cfg = run_config(layout, s["run_id"])
     d = layout.abs(p["dir"]) / f"try{n}"
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
-    r = prove.execute(ctx, runner or prove.ElfUserRunner(layout.work, prove.prove_cfg(cfg)), quick=True)
+    r = prove.execute(ctx, runner or prove.make_runner(layout.work, cfg), quick=True)
     out = {**r["summary"], "verdict": r["verdict"]}
     regs = _regs(d / "evidence")
     if r["verdict"] != "confirmed" and regs:

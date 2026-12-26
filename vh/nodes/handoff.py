@@ -15,6 +15,8 @@ from vh.ids import ADDR_PATTERN
 from vh.jsonio import read_json
 from vh.lab import attach
 from vh.nodes import bundles
+from vh.nodes.prove import uses_docker
+from vh.sandbox import docker
 from vh.sandbox.elf_user import mode_for
 from vh.sandbox.marker import RULES_TEXT
 
@@ -72,5 +74,5 @@ def run(ctx: Any) -> dict[str, Any]:
                    "marker_rules": RULES_TEXT, "marker_addrs": addrs,
                    # fetched for the lab and missing on this system; prove puts them on the library path by itself
                    "attached_libs": [{**x, "path": ctx.layout.rel(Path(x["path"]))}
-                                     for x in attach.libraries(ctx.layout.work, t)]},
+                                     for x in attach.libraries(ctx.layout.work, t, docker.has_lib if uses_docker(ctx.cfg) else None)]},
     }

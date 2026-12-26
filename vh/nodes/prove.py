@@ -15,6 +15,7 @@ from vh.lab import attach
 from vh.nodes import bundles
 from vh.sandbox import marker
 from vh.sandbox.base import FORBIDDEN_ENV, FORBIDDEN_ENV_PREFIX, EnvError, Evidence, PocSpec, TargetSpec, env_violations
+from vh.sandbox import docker
 from vh.sandbox.elf_user import ElfUserRunner
 
 TRIGGER_RUNS = 2
@@ -101,6 +102,11 @@ def fixed_launch(layout: Any, state_target: dict[str, Any]) -> dict[str, Any] | 
         return None
     p = Path(ref)
     return read_json(p if p.is_absolute() else layout.root / p)
+
+
+def uses_docker(cfg: dict[str, Any]) -> bool:
+    """A run made before the setting existed goes on with bubblewrap."""
+    return cfg["prove"].get("backend", "bwrap") == "docker"
 
 
 def prove_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -206,7 +212,7 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
         host = {p["id"]: p["path"] for p in ctx.state["target"]["programs"]}
         maddr = mem_write_addr(pw["marker"]["addr"], host) if mt == "mem_write" else None
         libs = {x["name"]: x for x in [*({**x, "path": ctx.layout.rel(Path(x["path"]))}
-                                         for x in attach.libraries(ctx.layout.work, ctx.state["target"])),
+                                         for x in attach.libraries(ctx.layout.work, ctx.state["target"], docker.has_lib if uses_docker(ctx.cfg) else None)),
                                        *(ho["runner"].get("attached_libs") or [])]}  # poc_writer may have fetched more
         spec, launch = with_libs(target_spec(ho, ctx.state["target"]), launch, [libs[k] for k in sorted(libs)], ctx.layout.root)
         sid = runner.prepare(spec)
@@ -256,11 +262,16 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     if mt == "cmd_exec" and any(r["nonce"] in (r.get("marker_files") or []) and not marker.by_command(r, r["nonce"]) for r in trig):
         warnings.append("the marker file was written by the target itself, not by a command it ran: this does not count")
     summary = {"verdict": j["verdict"], "conditions": j["conditions"], "runs": runs, "warnings": warnings, **({"danger": j["danger"]} if "danger" in j else {}),
-               "launch_fixed": fixed is not None, "attached_libs": sorted(libs)}
+               "launch_fixed": fixed is not None, "sandbox": runner.describe() if hasattr(runner, "describe") else None,
+               "attached_libs": sorted(libs)}
     write_json(ev_dir / "summary.json", summary)
     return {**base, **j, "runs": runs, "nonce_ids": [x["nonce"] for x in nonces], "snapshot_id": sid,
             "benign_crashed": bool(ben and ben.get("crash")), "summary": summary}
 
 
+def make_runner(work: Path, cfg: dict[str, Any]) -> ElfUserRunner:
+    return (docker.DockerRunner if uses_docker(cfg) else ElfUserRunner)(work, prove_cfg(cfg))
+
+
 def run(ctx: Any) -> dict[str, Any]:
-    return execute(ctx, ElfUserRunner(ctx.layout.work, prove_cfg(ctx.cfg)))
+    return execute(ctx, make_runner(ctx.layout.work, ctx.cfg))

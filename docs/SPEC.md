@@ -752,6 +752,15 @@ else:                                                -> failed
 - **prove에 붙는 라이브러리** (`vh/lab/attach.py`): 대상의 DT_NEEDED를 따라가며, 시스템에 없고 배포판 공식 패키지(`pkgs/debs`)에 있으며 아키텍처가 같은 것만 코드가 고른다. handoff의 `runner.attached_libs`에 이름·경로·sha256을 적어 관문 1에서 보이고, prove가 해시를 다시 확인해 `/target/.attached`에 넣고 `LD_LIBRARY_PATH`에 더한다. 그 뒤 poc_writer가 받은 것도 같은 기준으로 고르고 prove 요약에 이름을 남긴다. LLM이 만들었거나 다른 곳에서 받은 파일은 들어가지 못하므로 조건 4가 유지된다. 펌웨어는 자기 라이브러리를 쓰므로 해당 없다. prove의 샌드박스에도 같은 기본 `/etc`가 읽기 전용으로 있다.
 - 받은 것은 `work/<바이너리명>/lab-<sha8>/pkgs`에 두어 같은 대상의 다음 경로와 run에서도 쓴다.
 
+### 11.9 PoC 단계의 컨테이너 (사용자 제안 2026-12-26)
+poc_writer의 실험실, `try_poc`, prove는 `infra/docker/Dockerfile`로 만든 이미지 하나에서 돈다(`vh/sandbox/docker.py`). 도구와 libc가 컴퓨터마다 달라 PoC 결과가 달라지는 일을 없앤다. reason의 실험실과 재현(11.8)은 bubblewrap 그대로다: 재현은 상자 밖의 strace로 판정한다.
+- **고정**: 기본 이미지의 digest와 snapshot.ubuntu.com의 날짜. 이미지 이름은 Dockerfile의 해시라서 파일이 바뀌면 다른 이미지다. 없으면 vh가 만든다. prove 요약의 `sandbox`에 이미지 이름과 ID를 남긴다.
+- **Docker는 vh만 부른다.** 데몬을 다룰 수 있으면 컴퓨터의 root와 같으므로 에이전트에게 Docker 도구를 주지 않고, 컨테이너에 소켓을 넣지 않는다.
+- **실행 한 번에 컨테이너 둘**: 대상(driver, gdb, 표식 폴더)과 PoC(코드와 `/out`만). 네트워크 네임스페이스(loopback)만 공유한다. driver가 `poc.wanted`를 쓰면 호스트가 PoC 컨테이너를 돌리고 `poc.done`으로 알린다. 조건 4의 근거(`config_check`)와 PoC 출력은 호스트가 직접 본 것을 쓴다. 판정(`judge`)은 같다.
+- **제한**: 외부 네트워크 없음, capability 없음, `no-new-privileges`, 일반 사용자. `/target`은 컨테이너마다 새 사본이다. `seccomp.json`은 Docker 기본 프로필(moby/profiles, Apache-2.0)에 `personality(ADDR_NO_RANDOMIZE)`만 더했다. 없으면 gdb가 주소 무작위화를 끄지 못한다.
+- **`request`**: PoC 단계에서는 이미지 안에서 받는다(이 컨테이너만 네트워크가 있고 대상은 없다). 이미지에 이미 있는지, 어느 라이브러리를 prove에 붙일지도 이미지를 기준으로 정한다.
+- **Docker가 없거나 죽으면** 판정하지 않고 run이 멈춘다. 고친 뒤 이어서 할 수 있다. `prove.backend = "bwrap"`이면 예전 방식이고, 이 설정이 없던 때 만든 run도 예전 방식으로 끝난다.
+
 ---
 
 ## 12. 외부 기억 (kb/)
@@ -893,6 +902,7 @@ repro_timeout_s = 180
 poc_calls = 30
 
 [prove]
+backend = "docker"
 boot_timeout_s = 20
 run_timeout_s = 30
 ```

@@ -3,6 +3,8 @@ runs the PoC in the inner sandbox, collects what happened into /job/result/resul
 
 Layout inside the outer sandbox: /target (rootfs + throwaway write layer), /snitch_marker (target side only),
 /snitch/{driver,gdbscript}.py, /job/job.json, /job/poc (ro), /job/out (PoC output, rw), /job/result (rw).
+With job["poc_by"] == "host" (vh/sandbox/docker.py) the PoC runs in a container of its own: the driver asks for it with a file
+in /job/result and waits; the host adds what it saw of the PoC to the result.
 """
 import json
 import os
@@ -120,6 +122,8 @@ class Driver:
         return e
 
     def config_check(self):
+        if self.j.get("poc_by") == "host":
+            return  # the host looks at the PoC's container itself
         argv = inner_argv(self.poc_env())
         p = subprocess.run(argv + ["/usr/bin/python3", "-I", "-c",
                                    "import os,sys;sys.stdout.write(repr(os.path.exists('/snitch_marker')))"],
@@ -132,6 +136,13 @@ class Driver:
 
     def run_poc(self):
         self.mark("poc start")
+        if self.j.get("poc_by") == "host":
+            open(os.path.join(RESULT, "poc.wanted"), "w").close()
+            # starting the container takes time of its own, on top of what the PoC may use
+            if not self.wait_for(lambda: os.path.exists(os.path.join(RESULT, "poc.done")), self.j["run_timeout_s"] + 60):
+                raise EnvironmentError("the host did not run the PoC")
+            self.mark("poc end")
+            return
         cmd = inner_argv(self.poc_env()) + ["/usr/bin/python3", "-I", "/poc/poc.py"]
         res: dict = {"timeout": False}
         try:

@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -68,16 +69,37 @@ def _rm_tree(root: Path) -> None:
         shutil.rmtree(root)
 
 
+@dataclass
+class Outcome:
+    """How the outer sandbox ended. `seen`: parts of the result the host observed itself (they win)."""
+    returncode: int
+    stderr: str
+    seen: dict[str, Any] = field(default_factory=dict)
+
+
 class ElfUserRunner:
     def __init__(self, work: Path, prove_cfg: dict[str, Any]):
         self.work = work
         self.cfg = prove_cfg
         self._snap: dict[str, tuple[TargetSpec, Path]] = {}
 
+    # -- where the tools come from (vh/sandbox/docker.py: from the image) ------------------------------------------
+    def which(self, exe: str) -> str | None:
+        return shutil.which(exe, path="/usr/bin:/usr/sbin")  # not PATH: a venv may shadow python3
+
+    def sysroot(self, cand: str) -> bool:
+        return Path(cand).is_dir()
+
+    def needs(self) -> tuple[str, ...]:
+        return ("bwrap", "python3", "setarch")
+
+    def describe(self) -> dict[str, Any]:
+        return {"backend": "bwrap"}
+
     # -- environment ----------------------------------------------------------------------------------------------
     def tools(self, target: TargetSpec) -> dict[str, str]:
         """The executables this target needs. Missing ones are an environment error (-> not_runnable)."""
-        need = {"bwrap": "bwrap", "python3": "python3", "setarch": "setarch"}
+        need = {x: x for x in self.needs()}
         if mode_for(target.arch) == "native":
             need["gdb"] = "gdb"
         else:
@@ -87,7 +109,7 @@ class ElfUserRunner:
             need["gdb"] = "gdb-multiarch"
         found = {}
         for k, exe in need.items():
-            p = shutil.which(exe, path="/usr/bin:/usr/sbin")  # not PATH: a venv may shadow python3
+            p = self.which(exe)
             if p is None:
                 raise EnvError(f"{exe} not found under /usr (the sandbox only sees /usr)")
             found[k] = p
@@ -98,7 +120,7 @@ class ElfUserRunner:
         if target.rootfs:
             return "/target", "/target"
         for cand in QEMU[target.arch][1]:
-            if Path(cand).is_dir():
+            if self.sysroot(cand):
                 return cand, cand
         raise EnvError(f"no cross sysroot for {target.arch} (looked in {', '.join(QEMU[target.arch][1]) or '-'})")
 
@@ -165,10 +187,17 @@ class ElfUserRunner:
             j["qemu"] = tools["qemu"]
             j["qemu_L"], j["sysroot"] = self.qemu_prefix(target)
             if poc.marker_type == "cmd_exec":
-                j["strace"] = shutil.which("strace", path="/usr/bin")
+                j["strace"] = self.which("strace")
                 if j["strace"] is None:
                     raise EnvError("strace not found under /usr (needed to see commands under qemu)")
         return j
+
+    def launch(self, root: Path, ex: Path, job: dict[str, Any], limit: float) -> Outcome:
+        try:
+            p = subprocess.run(self.outer_argv(root, ex), capture_output=True, timeout=limit)
+        except subprocess.TimeoutExpired:
+            raise EnvError(f"sandbox did not finish within {limit}s")
+        return Outcome(p.returncode, p.stderr[-800:].decode("utf-8", "replace"))
 
     def run(self, snapshot_id: str, poc: PocSpec, nonce: str, run_kind: str) -> Evidence:
         if snapshot_id not in self._snap:
@@ -182,17 +211,14 @@ class ElfUserRunner:
             for d in ("poc", "out", "result", "marker"):
                 (ex / d).mkdir()
             (ex / "poc" / "poc.py").write_text(poc.code)
-            (ex / "job.json").write_text(json.dumps(self.job(target, poc, nonce, tools), sort_keys=True))
+            job = self.job(target, poc, nonce, tools)
+            (ex / "job.json").write_text(json.dumps(job, sort_keys=True))
             limit = self.cfg["boot_timeout_s"] + 2 * self.cfg["run_timeout_s"] + self.cfg["settle_s"] + 60
-            try:
-                p = subprocess.run(self.outer_argv(root, ex), capture_output=True, timeout=limit)
-            except subprocess.TimeoutExpired:
-                raise EnvError(f"sandbox did not finish within {limit}s")
+            p = self.launch(root, ex, job, limit)
             rp = ex / "result" / "result.json"
             if not rp.is_file():
-                raise EnvError(f"sandbox produced no result (exit {p.returncode}): "
-                               + p.stderr[-800:].decode("utf-8", "replace"))
-            r = json.loads(rp.read_text())
+                raise EnvError(f"sandbox produced no result (exit {p.returncode}): {p.stderr}")
+            r = {**json.loads(rp.read_text()), **p.seen}
             gdb_log = (ex / "result" / "gdb.log").read_text(errors="replace") if (ex / "result" / "gdb.log").is_file() else ""
             # The host lists the marker directory itself; the driver's own listing is only a cross-check.
             files = sorted(f.name for f in (ex / "marker").iterdir())
