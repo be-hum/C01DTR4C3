@@ -59,16 +59,18 @@ def case_ids(layout: Layout) -> list[str]:
 
 # ---- one run ------------------------------------------------------------------------------------------------------
 def _rank(layout: Layout, run_id: str, known: dict[str, Any]) -> tuple[int, str] | None:
-    """1-based queue position of the first path with the known source and sink that visits known.path in order."""
+    """1-based queue position of the first path with the known source and sink that visits known.path in order.
+    The known source may also be one of the entry's `other_inputs`: the sink is examined with it in view."""
     f = layout.run_dir(run_id) / "paths.json"
     if not f.is_file():
         return None
     for i, p in enumerate(read_json(f), 1):
-        if p["source"] != known["source"] or p["sink"].split("@", 1)[-1] != known["sink_site"]:
+        if p["sink"].split("@", 1)[-1] != known["sink_site"]:
             continue
-        nodes = iter(p["nodes"])
-        if all(want in nodes for want in known.get("path", [])):
-            return i, p["path_id"]
+        for way in (p, *p.get("other_inputs", [])):
+            nodes = iter(way["nodes"])
+            if way["source"] == known["source"] and all(want in nodes for want in known.get("path", [])):
+                return i, p["path_id"]
     return None
 
 

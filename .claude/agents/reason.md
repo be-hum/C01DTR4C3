@@ -29,6 +29,10 @@ Read the in.json given in the prompt:
   A file sink (`open`, `fopen`, `unlink`, `rename`, ...) asks whether input can choose a file outside the intended folder
   (CWE-22). Opening what the user of a command line tool names is its purpose, no defect. `repro` cannot show this
   kind; use the claims `callsite_exists` and `arg_from_source` on the file name argument.
+- `task.path.other_inputs` (if any): further inputs that reach the same sink, each with its own `source` and `nodes`.
+  They get no turn of their own: before you answer `no_issue`, check whether one of them reaches the sink without the
+  check that stops the first. `task.path.inputs` counts all input calls, also ones not listed. In a claim name the
+  source that you mean.
 - `task.path.guessed` (if any): calls on this path that go through a function pointer and were only guessed from an
   address in a table or register. First read both ends and decide whether that call can really happen with this input;
   if it cannot, answer `no_issue` and say why. Never claim `path_reachable` across such a call. When it does happen, say
