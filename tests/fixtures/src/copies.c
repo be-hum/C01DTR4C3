@@ -29,9 +29,16 @@ int from_input(int fd, char *out) {  /* the length is what recv returned */
 
 void constant(char *out) { memcpy(out, "greeting", 9); }
 
+char greet(void) {  /* constant text to the start of its own buffer */
+    char buf[16];
+    memcpy(buf, "greeting", 9);
+    return buf[0];
+}
+
 void handle(int fd) {
     char out[1024], text[64] = "a string";
     if (from_input(fd, out) > 0)
         puts(own_copy(open_gap(close_gap(text))));
     constant(out);
+    greet();
 }
