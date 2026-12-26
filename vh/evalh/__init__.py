@@ -71,11 +71,13 @@ def _rank(layout: Layout, run_id: str, known: dict[str, Any]) -> tuple[int, str]
     return None
 
 
-def _value(node: str, body: dict[str, Any]) -> str:
+def _value(node: str, body: dict[str, Any], edge: str) -> str:
+    """`edge` is the transition the run took. check is scored by it, so that the grader never judges claims by a rule of its
+    own: a claim code could not decide does not refute (SPEC 7.2, 9.5), and older runs keep the rule they were made with."""
     if body.get("commit_failed"):
         return "error"
     if node == "check":
-        return "verified" if body["all_verified"] else "mismatch"
+        return "verified" if edge == "E12" else "mismatch"
     return body["result"] if node == "emulate" else body["verdict"]
 
 
@@ -87,7 +89,7 @@ def _reached(layout: Layout, s: dict[str, Any], pid: str) -> dict[str, str]:
         if h["path_id"] == pid and n in VALUES:
             for later in STAGES[STAGES.index(n):]:
                 got.pop(later, None)
-            got[n] = _value(n, read_json(layout.abs(h["body_ref"]))["body"])
+            got[n] = _value(n, read_json(layout.abs(h["body_ref"]))["body"], h["edge"])
     cur = s.get("current") or {}
     if cur.get("path_id") == pid and s["node"] in PATH_NODES and not any(r["path_id"] == pid for r in s["results"]):
         at = PATH_NODES.index(s["node"])  # a retry is under way: what it is about to redo does not count
