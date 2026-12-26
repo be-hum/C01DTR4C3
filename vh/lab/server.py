@@ -1,4 +1,5 @@
-"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for. Started by Claude Code.
+"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for, `try_poc` for poc_writer.
+Started by Claude Code.
 
 What happens here is exploration. No edge, verifier or verdict reads it; the agent writes what it learned into its output,
 and code checks that. Every command and request is kept in the attempt's `lab_log.jsonl`.
@@ -67,16 +68,54 @@ def _log(d: Path, **rec: Any) -> None:
         f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def _spent(d: Path) -> int:
+    """sh and try_poc calls of this attempt so far. A draft refused before it ran is not one."""
+    f = d / "lab_log.jsonl"
+    recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
+    return sum(r["tool"] == "sh" or (r["tool"] == "try_poc" and "verdict" in r) for r in recs)
+
+
+def _calls_left(cfg: dict[str, Any], d: Path) -> int | None:
+    """None: no limit (reason explores freely). poc_writer only has to trigger what was found."""
+    return max(0, cfg["poc_calls"] - _spent(d)) if d.parent.name == "poc_writer" else None
+
+
+def _need_call(cfg: dict[str, Any], d: Path) -> None:
+    if _calls_left(cfg, d) == 0:
+        raise NoLab(f"all {cfg['poc_calls']} lab calls of this attempt are used. Stop here: leave your best version in the "
+                    "out file, with what you learned in note, and reply")
+
+
+def _left(cfg: dict[str, Any], d: Path) -> dict[str, int]:
+    n = _calls_left(cfg, d)
+    return {} if n is None else {"calls_left": n}
+
+
 def do_sh(layout: Layout, command: str, timeout_s: int = 60, fresh: bool = False) -> dict[str, Any]:
     global _machine
     box, _, cfg, d = open_lab(layout)
+    _need_call(cfg, d)
     t0 = time.monotonic()
     if _machine is None or fresh or _machine.box != box or not _machine.alive():
         close()
         _machine = Machine(box)
     r = _machine.run(command, max(1, min(int(timeout_s), cfg["max_timeout_s"])), cfg["max_out"])
     _log(d, tool="sh", command=command, exit=r["exit"], seconds=round(time.monotonic() - t0, 1), output=r["output"][-2000:])
-    return r
+    return {**r, **_left(cfg, d)}
+
+
+def do_try(layout: Layout) -> dict[str, Any]:
+    from vh.lab import trial
+
+    _, _, cfg, d = open_lab(layout)
+    if d.parent.name != "poc_writer":
+        raise NoLab("try_poc is for poc_writer")
+    _need_call(cfg, d)
+    t0, n = time.monotonic(), sum(1 for x in d.glob("try*")) + 1
+    r = trial.run(layout, load(layout, d.parents[2].name), n)
+    _log(d, tool="try_poc", seconds=round(time.monotonic() - t0, 1), **({"errors": r["errors"]} if "errors" in r else
+                                                                      {"try": n, "verdict": r["verdict"]}))
+    return {**r, **_left(cfg, d)}
 
 
 def do_request(layout: Layout, what: str, why: str) -> dict[str, Any]:
@@ -124,6 +163,13 @@ def main() -> None:
         go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
         background."""
         return answer(do_sh, command, timeout_s, fresh)
+
+    @mcp.tool()
+    def try_poc() -> str:
+        """Run the out file you wrote exactly as the proof step will (same checks, sandbox and judge, a fresh nonce per run)
+        and get the verdict, per run signal, pc against expected_pc, sp_word (the word a return takes), fault_addr, stderr,
+        and the registers. It stops after the first trigger run if that shows nothing. No arguments: write the file first."""
+        return answer(do_try)
 
     @mcp.tool()
     def request(what: str, why: str) -> str:

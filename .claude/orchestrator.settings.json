@@ -31,6 +31,7 @@
       "mcp__ghidra__run_script",
       "mcp__lab__sh",
       "mcp__lab__request",
+      "mcp__lab__try_poc",
       "WebSearch",
       "WebFetch"
     ]

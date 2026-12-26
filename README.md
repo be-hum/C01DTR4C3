@@ -45,7 +45,7 @@ flowchart TD
 4. **증명:** 사람이 승인하면 PoC를 만들어 별도의 샌드박스에서 실행합니다. 실행마다 바뀌는 표식이 공격 입력 두 번에서 모두 나오고 정상 입력에서는 나오지 않아야 `confirmed`입니다.
 5. **기록:** 결과에서 얻은 교훈은 사람이 승인해야 다음 분석에 쓰입니다.
 
-PoC가 처음 가설과 다른 결함으로 성공하면, 판정과 기록은 실제로 증명된 결함에 붙습니다. 다음 단계는 언제나 코드가 저장된 상태를 보고 고릅니다. 구조와 설계 이유는 [docs/overview.md](docs/overview.md)에 있습니다.
+`poc-writer`는 승인된 그 결함을 트리거하는 일만 합니다. 다른 결함으로 성공한 PoC는 내지 못하고, 보게 된 다른 결함은 메모로만 남깁니다. 다음 단계는 언제나 코드가 저장된 상태를 보고 고릅니다. 구조와 설계 이유는 [docs/overview.md](docs/overview.md)에 있습니다.
 
 ### LLM 에이전트
 
@@ -162,6 +162,7 @@ bin/coldtrace                                           # 하던 분석 이어�
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
 | `graph.N_PROVE` | 3 | PoC 시도 횟수 |
+| `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다.
 
