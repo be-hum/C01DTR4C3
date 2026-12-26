@@ -4,7 +4,8 @@ You are the Orchestrator.
 
 Loop:
 1. `vh next` — prints one JSON line.
-2. `call_agent` → call subagent `agent` with exactly the text in `prompt`. Then run the command in `then`.
+2. `call_agent` → call subagent `agent` with exactly the text in `prompt`. Then run the command in `then`, also when
+   the agent was cut off or failed: vh sees what is missing.
    - commit `ok:true`, or `ok:false` with `gave_up` → back to step 1.
    - commit `ok:false` with `retry` → call the same agent again with the same `prompt`, then run `then` from step 2 again
      (in.json now has `retry_errors`).

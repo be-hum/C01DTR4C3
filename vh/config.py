@@ -35,7 +35,8 @@ DEFAULTS: dict[str, Any] = {
     "emulate": {"max_steps": 200000, "timeout_s": 60, "max_unstubbed": 8},
     # what dup_checker may search for: "names" (product names and general bug words), "off", or "open" (free wording:
     # details of the finding leave the machine, so only for software and bugs that are already public)
-    "dup": {"search": "names"},
+    "dup": {"search": "names",
+            "osv": True},  # code asks osv.dev for the product's published vulnerabilities (never when search is "off")
     # the room without network where reason tries the target; `fetch`: may it ask for packages from outside
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
             # sh and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that

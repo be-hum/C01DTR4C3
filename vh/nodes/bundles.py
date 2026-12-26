@@ -4,7 +4,10 @@ The agent reads in.json, writes out.json, and copies `envelope` into it unchange
 """
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +16,7 @@ from vh.graph.state import Layout
 from vh.jsonio import read_json, sha256_file
 from vh.kb import records, select, store
 from vh.nodes import dup_rules
-from vh.nodes.poc_rules import CHANNEL_RULES
+from vh.nodes.poc_rules import channel_rules
 
 IN_SCHEMA = "snitch/in/v1"
 
@@ -113,6 +116,7 @@ def same_as(layout: Layout, state: dict[str, Any], hyp: dict[str, Any]) -> str |
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9._+-]{2,39}")
 VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{2,19}")
+REPO = re.compile(r"https?://(?:www\.)?((?:github|gitlab)\.com/[A-Za-z0-9_-]+/([A-Za-z0-9._-]+))")
 
 
 def product_seen(layout: Layout, state: dict[str, Any]) -> dict[str, str]:
@@ -129,6 +133,37 @@ def product_seen(layout: Layout, state: dict[str, Any]) -> dict[str, str]:
             ok = VERSION.fullmatch(version) and any(version.encode() in d for d in data)
             return {"product": name, **({"version": version} if ok else {})}
     return {}
+
+
+def _repos(layout: Layout, state: dict[str, Any], product: str) -> list[str]:
+    """Public repositories named like the product that the program itself mentions."""
+    p = layout.run_dir(state["run_id"]) / "program.json"
+    found = [m for s in (read_json(p).get("strings", []) if p.is_file() else []) for m in REPO.finditer(s["value"])]
+    return list(dict.fromkeys(f"https://{m[1].removesuffix('.git')}" for m in found
+                              if m[2].removesuffix(".git").lower() == product.lower()))[:3]
+
+
+def published(layout: Layout, state: dict[str, Any], target: dict[str, Any], out: Path) -> dict[str, Any]:
+    """Published vulnerabilities of the product (SPEC 13.4). Its pages count as returned by a search: they go to the log."""
+    from vh.hooks_policy import Deny, _outbound
+
+    name, version = str(target.get("product") or ""), str(target.get("version") or "")
+    if not NAME.fullmatch(name):
+        return {"ok": False, "error": "no product name known"}
+    args = [name, version if VERSION.fullmatch(version) else "", *_repos(layout, state, name)]
+    try:
+        _outbound(layout, "WebSearch", {"query": " ".join(args)})
+        script = Path(__file__).resolve().parents[2] / "infra" / "osv_lookup.py"
+        r = json.loads(subprocess.run([sys.executable, "-I", str(script), *args], capture_output=True, text=True, timeout=25,
+                                      stdin=subprocess.DEVNULL).stdout)
+    except (Deny, subprocess.TimeoutExpired, ValueError) as exc:
+        return {"ok": False, "error": f"lookup failed: {type(exc).__name__}"}
+    if r["ok"]:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        urls = [u for k in r["known"] for u in (k["url"], *k["refs"])]
+        with open(out.parent / "tool_log.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"tool": "osv", "asked": args, "live": True, "count": len(r["known"]), "urls": urls}) + "\n")
+    return r
 
 
 def _program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
@@ -151,7 +186,7 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
             "repro": {**{k: rep.get(k) for k in ("reproduced", "script", "faked")}, "events": runs[0].get("events")} if rep else None}
 
 
-def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any]) -> dict[str, Any]:
+def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any], out: Path) -> dict[str, Any]:
     cur = state.get("current") or {}
     t = state["target"]
     if node == "summarize":
@@ -169,6 +204,8 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any])
         mode = cfg.get("dup", {}).get("search", "names")  # a run made before the setting existed gets the strict mode
         task = {"target": target, "programs": programs, "search": dup_rules.search_task(mode, target, programs),
                 **({"defect": cur["other_defect"]} if cur.get("other_defect") else {})}
+        if mode != "off" and cfg.get("dup", {}).get("osv", True):
+            task["published"] = published(layout, state, target, out)
         if mode != "open":
             return task
         return {**task, "functions": path.get("names", []), "sink": select.sink_name(path.get("sink")),
@@ -181,7 +218,8 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any])
         fixed = runner.get("fixed_launch")
         return {"finding": _finding(found), **({"previous": read_json(prev)["body"]} if prev else {}),
                 "runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
-                "channel_rules": CHANNEL_RULES, "program_hints": _program_hints(layout, state),
+                "found_in_this_run": found_here(layout, state),
+                "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state),
                 **({"launch_note": f"launch is pinned by a human ({fixed}); yours is ignored"} if fixed else {})}
     if node == "recorder":
         return records.recorder_task(layout, state)
@@ -196,7 +234,7 @@ def build(layout: Layout, state: dict[str, Any], node: str, k: int, out: Path,
         "schema": IN_SCHEMA,
         "agent": AGENT_NAME[node],
         "out": layout.rel(out),
-        "task": _task(layout, state, node, cfg),
+        "task": _task(layout, state, node, cfg, out),
         "feedback": None if node == "dup_checker" else cur.get("feedback"),  # written for reason, never for a searcher
         "prior_notes": prior_notes(layout, state, node),
         "retry_errors": [],

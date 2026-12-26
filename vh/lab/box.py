@@ -2,6 +2,7 @@
 
 /target  the target as the proof step sees it                    /pkgs  what was fetched, read-only
 /lab     the path's own folder, kept for the whole run           /usr   the host's tools, read-only
+/tools   debugging tools made ready once for every target, read-only (absent until `lab_fetch.py tools` ran)
 Inside, commands run as root of this small machine; outside that is the ordinary user without any extra right.
 """
 from __future__ import annotations
@@ -34,6 +35,11 @@ def shared_dir(work: Path, main: dict[str, Any]) -> Path:
     return work / main["id"] / f"lab-{main['sha256'][:8]}" / "pkgs"
 
 
+def tools_dir(work: Path) -> Path | None:
+    d = work / "_lab_tools"
+    return d if (d / "bin").is_dir() else None
+
+
 def lib_dirs(debs: Path) -> list[str]:
     """Folders with shared libraries, relative to `debs`."""
     if not debs.is_dir():
@@ -48,10 +54,11 @@ class Box:
     main: str                           # /target/...
     home: Path                          # /lab
     pkgs: Path                          # /pkgs
+    tools: Path | None = None           # /tools
 
     def env(self) -> dict[str, str]:
         libs = ":".join(f"/pkgs/debs/{d}" for d in lib_dirs(self.pkgs / "debs"))
-        return {"PATH": "/usr/bin:/bin:/usr/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin", "HOME": "/lab",
+        return {"PATH": "/tools/bin:/usr/bin:/bin:/usr/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin", "HOME": "/lab",
                 "LANG": "C.UTF-8", "TARGET": self.main, "LAB_LIBS": libs, "PYTHONPATH": "/pkgs/py"}
 
     def argv(self, home: Path | None = None) -> list[str]:
@@ -74,6 +81,8 @@ class Box:
             a += ["--tmpfs", "/target"]
             for host, inner in self.files:
                 a += ["--ro-bind", host, f"/target/{inner}"]
+        if self.tools:
+            a += ["--ro-bind", str(self.tools), "/tools"]
         return [*a, "--ro-bind", str(self.pkgs), "/pkgs", "--bind", str(home), "/lab", "--chdir", "/lab", "--clearenv", "--"]
 
 
