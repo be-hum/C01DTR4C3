@@ -1,0 +1,23 @@
+{
+  "binary": "tests/fixtures/bin/heap_copy_safe",
+  "known": {
+    "source": "recv@heap_copy_safe!0x40139a",
+    "sink_site": "heap_copy_safe!0x40132f",
+    "path": [
+      "heap_copy_safe!0x401379",
+      "heap_copy_safe!0x4012c1"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}
