@@ -63,6 +63,9 @@ def build_init(hyp: dict[str, Any], callgraph: list[dict[str, Any]]) -> tuple[st
                           "cwe": hyp.get("cwe")}
 
 
+UNSEEN = FILE_CWE | {"CWE-114", "CWE-426", "CWE-427", "CWE-428"}  # it watches memory and commands, not file or library names
+
+
 def run(ctx: Any) -> dict[str, Any]:
     from vh.ghidra import manage
     from vh.ghidra.rpc import RpcError
@@ -84,8 +87,8 @@ def run(ctx: Any) -> dict[str, Any]:
                         timeout_s=float(e["timeout_s"]), max_unstubbed=int(e["max_unstubbed"]))
     except RpcError as exc:
         return {"result": "not_emulatable", "why": str(exc)[:500], "observed": [], "stop": None}
-    if res["result"] == "no_trigger" and hyp.get("cwe") in FILE_CWE:  # it watches memory and commands, not file names
-        res = {**res, "result": "not_emulatable", "why": "the emulation cannot show which file is opened or changed"}
+    if res["result"] == "no_trigger" and hyp.get("cwe") in UNSEEN:
+        res = {**res, "result": "not_emulatable", "why": "the emulation cannot show which file or library is opened or changed"}
     if init.get("globals"):  # memory reason assumed: a trigger then holds only under that assumption
         res["assumed_globals"] = [g["addr"] for g in init["globals"]]
     return {**res, "entry": entry, "init": init, "reason_out": ctx.layout.rel(reason_out)}

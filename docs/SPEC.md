@@ -486,7 +486,7 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
 ```
 - 임포트 기반: 임포트 이름(별칭 포함)과 일치하는 외부 함수를 부르는 호출 지점.
 - **실행 인자 (2026-12-26)**: `main`의 인자는 호출이 없는 source다. site는 `main`의 주소이고 `argv@<main>`으로 적는다. `main`은 이름, `__libc_start_main`의 첫 인자, 시작 코드가 주소를 쓰는 함수 순으로 찾는다. 마지막 방법에는 옛 C 라이브러리의 init·fini 함수가 섞일 수 있다.
-- **파일 sink (CWE-22, 2026-12-26)**: `open`, `fopen`, `unlink`, `rename` 등. `path_arg`가 파일 이름 인자의 위치다. 이름이 상수면 `safe`로 보낸다. 래퍼는 파일 이름을 매개변수로 받을 때만 인정하고, 그 래퍼를 상수 이름으로 부르는 호출도 `safe`다.
+- **파일 sink (CWE-22, 2026-12-26)**: `open`, `fopen`, `unlink`, `rename` 등. `path_arg`가 파일 이름 인자의 위치다. 이름이 상수면 `safe`로 보낸다. 래퍼는 파일 이름을 매개변수로 받을 때만 인정하고, 그 래퍼를 상수 이름으로 부르는 호출도 `safe`다. `dlopen`(CWE-114)도 라이브러리 이름에 같은 방식을 쓴다.
 - `once: true`(`getc`, `scanf` 등): 한 함수가 여러 번 부르는 입력이라 함수마다 첫 호출만 경로의 출발점으로 쓴다.
 - 래퍼 탐지(stripped 대비): 크기 ≤ `wrapper_max_bytes`이고 내부에서 source/sink를 정확히 하나 호출하며 자기 파라미터를 그 인자로 그대로 넘기는 함수를 같은 규칙의 래퍼로 표시(`via: wrapper`). 래퍼의 래퍼는 깊이 2까지.
 - **안전한 sink 제외 (`vh/nodes/safe_sinks.py`, 2026-12-23, `mark.drop_safe`)**: 읽기 전용 메모리의 상수 인자만으로 표시된 약점이 불가능함이 증명되는 호출은 `sinks` 대신 이유와 함께 `safe`에 적는다. 대상: `%n` 없는 상수 포맷의 printf 계열, 크기가 객체 크기 이하인 `__snprintf_chk`, 고정 크기 변환만 있는 scanf 계열, 절대 경로로 시작하는 상수 명령, 상수 파일 이름. 복사 함수는 제외하지 않는다: 디컴파일러의 스택 변수 크기가 실제 버퍼보다 클 수 있다(f6에서 64 → 76).
@@ -494,13 +494,12 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
   - 버퍼와 길이 매개변수를 둘 다 그대로 넘기는 함수는 크기와 다른 호출 수에 상관없이 source 래퍼다(깊이 2, 인자 순서가 바뀌어도 추적).
   - 스택 버퍼로 읽고 길이가 상수가 아니면 그 호출을 `read_overflow` 규칙(CWE-121)의 sink로도 표시한다. 상수 길이는 호출자 프레임까지 넘을 때만 표시한다: 디컴파일러가 버퍼를 작은 변수들로 쪼개므로 변수 크기와는 비교할 수 없다.
   - 놓치는 것: 프레임 안에서 끝나는 상수 길이 초과, 힙·전역 버퍼. sink의 rule은 source와 같은 이름이고, 같은 호출이 source이면서 sink일 수 있다.
-- **데이터 흐름 (`vh/nodes/flow.py`, 2026-12-26)**: 호출 경로가 이어져도 입력이 위험한 인자까지 간다는 뜻은 아니다. 그래서 sink마다 결함을 좌우하는 인자(`memcpy`의 길이, `strcpy`의 원본, `sprintf`의 포맷과 값, 파일 이름, 명령)를 `slice_back`으로 거슬러 올라가 `flow`에 적는다. **순위에만 쓰고, 이것으로 후보를 빼지 않는다.**
-  - `input`: 표시된 source의 반환값이나 source가 채우는 버퍼에 닿는다. 닿은 source는 `by`, 그중 노출이 가장 큰 종류는 `by_kind`.
-  - `fixed`: 모든 끝이 상수다.
-  - `inside`: `memmove(p, p + n, strlen(p))`처럼 문자열 안에서 앞으로 당기는 복사다(op `moves_left`). 문자열 밖으로 나갈 수 없다.
-  - `unknown`: 나머지. 구조체 필드, 힙 버퍼, 함수 포인터에서 추적이 끊기는 일이 흔하므로 프로그램에 대해 아무것도 말하지 않는다.
-  - 길이 인자가 있는 복사에는 `checked`도 적는다. 호출을 지배하는 대소 비교가 있거나(`bound_checks`), 목적지를 같은 길이로 할당했거나, 스스로 길이를 비교하는 `_chk` 함수면 참이다. 그 한계가 옳다는 뜻은 아니다.
-- 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule, flow, by?, by_kind?, checked?}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
+- **입력이 바꿀 수 없는 sink (`vh/nodes/flow.py`, 2026-12-26)**: 결함을 좌우하는 인자(복사 길이, `strcpy`의 원본, 포맷과 값, 파일 이름, 명령)를 `slice_back`으로 거슬러 올라가 sink마다 `flow`를 적는다. **순위에만 쓰고, 이것으로 후보를 빼지 않는다.**
+  - `fixed`: 모든 끝이 상수이고, 복사라면 목적지가 스택·전역 버퍼의 시작이다. 길이만 상수여서는 부족하다. 목적지 포인터가 버퍼 끝까지 움직였으면 상수 길이로도 넘친다. `strcat`은 이미 있는 내용 뒤에 쓰므로 제외한다. `execl` 계열은 뒤쪽 인자까지 모두 본다(`sh -c <명령>`). `execv` 계열은 목록의 주소가 상수여도 그 안의 문자열을 알 수 없어 제외하고, 값을 정한 뒤 다른 호출이 포인터로 바꿨을 수 있으면(`INDIRECT`) 상수로 보지 않는다.
+  - `inside`: `memmove(p, p + n, strlen(p))`처럼 문자열 안에서 앞으로 당기는 복사다(op `moves_left`).
+  - `unknown`: 나머지.
+  - 입력에 닿아 보이는 호출을 올리거나 길이 검사가 있는 호출을 내리지는 않는다. 처음에는 그렇게 했으나(PR 11), 검사가 있어도 틀린 결함(pppd CVE-2020-8597, rsync CVE-2024-12084, formail CVE-2017-16844)이 뒤로 밀렸다.
+- 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule, flow}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
 
 ### 9.4 enumerate
 - **D-11 (경로 모양)**: 지시서의 "source를 포함하는 함수 → sink 호출 함수"를 두 모양으로 열거한다.
@@ -513,10 +512,9 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
 - `only_sink`(기본 빈 값, 평가용): 이 호출 주소에서 끝나는 경로만 남긴다. 답을 아는 결함 하나를 `max_paths = 1`로 싸게 측정할 때 쓴다. 그런 경로가 없으면 오류로 멈춘다. 에이전트에게는 알리지 않고, coverage는 나머지를 `cut`으로 센다.
 - **순위 (결정적)**:
   ```
-  score = 0.35*risk(sink) + 0.25*exposure(source) + 0.25*(1 - (len-1)/(max_depth-1)) + 0.15*(0 if 검사 있음 else 1) + 0.15*flow(sink)
+  score = 0.35*risk(sink) + 0.25*exposure(source) + 0.25*(1 - (len-1)/(max_depth-1)) + 0.15*(0 if 경로에 checks 호출 있음 else 1) - (0.15 if flow(sink)가 fixed 또는 inside else 0)
   ```
-  - `검사 있음`: sink에 `checked`가 있으면 그 값, 없으면 경로의 함수가 `checks`(`strlen` 등)를 부르는지로 대신한다.
-  - `flow`: `input`이면 `by_kind`의 노출값, `fixed`와 `inside`는 -1, `unknown`은 0. 가중치 `flow`가 없는 예전 실행은 순서가 그대로다(0이면 mark가 계산도 하지 않는다).
+  `fixed`·`inside`만 내리므로, 그 밖의 호출은 이 항이 없을 때보다 뒤로 갈 수 없다. 가중치 `flow`가 없는 예전 실행은 순서가 그대로다(0이면 mark가 계산도 하지 않는다).
   소수 4자리 반올림. 동점 정렬 키: `(-score, len, source 주소, sink 주소, nodes 튜플)`. 가중치는 설정 키.
 - 중복 제거: 같은 `(source site, sink site)`에 대해 가장 짧은 경로 하나만 남기고 나머지는 `alternates`로 기록(큐에는 넣지 않음).
 - 출력: `path_queue`(전체), state에는 큐를 그대로 넣는다.

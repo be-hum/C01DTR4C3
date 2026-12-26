@@ -17,7 +17,7 @@ COMMAND = {"system": 0, "popen": 0}
 SNPRINTF = "__snprintf_chk"  # (dst, n, flag, object size, fmt); plain snprintf does not tell the object size
 # file functions -> positions of their file names: a name fixed in read-only memory cannot be steered by input
 PATH = {**dict.fromkeys(("open", "open64", "__open_2", "__open64_2", "creat", "creat64", "fopen", "fopen64", "freopen",
-                         "freopen64", "unlink", "remove", "rmdir", "mkdir", "chmod", "chown"), (0,)),
+                         "freopen64", "unlink", "remove", "rmdir", "mkdir", "chmod", "chown", "dlopen"), (0,)),
         **dict.fromkeys(("openat", "openat64", "__openat_2", "__openat64_2", "unlinkat"), (1,)),
         **dict.fromkeys(("rename", "link", "symlink"), (0, 1))}
 NAMES = frozenset({*FMT, *SCAN, *COMMAND, *PATH, SNPRINTF})
