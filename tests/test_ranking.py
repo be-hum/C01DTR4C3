@@ -49,7 +49,8 @@ def fake(origins: list[str], const: set[int]):
             return [{"index": i, "origin": o} for i, o in enumerate(origins)]
         if name == "moves_left":
             return {"inside": False}
-        return {"complete": True, "reaches": [{"kind": "const" if arg_index in const else "load"}]}
+        return {"complete": True, "nodes": [],
+                "reaches": [{"kind": "const" if arg_index in const else "load"}]}
     return op
 
 
@@ -59,6 +60,7 @@ def fake(origins: list[str], const: set[int]):
     ("memcpy", ["stack_local", "const", "load"], {1}, "unknown"),
     ("strcat", ["stack_local", "const"], {1}, "unknown"),  # writes behind what is there
     ("execle", ["const", "const", "const", "param", "const", "global"], {0, 1, 2, 4, 5}, "unknown"),  # sh -c <input>
+    ("execvp", ["const", "const"], {0, 1}, "unknown"),  # the strings behind the list are not known
     ("execl", ["const"] * 4, {0, 1, 2, 3}, "fixed"),
     ("sprintf", ["stack_local", "const", "param"], {1}, "unknown"),
     ("mystery", ["const"], {0}, "unknown"),
@@ -91,4 +93,5 @@ def test_flow_of_real_copies(analysed: Analysed):
     names = {i: n for n, i in analysed.fns.items()}
     got = {names[s["fn"]]: s["flow"] for s in marks["sinks"] if s["via"] == "import"}
     assert got == {"close_gap": "inside", "open_gap": "unknown", "own_copy": "unknown", "from_input": "unknown",
-                   "constant": "unknown", "greet": "fixed"}  # constant() writes to a pointer it was given
+                   "constant": "unknown", "greet": "fixed",
+                   "filled": "unknown"}  # constant() writes to a pointer it was given

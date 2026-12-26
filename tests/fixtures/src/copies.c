@@ -35,10 +35,23 @@ char greet(void) {  /* constant text to the start of its own buffer */
     return buf[0];
 }
 
+struct part { char *text; int n; };
+
+void fill(int fd, struct part *p) { recv(fd, &p->n, sizeof p->n, 0); }
+
+char filled(int fd, char *text) {  /* the length starts as a constant, then a helper overwrites it */
+    struct part p = {text, 4};
+    char buf[16];
+    fill(fd, &p);
+    memcpy(buf, p.text, p.n);
+    return buf[0];
+}
+
 void handle(int fd) {
     char out[1024], text[64] = "a string";
     if (from_input(fd, out) > 0)
         puts(own_copy(open_gap(close_gap(text))));
     constant(out);
     greet();
+    filled(fd, out);
 }

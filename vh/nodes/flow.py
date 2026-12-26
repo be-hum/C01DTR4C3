@@ -21,12 +21,12 @@ from vh.nodes.safe_sinks import FMT, PATH, SNPRINTF
 Op = Callable[..., Any]
 ALL = -1  # the arguments after the position before it, however many there are
 
-# callee -> positions of the arguments that decide
+# callee -> positions of the arguments that decide. execv and its like are absent: a constant pointer to the argument
+# list says nothing about the strings in it
 KEY: dict[str, tuple[int, ...]] = {
     **{n: (p,) for n, p in FMT.items()}, **PATH, SNPRINTF: (4,), "snprintf": (2,), "vsnprintf": (2,),
     **dict.fromkeys(("sscanf", "__isoc99_sscanf", "__isoc23_sscanf"), (0,)),
     **dict.fromkeys(("system", "popen", "doSystemCmd", "twsystem"), (0,)),
-    **dict.fromkeys(("execve", "execv", "execvp"), (0, 1)),
     **dict.fromkeys(("execl", "execlp", "execle"), (0, ALL)),  # execl("/bin/sh", "sh", "-c", command, NULL)
 }
 # the same for functions that write to argument 0; strcat is absent because it writes to the end of what is there
@@ -57,7 +57,9 @@ def judge(sink: dict[str, Any], name: str | None, op: Op) -> str:
         return "unknown"
     for i in want:
         got = op("slice_back", site=site, arg_index=i)
-        if not got["complete"] or not got["reaches"] or any(r["kind"] != "const" for r in got["reaches"]):
+        # INDIRECT: a call in between may have written the value through a pointer; the slice only sees the one before
+        if not got["complete"] or not got["reaches"] or any(r["kind"] != "const" for r in got["reaches"]) \
+                or any(n["def"] == "INDIRECT" for n in got["nodes"]):
             return "unknown"
     return "fixed"
 
