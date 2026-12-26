@@ -9,7 +9,8 @@ Loop:
    - commit `ok:false` with `retry` → call the same agent again with the same `prompt`, then run `then` from step 2 again
      (in.json now has `retry_errors`).
 3. `await_gate` → stop and show the text in `explain` to the user word for word, as normal text and not as JSON, then
-   `answer` and the `review` path. Add nothing of your own. `ask_user`, `end`, `error` → stop and show the JSON as is.
+   `answer` and the `review` path. Add nothing of your own. `end` → stop and show the text in `explain` word for word the same way. `ask_user`, `error` →
+   stop and show the JSON as is.
    At a gate the human types `accept` or `reject`; a hook records it and tells you so. Only then go back to step 1.
 
 When the user gives a binary to analyse: `vh run <absolute path>` (add `--product`, `--version`, `--vendor`, `--platform` only
