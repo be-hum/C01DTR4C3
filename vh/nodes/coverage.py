@@ -84,10 +84,12 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
                "why": why(s)} for s in marks["sinks"] if s["site"] not in examined]
     missed.sort(key=lambda m: (-m["risk"], m["sink"]))
     sites = {s["site"] for s in marks["sinks"]}
+    loose = program.get("loose_code", [])  # absent in runs made before the op existed
     unread = [f["id"] for f in fns if f["fn_hash"] not in read_hashes]
     return {
         "functions": {"total": len(fns), "read": len(fns) - len(unread),
-                      "on_examined_paths": len({n for p in done for n in p["nodes"]})},
+                      "on_examined_paths": len({n for p in done for n in p["nodes"]}),
+                      "bytes_outside": sum(x["size"] for x in loose)},  # code in no function: its calls were not seen
         "sinks": {"total": len(sites), "examined": len(sites & examined),
                   "proved_safe": len(marks.get("safe", [])),  # by code in mark; not part of total
                   "missed": dict(sorted(Counter(m["why"] for m in missed).items()))},
@@ -95,8 +97,9 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
                   "guessed": sum(bool(p.get("guessed")) for p in queue)},
         "sources": len({s["site"] for s in marks["sources"]}),
         "indirect_calls": sum(e["kind"] == "indirect" for e in program["callgraph"]),
-        "complete": not missed,
+        "complete": not missed and not loose,
         "missed_sinks": missed,
+        "loose_code": loose,
         "unread_functions": sorted(unread),
     }
 
@@ -108,5 +111,5 @@ def run(ctx: Any) -> dict[str, Any]:
     res = measure(program, read_json(d / "marks.json"), read_json(d / "paths.json"), ctx.state["results"], ctx.cfg,
                   load_rules(), read)
     write_json(d / "coverage.json", {**res, "reasons": REASONS})
-    lists = ("missed_sinks", "unread_functions")
+    lists = ("missed_sinks", "unread_functions", "loose_code")
     return {"coverage_json": ctx.layout.rel(d / "coverage.json"), **{k: v for k, v in res.items() if k not in lists}}

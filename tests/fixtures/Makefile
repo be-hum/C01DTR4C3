@@ -4,9 +4,11 @@ CFLAGS = -O0 -g0 -no-pie -fno-stack-protector -fcf-protection=none -U_FORTIFY_SO
 PAIRS = stack_copy heap_copy cmd_env
 ALL = $(PAIRS) $(PAIRS:%=%_safe) upload null_read
 
-all: $(ALL:%=bin/%)
+all: $(ALL:%=bin/%) bin/switch_table
 bin/%_safe: src/%.c src/net.h
 	$(CC) $(CFLAGS) -DSAFE -o $@ $<
+bin/switch_table: src/switch_table.c  # optimized for a jump table, stripped so that Ghidra finds the handler late
+	$(CC) $(CFLAGS) -O2 -fno-inline -s -o $@ $<
 bin/%: src/%.c src/net.h
 	$(CC) $(CFLAGS) -o $@ $<
 .PHONY: all

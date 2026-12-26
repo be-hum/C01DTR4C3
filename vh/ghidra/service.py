@@ -135,7 +135,7 @@ class Service:
         for df in self._files():
             with self.pyghidra.program_context(self.project, df.getPathname()) as prog:
                 n = recover.recover(prog, self.pyghidra.task_monitor())
-                if n:
+                if prog.isChanged():  # also when no function was added but one grew
                     prog.save("vh ingest: missing functions", self.pyghidra.task_monitor())
                 added[str(df.getName())] = n
         write_json(f, {"version": recover.VERSION, "added": added})

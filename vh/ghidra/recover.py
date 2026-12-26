@@ -3,6 +3,9 @@
 In stripped programs a function that is only reached through a pointer is often disassembled but not made a function:
 in nginx 45% of the code belonged to none, so no later node could see it. Start addresses come from three places the
 compiler wrote: the sorted table in .eh_frame_hdr, code pointers in data, and addresses taken by code.
+
+Such a function also misses the switch analysis, which ran before it existed: it ends at the first jump table, and the
+cases belong to no function (uftpd 2.10 lost 1802 of the 2309 bytes of its TFTP handler). So that analysis runs again.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ from typing import Any
 
 import jpype
 
-VERSION = 1  # raise when the rules change: ingest then runs this again on an already analyzed project
+VERSION = 2  # raise when the rules change: ingest then runs this again on an already analyzed project
 ROUNDS = 3   # new functions can reveal more address-taken code
 
 
@@ -49,8 +52,45 @@ def _candidates(prog: Any) -> dict[int, bool]:
     return found
 
 
+def open_switches(prog: Any) -> dict[Any, Any]:
+    """Jump address -> function, for computed jumps without a known target: a jump table that was not followed, or a
+    tail call through a pointer."""
+    out = {}
+    for f in prog.getFunctionManager().getFunctions(True):
+        if f.isThunk() or f.isExternal():
+            continue
+        for ins in prog.getListing().getInstructions(f.getBody(), True):
+            t = ins.getFlowType()
+            if t.isJump() and t.isComputed() and not any(r.getReferenceType().isJump() for r in ins.getReferencesFrom()):
+                out[ins.getAddress()] = f
+    return out
+
+
+def _follow_switches(prog: Any, monitor: Any) -> int:
+    """Returns how many jump tables Ghidra's switch analysis could follow after all; their functions grow by the cases."""
+    from ghidra.app.plugin.core.analysis import AutoAnalysisManager, DecompilerSwitchAnalyzer
+    from ghidra.app.util.importer import MessageLog
+    from ghidra.program.model.address import AddressSet
+
+    before = open_switches(prog)
+    if not before:
+        return 0
+    todo = AddressSet()
+    for f in before.values():
+        todo.add(f.getBody())
+    tx = prog.startTransaction("vh ingest: jump tables")
+    try:
+        DecompilerSwitchAnalyzer().added(prog, todo, monitor, MessageLog())
+        AutoAnalysisManager.getAnalysisManager(prog).startAnalysis(monitor)
+    finally:
+        prog.endTransaction(tx, True)
+    after = open_switches(prog)
+    return sum(a not in after for a in before)
+
+
 def recover(prog: Any, monitor: Any) -> int:
-    """Returns how many functions were added. Never splits or moves an existing function."""
+    """Returns how many functions were added. Never splits or moves an existing function; one that ended at a jump
+    table grows by the code behind it."""
     from ghidra.app.cmd.disassemble import DisassembleCommand
     from ghidra.app.cmd.function import CreateFunctionCmd
     from ghidra.app.plugin.core.analysis import AutoAnalysisManager
@@ -84,7 +124,7 @@ def recover(prog: Any, monitor: Any) -> int:
                     new += 1
         finally:
             prog.endTransaction(tx, True)
-        if not new:
+        if not new and not _follow_switches(prog, monitor):
             break
         added += new
         tx = prog.startTransaction("vh ingest: analyze new functions")
@@ -92,4 +132,5 @@ def recover(prog: Any, monitor: Any) -> int:
             AutoAnalysisManager.getAnalysisManager(prog).startAnalysis(monitor)
         finally:
             prog.endTransaction(tx, True)
+        _follow_switches(prog, monitor)
     return added
