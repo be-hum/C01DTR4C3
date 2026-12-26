@@ -7,7 +7,7 @@ from vh.ghidra import ops
 
 
 def test_a_value_merged_from_many_is_followed_in_four_directions(monkeypatch):
-    """memcached's state machine merges about a hundred values in a loop. Following them all never ended."""
+    """A loop around a big switch merges very many values. Following them all takes effort without a useful end."""
     looked = 0
 
     class Merged:
