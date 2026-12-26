@@ -16,6 +16,7 @@ from typing import Any, Callable
 import yaml
 
 from vh.jsonio import read_json, write_json
+from vh.nodes.flow import annotate
 from vh.nodes.read_bounds import Spec, forwards, may_overflow, spec_of
 from vh.nodes.safe_sinks import NAMES, PATH, constant_path, proved_safe
 
@@ -204,6 +205,8 @@ def run(ctx: Any) -> dict[str, Any]:
                (lambda sites: manage.op(ctx.layout, "sink_facts", sites=sites))
                if ctx.cfg["mark"].get("drop_safe") else None,
                lambda sites: manage.op(ctx.layout, "arg_bounds", sites=sites))
+    if ctx.cfg["enumerate"]["weights"].get("flow"):
+        annotate(res, program["callgraph"], load_rules(), lambda name, **args: manage.op(ctx.layout, name, **args))
     write_json(run_dir / "marks.json", res)
     return {"marks_json": ctx.layout.rel(run_dir / "marks.json"),
             "counts": {k: len(res[k]) for k in ("sources", "sinks", "checks", "safe")}, "wrappers": res["wrappers"]}

@@ -11,12 +11,16 @@ from __future__ import annotations
 import bisect
 import hashlib
 import re
+from collections import OrderedDict
 from typing import Any, Callable
 
 import jpype
 
 from vh.ids import ADDR_RE
 
+
+
+KEEP_DECOMPILED = 256  # functions
 
 
 class OpError(Exception):
@@ -31,6 +35,8 @@ class Programs:
         self.progs = dict(sorted(programs.items()))
         self.limits = limits
         self._decomp: dict[str, Any] = {}
+        self._results: OrderedDict[tuple[str, int], Any] = OrderedDict()  # the programs are read-only: results stay valid
+        self._branches: dict[tuple[str, int], tuple[dict[int, set[int]], list[tuple]]] = {}  # of the functions above
         self._exports: dict[str, dict[str, Any]] | None = None
         self._cg: list[dict[str, Any]] | None = None
 
@@ -76,10 +82,35 @@ class Programs:
     def decompile(self, pid: str, func: Any) -> Any:
         from ghidra.util.task import TaskMonitor
 
+        key = (pid, int(func.getEntryPoint().getOffset()))
+        if key in self._results:
+            self._results.move_to_end(key)
+            return self._results[key]
         res = self.decompiler(pid).decompileFunction(func, int(self.limits["decompile_timeout_s"]), TaskMonitor.DUMMY)
         if not res.decompileCompleted():
             raise OpError(f"decompile failed for {self.fid(pid, func.getEntryPoint())}: {res.getErrorMessage()}")
+        self._results[key] = res
+        if len(self._results) > KEEP_DECOMPILED:
+            self._branches.pop(self._results.popitem(last=False)[0], None)
         return res
+
+    def branches(self, pid: str, high: Any) -> tuple[dict[int, set[int]], list[tuple]]:
+        """Dominators of a decompiled function and its conditional branches: (block, values compared, address, kind)."""
+        from ghidra.program.model.pcode import PcodeOp
+
+        key = (pid, int(high.getFunction().getEntryPoint().getOffset()))
+        if key not in self._branches:
+            found = []
+            it = high.getPcodeOps()
+            while it.hasNext():
+                br = it.next()
+                if br.getOpcode() == PcodeOp.CBRANCH:
+                    cond = br.getInput(1).getDef()
+                    found.append((int(br.getParent().getIndex()), _value_slice(high, br.getInput(1))[0],
+                                  self.fid(pid, br.getSeqnum().getTarget()),
+                                  str(cond.getMnemonic()) if cond is not None else "?"))
+            self._branches[key] = (_dominators(high), found)
+        return self._branches[key]
 
     def exports(self) -> dict[str, dict[str, Any]]:
         """program id -> {exported function name -> Function} (for cross-binary resolution)."""
@@ -98,6 +129,8 @@ class Programs:
         return self._exports
 
     def close(self) -> None:
+        self._results.clear()
+        self._branches.clear()
         for d in self._decomp.values():
             d.dispose()
         self._decomp.clear()
@@ -879,8 +912,6 @@ def op_bound_checks(P: Programs, site: str, arg_index: int, depth: int = 2) -> d
     """Conditional branches that compare (a value derived from) argument `arg_index` of call `site` and dominate the
     call; follows the value into callers when it comes from a parameter (up to `depth`). Used by check's
     `no_bound_check` verifier (SPEC 9.5)."""
-    from ghidra.program.model.pcode import PcodeOp
-
     pid, prog, a = P.parse(site)
     f = prog.getFunctionManager().getFunctionContaining(a)
     if f is None:
@@ -899,19 +930,11 @@ def op_bound_checks(P: Programs, site: str, arg_index: int, depth: int = 2) -> d
             return
         seen.add(key)
         ids, params = _value_slice(chigh, vn)
-        dom = _dominators(chigh)
+        dom, branches = P.branches(cpid, chigh)
         call_blk = int(call_op.getParent().getIndex())
-        it = chigh.getPcodeOps()
-        while it.hasNext():
-            br = it.next()
-            if br.getOpcode() != PcodeOp.CBRANCH:
-                continue
-            cids, _ = _value_slice(chigh, br.getInput(1))
-            if ids & cids and int(br.getParent().getIndex()) in dom.get(call_blk, set()) \
-                    and int(br.getParent().getIndex()) != call_blk:
-                cond = br.getInput(1).getDef()
-                found.append({"fn": fid, "at": P.fid(cpid, br.getSeqnum().getTarget()),
-                              "cond": str(cond.getMnemonic()) if cond is not None else "?"})
+        for blk, cids, at, cond in branches:
+            if blk != call_blk and blk in dom.get(call_blk, ()) and ids & cids:
+                found.append({"fn": fid, "at": at, "cond": cond})
         if d <= 0:
             return
         for pv in params:
@@ -927,6 +950,40 @@ def op_bound_checks(P: Programs, site: str, arg_index: int, depth: int = 2) -> d
     scan(pid, high, op.getInput(arg_index + 1), op, int(depth))
     found = [dict(t) for t in sorted({tuple(sorted(x.items())) for x in found})]
     return {"site": site, "arg_index": arg_index, "checks": found}
+
+
+def op_moves_left(P: Programs, site: str) -> dict[str, Any]:
+    """Is this `memmove(p, p + n, strlen(p))`, which closes a gap in a string? It cannot leave the string.
+    `strlen(p + n)` and `strlen(p + n) + 1` copy no more than that either."""
+    pid, prog, a = P.parse(site)
+    f = prog.getFunctionManager().getFunctionContaining(a)
+    op = _call_op_at(P.decompile(pid, f).getHighFunction(), a) if f is not None else None
+    if op is None or op.getNumInputs() < 4:
+        raise OpError(f"no call with three arguments at {site}")
+
+    def plain(vn: Any) -> Any:
+        while (d := vn.getDef()) is not None and str(d.getMnemonic()) in ("COPY", "CAST"):
+            vn = d.getInput(0)
+        return vn
+
+    def same(x: Any, y: Any) -> bool:
+        return plain(x).getUniqueId() == plain(y).getUniqueId()
+
+    dst, src = op.getInput(1), op.getInput(2)
+    length = plain(op.getInput(3))
+    add, cnt = plain(src).getDef(), length.getDef()
+    nul = cnt is not None and str(cnt.getMnemonic()) == "INT_ADD" and cnt.getInput(1).isConstant() \
+        and int(cnt.getInput(1).getOffset()) == 1
+    if nul:
+        length = plain(cnt.getInput(0))
+        cnt = length.getDef()
+    left = add is not None and str(add.getMnemonic()) in ("PTRADD", "INT_ADD") and same(add.getInput(0), dst) \
+        and add.getInput(1).isConstant() and 0 < int(add.getInput(1).getOffset()) < 1 << 31
+    if not left or cnt is None or str(cnt.getMnemonic()) != "CALL" or cnt.getNumInputs() < 2:
+        return {"site": site, "inside": False}
+    callee = classify_varnode(P, pid, P.decompile(pid, f).getHighFunction(), length).get("callee")
+    return {"site": site, "inside": str(callee).split("@")[0].split("!")[-1] == "strlen"
+            and (same(cnt.getInput(1), src) or not nul and same(cnt.getInput(1), dst))}
 
 
 def op_search_symbols(P: Programs, query: str, limit: int = 50, functions_only: bool = False) -> list[dict]:
@@ -965,6 +1022,7 @@ OPS: dict[str, Callable[..., Any]] = {
     "decompile": op_decompile, "xrefs": op_xrefs, "func_info": op_func_info, "callsite_args": op_callsite_args, "sink_facts": op_sink_facts,
     "arg_bounds": op_arg_bounds,
     "frame_layout": op_frame_layout, "slice_back": op_slice_back, "bound_checks": op_bound_checks,
+    "moves_left": op_moves_left,
     "emulate": op_emulate,
     "search_symbols": op_search_symbols, "search_strings": op_search_strings,
 }
