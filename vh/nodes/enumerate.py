@@ -56,13 +56,6 @@ def _bfs(adj: dict[str, list[str]], start: str, limit: int) -> tuple[dict[str, l
     return best, count
 
 
-def _flow(snk: dict[str, Any], exposure: dict[str, float]) -> float:
-    """`unknown` changes nothing: a slice that breaks off says nothing about the program (flow.py)."""
-    if snk.get("flow") == "input":
-        return exposure.get(snk["by_kind"], 0.0)
-    return -1.0 if snk.get("flow") in ("fixed", "inside") else 0.0
-
-
 def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any], rules: dict[str, Any],
                 adj: dict[str, list[str]]) -> list[dict[str, Any]]:
     max_depth, up_depth, w = int(ecfg["max_depth"]), int(ecfg["up_depth"]), ecfg["weights"]
@@ -129,12 +122,10 @@ def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, 
     for c in cands.values():
         n = len(c["nodes"])
         length = 1.0 if max_depth <= 1 else 1 - (n - 1) / (max_depth - 1)
-        # whether the length itself is compared, where mark could tell; else whether a function on the path calls strlen
-        checked = c["snk"]["checked"] if "checked" in c["snk"] and flow else any(f in check_fns for f in c["nodes"])
-        nocheck = 0.0 if checked else 1.0
+        nocheck = 0.0 if any(f in check_fns for f in c["nodes"]) else 1.0
         score = round(w["risk"] * c["snk"]["risk"] + w["exposure"] * exposure.get(c["src"]["kind"], 0.0)
                       + w["length"] * length + w["nocheck"] * nocheck
-                      + flow * _flow(c["snk"], exposure), 4)
+                      - (flow if c["snk"].get("flow") in ("fixed", "inside") else 0.0), 4)
         fns = [{"fn": f, "fn_hash": hashes[f]} for f in c["nodes"] if f in hashes]
         out.append({
             "nodes": c["nodes"], "fns": fns, "fn_hashes": [x["fn_hash"] for x in fns],

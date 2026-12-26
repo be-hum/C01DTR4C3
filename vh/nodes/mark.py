@@ -206,7 +206,7 @@ def run(ctx: Any) -> dict[str, Any]:
                if ctx.cfg["mark"].get("drop_safe") else None,
                lambda sites: manage.op(ctx.layout, "arg_bounds", sites=sites))
     if ctx.cfg["enumerate"]["weights"].get("flow"):
-        annotate(res, program["callgraph"], load_rules(), lambda name, **args: manage.op(ctx.layout, name, **args))
+        annotate(res, program["callgraph"], lambda name, **args: manage.op(ctx.layout, name, **args))
     write_json(run_dir / "marks.json", res)
     return {"marks_json": ctx.layout.rel(run_dir / "marks.json"),
             "counts": {k: len(res[k]) for k in ("sources", "sinks", "checks", "safe")}, "wrappers": res["wrappers"]}
