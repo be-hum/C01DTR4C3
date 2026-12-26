@@ -75,7 +75,9 @@ def _main(layout: Layout, tool: str, ti: dict[str, Any], cwd: str) -> None:
         cmd = ti.get("command")
         if not isinstance(cmd, str) or not VH_COMMAND.fullmatch(cmd.strip(" ")):
             raise Deny("the Orchestrator may only run one plain `vh next|commit|status|run|replay ...` command. "
-                       "Gates are opened by a human in their own terminal")
+                       "Gates are opened by a human in their own terminal"
+                       + (". A path with spaces or non-English letters works only from a terminal: the user can close this "
+                          "window and run `coldtrace <path>`" if str(cmd).startswith("vh run ") else ""))
         return
     if tool == "Read":
         p = _resolve(ti.get("file_path"), cwd)

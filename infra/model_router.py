@@ -107,7 +107,7 @@ def auth_headers(name: str, key: str | None, client: dict) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    ups: dict = {}
+    ups: dict | None = None  # None: read per request, so a key saved after the router started is used
 
     def log_message(self, format, *args):  # noqa: A002 - one line per request in _forward instead
         pass
@@ -133,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         name, body, model = route(body)
         self._knobs = knobs(body)
-        up = self.ups[name]
+        up = (self.ups or upstreams())[name]
         if name == OTHER and BLOCK.exists():
             REFUSED.parent.mkdir(parents=True, exist_ok=True)
             with REFUSED.open("a", encoding="utf-8") as f:
@@ -187,7 +187,7 @@ def log(name: str, model: str, path: str, status: int, knobs: str = ""):
 
 
 def serve(port: int | None = None, ups: dict | None = None) -> ThreadingHTTPServer:
-    Handler.ups = ups or upstreams()
+    Handler.ups = ups
     return ThreadingHTTPServer(("127.0.0.1", port if port is not None else
                                 int(os.environ.get("COLDTRACE_ROUTER_PORT", 8788))), Handler)
 
@@ -225,16 +225,16 @@ def ensure(p: int | None = None, wait: float = 5.0, spawn=None) -> str:
     return "failed"
 
 
-def main():
+def main() -> int:
     if "--ensure" in sys.argv[1:]:
         state = ensure()
         if state != "running":      # silent when nothing changed; otherwise one line for the session context
             print(f"coldtrace router: {state} on 127.0.0.1:{port()}" +
                   (f" (log {LOG})" if state in ("started", "failed") else
-                   " (another program holds the port: set COLDTRACE_ROUTER_PORT and ANTHROPIC_BASE_URL)"))
-        return
+                   " (another program holds the port: set COLDTRACE_ROUTER_PORT to a free one)"), file=sys.stderr)
+        return 0 if state in ("running", "started") else 1
     srv = serve()
-    for name, up in Handler.ups.items():
+    for name, up in upstreams().items():
         how = "BLOCKED" if name == OTHER and BLOCK.exists() else "key" if up["key"] else ("Claude Code login" if name == "anthropic" else "NO KEY: " + up["env"])
         print(f"{name:9} -> {up['base']} ({how})", file=sys.stderr)
     print(f"coldtrace router on http://127.0.0.1:{srv.server_address[1]}", file=sys.stderr, flush=True)
@@ -242,7 +242,8 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from vh import schemas
-from vh.graph import explain
+from vh.graph import explain, report
 from vh.graph.edges import AGENT_NAME, LLM_NODES, NODE_KIND, GraphError
 from vh.graph.effects import step
 from vh.graph.gates import Refused, write_decision
@@ -145,7 +145,7 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
         while True:
             n = s["node"]
             if n == "END":
-                out = {"action": "end", "summary": _summary(s)}
+                out = {"action": "end", "summary": _summary(s), "explain": report.text(layout, s, limit=20)}
                 if s["status"] == "ask_user":
                     cls = bundles.latest_out(layout, run_id, "_run", "classify")
                     cand = read_json(cls)["body"].get("candidates", []) if cls else []

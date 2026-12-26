@@ -155,4 +155,4 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     for g in (cur.get("path") or {}).get("guessed") or []:
         warn.append(f"경로 중 `{g['caller']}` → `{g['callee']}` 호출은 함수 포인터로 추정한 것입니다.")
     caution = ["## 주의해서 볼 점", *(f"- {w}" for w in warn), ""] if warn else []
-    return "\n".join([head, "", *found, *caution, *body, "## 선택", *choice, "", "뒤에 이유를 덧붙여도 됩니다."])
+    return "\n".join([head, "", *found, *caution, *body, "## 선택", *choice, "", "`승인`이나 `거절`이라고 입력해도 되고, 뒤에 이유를 덧붙여도 됩니다."])

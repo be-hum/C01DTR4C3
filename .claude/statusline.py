@@ -42,9 +42,9 @@ def run_line(root: Path = ROOT) -> str:
     running = pid and not any(r["path_id"] == pid for r in results)
     where = f"{pid} {s['node']}" if running else s["node"]
     if status == "awaiting_gate":
-        parts.append(f"{BOLD}{YELLOW}{where}: type accept or reject{R}")
+        parts.append(f"{BOLD}{YELLOW}{where}: type accept(승인) or reject(거절){R}")
     elif status == "done":
-        parts.append(f"{GREEN}finished{R}")
+        parts.append(f"{GREEN}finished{R} {DIM}coldtrace report{R}")
     elif status == "ask_user":
         parts.append(f"{YELLOW}needs your answer{R}")
     elif status == "failed":
