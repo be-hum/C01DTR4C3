@@ -398,6 +398,49 @@ def op_pointers(P: Programs, table_span: int = 8192, depth: int = 4) -> list[dic
     return [best[k] for k in sorted(best)]
 
 
+PADDING = {0x00, 0x90, 0xCC}
+_NOP = re.compile(rb"[\x66\x2e]+\x90|[\x66\x2e]*\x0f\x1f(?:\x00|\x40.|\x44..|\x80.{4}|\x84.{5})|\x8d[\x74\xb4]\x26\x00{1,4}", re.S)
+MIN_LOOSE = 32  # bytes; shorter gaps between functions are alignment
+
+
+def op_loose_code(P: Programs) -> list[dict[str, Any]]:
+    """Stretches of executable memory that belong to no function, so no node sees their calls: `at`, `size`, and
+    `after`, the function they follow. x86 only: elsewhere constants between functions look the same."""
+    from ghidra.program.model.address import AddressSet
+
+    out = []
+    for pid, prog in P.progs.items():
+        if str(prog.getLanguage().getProcessor()) != "x86":
+            continue
+        fm, mem, listing = prog.getFunctionManager(), prog.getMemory(), prog.getListing()
+        rest = AddressSet()
+        for b in mem.getBlocks():
+            if b.isExecute() and b.isInitialized() and not str(b.getName()).startswith((".plt", ".init", ".fini", "EXTERNAL")):
+                rest.add(b.getStart(), b.getEnd())
+        for f in fm.getFunctions(True):
+            if not f.isExternal():
+                rest.delete(f.getBody())
+        for rng in rest.getAddressRanges():
+            buf = jpype.JArray(jpype.JByte)(int(rng.getLength()))
+            mem.getBytes(rng.getMinAddress(), buf)
+            raw = bytes(x & 0xFF for x in buf).rstrip(bytes(PADDING))
+            skip = 0
+            while skip < len(raw):  # leading padding: single bytes, or the long nop forms
+                if raw[skip] in PADDING:
+                    skip += 1
+                elif (m := _NOP.match(raw, skip)) is not None:
+                    skip = m.end()
+                else:
+                    break
+            if len(raw) - skip < MIN_LOOSE:
+                continue
+            at = rng.getMinAddress().add(skip)
+            prev = next(iter(fm.getFunctions(at, False)), None)
+            out.append({"at": P.fid(pid, at), "size": len(raw) - skip,
+                        "after": P.fid(pid, prev.getEntryPoint()) if prev is not None else None})
+    return out
+
+
 def op_imports(P: Programs) -> list[dict[str, Any]]:
     by: dict[tuple[str, str, str], set[str]] = {}
     for e in op_callgraph(P):
@@ -918,7 +961,7 @@ def op_emulate(P: Programs, fn: str, init: dict[str, Any], max_steps: int = 2000
 
 OPS: dict[str, Callable[..., Any]] = {
     "functions": op_functions, "callgraph": op_callgraph, "pointers": op_pointers, "imports": op_imports,
-    "strings": op_strings,
+    "strings": op_strings, "loose_code": op_loose_code,
     "decompile": op_decompile, "xrefs": op_xrefs, "func_info": op_func_info, "callsite_args": op_callsite_args, "sink_facts": op_sink_facts,
     "arg_bounds": op_arg_bounds,
     "frame_layout": op_frame_layout, "slice_back": op_slice_back, "bound_checks": op_bound_checks,

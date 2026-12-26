@@ -18,7 +18,7 @@ def run(ctx: Any) -> dict[str, Any]:
     manage.start(ctx.layout, ctx.cfg, proj)
     res = manage.call(ctx.layout, "ingest", {"programs": [{"id": p["id"], "path": p["path"]} for p in programs]},
                       timeout_s=ctx.cfg["ghidra"]["ingest_timeout_s"])
-    data = {name: manage.op(ctx.layout, name) for name in ("functions", "callgraph", "pointers", "imports", "strings")}
+    data = {name: manage.op(ctx.layout, name) for name in ("functions", "callgraph", "pointers", "imports", "strings", "loose_code")}
     out = ctx.layout.run_dir(ctx.run_id) / "program.json"
     write_json(out, {"project": ctx.layout.rel(proj) if proj.is_relative_to(ctx.layout.root) else str(proj),
                      "programs": programs, **data})

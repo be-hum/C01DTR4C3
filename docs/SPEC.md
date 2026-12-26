@@ -463,6 +463,9 @@ loop:
 - `pointers` (`program.json`): 함수 포인터 호출의 **추정** 연결 `{caller, callee, site, via: code|table, hops}`. 데이터 메모리를 직접 훑어 표를 찾는다. `callgraph`와 섞지 않으므로 check의 `path_reachable`은 확실한 호출만 인정한다.
 - 분석 시간 상한 `ingest_timeout_s`. 넘으면 `status=failed`.
 
+- **점프 테이블 다시 따라가기 (2026-12-26, `recover.VERSION = 2`)**: 복구로 나중에 만든 함수는 Ghidra의 switch 분석이 지나간 뒤에 생겨 첫 점프 테이블에서 끝난다. 목적지를 모르는 계산된 점프가 있는 함수에 그 분석을 다시 돌린다. 옛 버전으로 분석한 프로젝트도 다음 실행 때 한 번 고친다.
+- `loose_code`: 어느 함수에도 속하지 않는 32바이트 이상의 실행 코드(x86만). 그 안의 호출은 어떤 노드도 보지 못한다.
+
 ### 9.3 mark
 `mark_rules.yaml` 형식:
 ```yaml
@@ -572,6 +575,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 - 큐가 빌 때 한 번 돈다. "문제없음"과 "안 봤음"을 구별하는 것이 목적이며, 판정이나 경로 선택은 바꾸지 않는다.
 - 셈: 함수(전체/요약 있음/분석한 경로에 있음, thunk 제외), sink(전체/분석함), 경로(찾음/큐에 넣음/분석함), 간접 호출 수. `error`로 끝난 경로는 분석한 것으로 치지 않는다.
 - 분석하지 않은 sink마다 이유 하나: `error`(에이전트가 포기), `cut`(`max_paths`에 밀림), `limits`(닿지만 `max_depth` 초과), `far_input`(입력과 공통 호출자가 있지만 입력에서 `up_depth`보다 멀리 거슬러 올라가야 함), `uncalled`(추정 연결로도 부르는 곳이 없음: 죽은 코드이거나 실행 중에 정해지는 포인터), `no_input`(부르는 곳은 있지만 표시된 입력과 이어지지 않음).
+- 함수에 속하지 않은 코드(`functions.bytes_outside`, 목록은 `loose_code`)가 있으면 `complete`는 거짓이다(2026-12-26).
 - 전체 목록은 `runs/<id>/coverage.json`, 집계는 state의 `coverage`와 `vh next`/`vh status`의 요약에 나온다. **이름 규칙으로 표시된 sink만 센다**: 직접 짠 복사 루프처럼 mark가 모르는 위험은 `complete: true`여도 남아 있을 수 있다.
 - **실측 (2026-12-23, LLM 없이 코드 단계만, 큐에 든 경로를 모두 분석한다고 가정)**: wget은 sink 223개 중 102개(`cut` 73, `uncalled` 39, `limits` 9), nginx는 223개 중 40개(`uncalled` 169, `no_input` 14)만 경로에 든다. nginx의 손실은 대부분 함수 포인터 호출이다.
 - **함수 복구와 추정 연결 뒤**: nginx는 함수 889개를 복구해 sink가 386개로 늘었고 354개에 경로가 있다(그중 154개는 `max_paths`에 밀림). wget은 84개를 복구, sink 282개 중 276개에 경로(76개는 밀림). 추정은 과대 근사라 실제로는 불리지 않는 연결이 섞인다.
