@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
-from functools import lru_cache
+from functools import cache
 from importlib import resources
 from typing import Any
 
@@ -16,7 +16,7 @@ def _raw(name: str) -> dict[str, Any]:
     return json.loads(resources.files(__package__).joinpath(f"{name}.v1.json").read_text(encoding="utf-8"))
 
 
-@lru_cache(maxsize=None)
+@cache
 def _validator(name: str) -> Draft202012Validator:
     schema = _raw(name)
     if name == "reason":

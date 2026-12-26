@@ -83,7 +83,7 @@ def test_emulation_does_not_refute_what_it_cannot_see(cfg, tmp_path, monkeypatch
     from vh.nodes import bundles, emulate
 
     (tmp_path / "program.json").write_text('{"callgraph": []}')
-    (tmp_path / "out.json").write_text('{"body": {"hypothesis": {"cwe": "%s"}}}' % cwe)
+    (tmp_path / "out.json").write_text(f'{{"body": {{"hypothesis": {{"cwe": "{cwe}"}}}}}}')
     monkeypatch.setattr(bundles, "latest_out", lambda *_: tmp_path / "out.json")
     monkeypatch.setattr(emulate, "build_init", lambda *_: ("x!0x1", {}))
     monkeypatch.setattr(manage, "ensure_for_run", lambda *_: None)

@@ -5,8 +5,8 @@ import copy
 from typing import Any
 
 import pytest
-
 from conftest import Analysed
+
 from vh.nodes.enumerate import enumerate_paths
 from vh.nodes.flow import annotate, judge
 from vh.nodes.mark import load_rules

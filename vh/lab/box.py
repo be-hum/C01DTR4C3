@@ -122,10 +122,11 @@ class Machine:
             return self._gone()
         return {**r, "timed_out_after_s": timeout_s} if r["exit"] is None else r
 
+    _err_text = ""
+
     def _gone(self) -> dict[str, Any]:
         self.close()
-        self.err.seek(0)
-        return {"exit": None, "output": self.err.read(2000).decode("utf-8", "replace"),
+        return {"exit": None, "output": self._err_text,
                 "machine": "stopped; the next command gets a new one (only /lab is kept)"}
 
     def close(self) -> None:
@@ -135,7 +136,10 @@ class Machine:
             except OSError:
                 pass
         self.p.wait()
-        for f in (self.p.stdin, self.p.stdout):
+        if not self.err.closed:
+            self.err.seek(0)
+            self._err_text = self.err.read(2000).decode("utf-8", "replace")
+        for f in (self.p.stdin, self.p.stdout, self.err):
             try:
                 f.close()  # type: ignore[union-attr]
             except OSError:

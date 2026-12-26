@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 # <program id>!0x<lowercase hex>, e.g. "httpd!0x4012a0", "libcgi.so!0x1f00"
 ADDR_PATTERN = r"^[A-Za-z0-9._@+-]+!0x[0-9a-f]+$"
@@ -14,7 +14,7 @@ RUN_SCOPE = "_run"  # directory scope for nodes that run before a path is popped
 
 
 def new_run_id(target_sha256: str, now: datetime | None = None) -> str:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     return f"r{now.strftime('%Y%m%d%H%M%S')}-{target_sha256[:6]}"
 
 
@@ -27,4 +27,4 @@ def is_addr(s: str) -> bool:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

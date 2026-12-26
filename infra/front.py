@@ -77,7 +77,7 @@ def choose(options: list[str], default: int | None = None) -> int:
 # ---- setup --------------------------------------------------------------------------------------------------------
 def ghidra_version(d: Path) -> str | None:
     try:
-        m = re.search(r"^application\.version=(\S+)", (d / "Ghidra" / "application.properties").read_text(), re.M)
+        m = re.search(r"^application\.version=(\S+)", (d / "Ghidra" / "application.properties").read_text(), re.MULTILINE)
     except (OSError, UnicodeDecodeError):
         return None
     return m.group(1) if m else None

@@ -96,9 +96,9 @@ def by_command(ev: dict[str, Any], nonce: str) -> bool:
 # -- short of a marker: did the target do something from which a dangerous action is possible? ---------------------
 LOW = 0x10000  # addresses below this come from a NULL pointer plus an offset
 STACK_GAP = 1 << 20
-SMASHED = re.compile(r"^\*\*\* stack smashing detected \*\*\*", re.M)
+SMASHED = re.compile(r"^\*\*\* stack smashing detected \*\*\*", re.MULTILINE)
 HEAP = re.compile(r"^(?:free\(\): |malloc\(\): |realloc\(\): |munmap_chunk\(\): |malloc_consolidate\(\): |corrupted |"
-                  r"double free or corruption)", re.M)
+                  r"double free or corruption)", re.MULTILINE)
 X86_WRITES = re.compile(r"^(?:rep[a-z]* )?(?:mov|vmov|stos|add|sub|and|or|xor|inc|dec|xchg|set|not|neg|xadd|cmpxchg)")
 ARM_WRITES = re.compile(r"^(?:st[rmp]|vst|sw\b|sh\b|sb\b|sd\b)")
 FILE_CWE = {"CWE-22", "CWE-23", "CWE-36", "CWE-59", "CWE-73", "CWE-434"}

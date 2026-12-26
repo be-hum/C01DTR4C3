@@ -10,7 +10,8 @@ semantics are unit-testable without Ghidra.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Protocol
+from collections.abc import Callable
+from typing import Any, Protocol
 
 
 class Machine(Protocol):
@@ -157,7 +158,7 @@ def scan_c(m: Machine, env: Env, name: str, text: bytes, fmt: bytes, first_arg: 
                 neg = chars.startswith(b"^")
                 body = re.sub(rb"([\\\]\[^])", rb"\\\1", chars[1:] if neg else chars)
                 pat = b"[" + (b"^" if neg else b"") + body + b"]"
-            got = re.compile(pat + (b"{1,%d}" % w if w else b"+"), re.S).match(text, pos)
+            got = re.compile(pat + (b"{1,%d}" % w if w else b"+"), re.DOTALL).match(text, pos)
             if got is None:
                 break
             val, end = got.group() + b"\0", got.end()

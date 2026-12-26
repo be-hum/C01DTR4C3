@@ -9,23 +9,39 @@ import copy
 import json
 import shlex
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from vh import schemas
 from vh.graph import explain, report
 from vh.graph.edges import AGENT_NAME, LLM_NODES, NODE_KIND, GraphError
 from vh.graph.effects import step
 from vh.graph.gates import Refused, write_decision
-from vh.graph.state import (Layout, StateLocked, active_run, load, new_state, scope_of, set_active,
-                            transaction)
+from vh.graph.state import (
+    Layout,
+    StateLocked,
+    active_run,
+    load,
+    new_state,
+    scope_of,
+    set_active,
+    transaction,
+)
 from vh.hooks_policy import agent_prompt
 from vh.ids import new_run_id, utc_now
 from vh.jsonio import dumps, read_json, sha256_file, write_json, write_text
 from vh.kb import records, store
-from vh.nodes import REGISTRY, CodeNode, NodeContext, prepare_agent
-from vh.nodes import bundles, dup_rules, poc_rules
+from vh.nodes import (
+    REGISTRY,
+    CodeNode,
+    NodeContext,
+    bundles,
+    dup_rules,
+    poc_rules,
+    prepare_agent,
+)
 from vh.sandbox.base import env_violations
 
 FINISHED = ("done", "failed", "ask_user")
@@ -78,7 +94,7 @@ def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[
         if st["status"] not in FINISHED:
             raise Refused(f"run {active} is still {st['status']}; finish it or pass --force-switch")
     sha = sha256_file(binary)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     run_id = new_run_id(sha, now)
     for bump in range(1, 61):  # same binary twice within a second (e.g. re-run with --target): next free second
         if not layout.run_dir(run_id).exists():
@@ -361,5 +377,15 @@ def replay(layout: Layout, run_id: str) -> dict[str, Any]:
     return {"run": run_id, "ok": True, "transitions": len(stored["history"])}
 
 
-__all__ = ["Refused", "StateLocked", "GraphError", "create_run", "next_", "commit", "status", "replay",
-           "write_decision", "run_config"]
+__all__ = [
+    "GraphError",
+    "Refused",
+    "StateLocked",
+    "commit",
+    "create_run",
+    "next_",
+    "replay",
+    "run_config",
+    "status",
+    "write_decision",
+]

@@ -6,8 +6,9 @@ Exactly one guard must hold for a finished node; anything else is a GraphError.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 State = dict[str, Any]
 Body = dict[str, Any]

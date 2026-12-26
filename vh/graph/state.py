@@ -8,10 +8,11 @@ import copy
 import fcntl
 import os
 import time
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
 from vh.config import CONFIG_FILE
 from vh.ids import RUN_SCOPE

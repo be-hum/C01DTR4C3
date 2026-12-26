@@ -11,7 +11,8 @@ import struct
 
 import gdb  # type: ignore  # provided by gdb's embedded Python
 
-J = json.load(open(os.environ["SNITCH_GDB_JOB"]))
+with open(os.environ["SNITCH_GDB_JOB"]) as _f:
+    J = json.load(_f)
 CRASH = ("SIGSEGV", "SIGBUS", "SIGILL", "SIGABRT", "SIGFPE", "SIGSYS")
 last = {"stop": None, "exits": {}}
 
@@ -33,7 +34,7 @@ def on_exit(ev):
 
 
 def u(expr):
-    return int(gdb.parse_and_eval("(unsigned long)(%s)" % expr)) & ((1 << J["bits"]) - 1)
+    return int(gdb.parse_and_eval(f"(unsigned long)({expr})")) & ((1 << J["bits"]) - 1)
 
 
 def word_at(addr):
@@ -79,7 +80,7 @@ def dump(sig):
 
 def ran_command():
     """The target (or a child) has just started another program: which one, with which arguments."""
-    p = "/proc/%d/" % gdb.selected_inferior().pid
+    p = f"/proc/{gdb.selected_inferior().pid}/"
     try:
         with open(p + "cmdline", "rb") as f:
             argv = f.read().rstrip(b"\0").decode("utf-8", "replace").split("\0")
@@ -103,12 +104,13 @@ def setup():
         gdb.execute("set schedule-multiple on")
         gdb.execute("set follow-exec-mode new")
         gdb.execute("file " + J["argv"][0])
-        redir = " < %s > %s 2> %s" % tuple(shlex.quote(J[k]) for k in ("stdin", "stdout", "stderr"))
+        si, so, se = (shlex.quote(J[k]) for k in ("stdin", "stdout", "stderr"))
+        redir = f" < {si} > {so} 2> {se}"
         gdb.execute("set args " + " ".join(shlex.quote(a) for a in J["argv"][1:]) + redir)
         gdb.execute("set cwd " + J["cwd"])
         gdb.execute("unset environment")
         for k in sorted(J["env"]):
-            gdb.execute("set environment %s=%s" % (k, J["env"][k]))
+            gdb.execute(f"set environment {k}={J['env'][k]}")
         gdb.execute("starti")
         gdb.execute("catch exec")  # after the target's own start: what is seen is what the target runs
     else:
@@ -116,7 +118,7 @@ def setup():
         gdb.execute("file " + J["argv"][0])
         gdb.execute("target remote " + J["sock"])
     if J.get("watch") is not None:
-        gdb.execute("watch -l *(unsigned int *)%d" % J["watch"])
+        gdb.execute(f"watch -l *(unsigned int *){J['watch']}")
     emit(J["out"] + ".started", {"pid": gdb.selected_inferior().pid})
 
 

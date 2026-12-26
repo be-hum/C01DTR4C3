@@ -68,7 +68,10 @@ def open_switches(prog: Any) -> dict[Any, Any]:
 
 def _follow_switches(prog: Any, monitor: Any) -> int:
     """Returns how many jump tables Ghidra's switch analysis could follow after all; their functions grow by the cases."""
-    from ghidra.app.plugin.core.analysis import AutoAnalysisManager, DecompilerSwitchAnalyzer
+    from ghidra.app.plugin.core.analysis import (
+        AutoAnalysisManager,
+        DecompilerSwitchAnalyzer,
+    )
     from ghidra.app.util.importer import MessageLog
     from ghidra.program.model.address import AddressSet
 

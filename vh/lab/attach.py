@@ -5,8 +5,9 @@ nothing the LLM wrote or fetched from elsewhere can get in, so condition 4 of th
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile

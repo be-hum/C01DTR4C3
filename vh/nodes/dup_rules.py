@@ -6,7 +6,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-
 # What a search may say (SPEC 13.4). `names`: which product, and general words for kinds of bugs, but nothing found in the
 # binary (function names, strings, offsets, the input that triggers it). `off`: no web at all. `open`: free wording, for
 # published software only.

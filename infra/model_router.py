@@ -186,14 +186,17 @@ def log(name: str, model: str, path: str, status: int, knobs: str = ""):
           flush=True)
 
 
-def serve(port: int | None = None, ups: dict | None = None) -> ThreadingHTTPServer:
-    Handler.ups = ups
-    return ThreadingHTTPServer(("127.0.0.1", port if port is not None else
-                                int(os.environ.get("COLDTRACE_ROUTER_PORT", 8788))), Handler)
+DEFAULT_PORT = "8788"
 
 
 def port() -> int:
-    return int(os.environ.get("COLDTRACE_ROUTER_PORT", 8788))
+    return int(os.environ.get("COLDTRACE_ROUTER_PORT", DEFAULT_PORT))
+
+
+def serve(port: int | None = None, ups: dict | None = None) -> ThreadingHTTPServer:
+    Handler.ups = ups
+    p = port if port is not None else int(os.environ.get("COLDTRACE_ROUTER_PORT", DEFAULT_PORT))
+    return ThreadingHTTPServer(("127.0.0.1", p), Handler)
 
 
 def probe(p: int) -> str:
