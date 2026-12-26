@@ -82,25 +82,51 @@ def test_parse_claude_passthrough_and_gate_words(tmp_path: Path, capsys):
         assert fields == ["open", *argv]
 
 
-def test_resume_selects_active_run_and_rejects_done(tmp_path: Path, capsys):
+def test_resume_by_target_name_number_and_rejects_done(tmp_path: Path, capsys):
     layout = Layout(tmp_path)
-    _make_run(layout, "r20261226100000-aaaaaa", product="old", status="done", node="END", current_pid=None, pending=None)
-    _make_run(layout, "r20261226120000-bbbbbb", product="cur", status="running", node="reason")
+    _make_run(layout, "r20261226100000-aaaaaa", product="oldbin", version="", status="done", node="END", current_pid=None, pending=None)
+    _make_run(layout, "r20261226120000-bbbbbb", product="curl", version="7.88", status="running", node="reason")
 
-    code, fields, err = _run_parse(layout, ["resume", "1"], capsys)
+    # Resume by target product name (even without version or session ID)
+    code, fields, err = _run_parse(layout, ["resume", "curl"], capsys)
     assert code == 0 and fields == ["resume"] and err == ""
     assert (layout.runs / "ACTIVE").read_text().strip() == "r20261226120000-bbbbbb"
 
-    code, fields, err = _run_parse(layout, ["resume", "2"], capsys)
+    # Resume by target name with version as separate tokens
+    code, fields, err = _run_parse(layout, ["resume", "curl", "7.88"], capsys)
+    assert code == 0 and fields == ["resume"] and err == ""
+
+    # Finished target is cleanly rejected with report hint
+    code, fields, err = _run_parse(layout, ["resume", "oldbin"], capsys)
     assert code == 1 and fields == []
-    assert "이미 끝난 분석입니다" in err
+    assert "이미 끝난 분석입니다" in err and "coldtrace report oldbin" in err
 
 
-def test_status_list_and_report_path(tmp_path: Path, capsys):
+def test_list_grouped_by_target_and_filterable(tmp_path: Path, capsys):
+    layout = Layout(tmp_path)
+    _make_run(layout, "r20261226140000-cccccc", product="uftpd", version="2.10", status="awaiting_gate")
+    _make_run(layout, "r20261226130000-bbbbbb", product="curl", version="7.88", status="running", node="reason")
+    _make_run(layout, "r20261226110000-aaaaaa", product="uftpd", version="2.10", status="done", node="END", current_pid=None, pending=None)
+    set_active(layout, "r20261226140000-cccccc")
+
+    assert front.list_(layout) == 0
+    out = capsys.readouterr().out
+    # uftpd 2.10 runs are grouped together (indices 1 & 2) before curl 7.88 (index 3)
+    assert "uftpd 2.10 (2건)" in out
+    assert out.index("uftpd 2.10") < out.index("   1.") < out.index("   2.") < out.index("curl 7.88") < out.index("   3.")
+    assert "◀ 현재" in out
+
+    # Filter list by target name keeps real index (3.)
+    assert front.list_(layout, "curl") == 0
+    filtered = capsys.readouterr().out
+    assert "curl 7.88" in filtered and "3." in filtered and "uftpd" not in filtered
+
+
+def test_report_and_status_by_target_and_ambiguity(tmp_path: Path, capsys):
     layout = Layout(tmp_path)
     _make_run(
         layout,
-        "r20261226120000-bbbbbb",
+        "r20261226140000-cccccc",
         product="uftpd",
         version="2.10",
         status="awaiting_gate",
@@ -108,22 +134,29 @@ def test_status_list_and_report_path(tmp_path: Path, capsys):
         current_pid="p0001",
         review="# Review for p0001\nConfirmed details.",
     )
-    set_active(layout, "r20261226120000-bbbbbb")
+    _make_run(layout, "r20261226110000-aaaaaa", product="uftpd", version="2.10", status="done", node="END", current_pid=None, pending=None)
+    set_active(layout, "r20261226140000-cccccc")
 
-    assert front.list_(layout) == 0
+    # Querying by target name picks newest run and notes older runs exist
+    assert front.status(layout, "uftpd") == 0
     out = capsys.readouterr().out
-    assert "uftpd 2.10" in out and "◀ 현재" in out
+    assert "uftpd 2.10" in out and "gate1" in out and "증명됨 1" in out and "2건" in out
 
-    assert front.status(layout, None) == 0
-    out = capsys.readouterr().out
-    assert "uftpd 2.10" in out and "gate1" in out and "증명됨 1" in out
+    assert front.show(layout, "uftpd", "p0001") == 0
+    cap = capsys.readouterr()
+    assert "# Review for p0001" in cap.out and "2건" in cap.err
 
-    assert front.show(layout, None, "p0001") == 0
-    out = capsys.readouterr().out
-    assert "# Review for p0001" in out
-
-    assert front.show(layout, None, "p9999") == 1
+    assert front.show(layout, "uftpd", "p9999") == 1
     assert "p9999" in capsys.readouterr().err
+
+    # Adding a different version of uftpd makes bare 'uftpd' ambiguous for report, while 'uftpd 2.11' resolves cleanly
+    _make_run(layout, "r20261226150000-dddddd", product="uftpd", version="2.11", status="running", node="reason")
+    assert front.show(layout, "uftpd") == 1
+    err = capsys.readouterr().err
+    assert "여러 개입니다" in err and "uftpd 2.11" in err and "uftpd 2.10" in err
+
+    assert front.show(layout, "uftpd 2.11") == 0
+    assert "uftpd 2.11" in capsys.readouterr().out
 
 
 def test_bin_coldtrace_cli_commands():

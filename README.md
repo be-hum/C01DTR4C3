@@ -120,17 +120,17 @@ coldtrace setup --lab-tools
 ```bash
 coldtrace ./target --product uftpd --version 2.11   # 새 분석 시작 (옵션을 앞에 써도 됨)
 coldtrace                                           # 하던 분석 이어가기
-coldtrace resume 2                                  # 목록의 2번 분석 바로 이어가기
-coldtrace status                                    # 현재 분석·서비스 상태 한눈에 보기
-coldtrace list                                      # 분석 목록
-coldtrace report                                    # 결과 보기 (report 2: 목록의 2번)
-coldtrace report --path p0001                       # 특정 경로의 상세 자료(review.md) 바로 보기
+coldtrace resume uftpd                              # 대상 이름(또는 번호)으로 바로 이어가기
+coldtrace status uftpd                              # 분석·서비스 상태 한눈에 보기
+coldtrace list                                      # 대상별 분석 목록 (list uftpd로 필터)
+coldtrace report uftpd                              # 대상 이름으로 결과 보기 (번호도 가능)
+coldtrace report uftpd --path p0001                 # 특정 경로의 상세 자료(review.md) 바로 보기
 ```
 
 제품 이름과 버전은 선택이며, 이미 공개된 취약점인지 찾을 때 씁니다. 주지 않으면 LLM이 바이너리 안에서 찾은 이름을 쓰고, 그 이름이 실제로 들어 있는지는 코드가 확인합니다. 첫 실행 뒤에는 창을 먼저 열고 바이너리의 절대 경로를 말해도 됩니다. 공백이나 한글이 든 경로는 터미널에서 `coldtrace <경로>`로 시작하세요.
 
 - **다른 대상으로 바꾸기:** 끝나지 않은 분석이 있으면 이어갈지, 보관하고 새로 시작할지 묻습니다. 묻지 않고 바꾸려면 `--force-switch`를 붙입니다.
-- **보관한 분석으로 돌아가기:** `coldtrace`를 실행해 번호를 고르거나, `coldtrace resume <번호|ID>`로 바로 이어갑니다. 끝나지 않은 분석이 현재 것 하나뿐이면 묻지 않고 이어갑니다.
+- **보관한 분석으로 돌아가기:** `coldtrace`를 실행해 고르거나, `coldtrace resume <대상|번호>`로 바로 이어갑니다. 끝나지 않은 분석이 현재 것 하나뿐이면 묻지 않고 이어갑니다.
 - **오류로 멈췄을 때:** 원인을 고치고 `coldtrace`를 다시 실행하면 멈춘 단계부터 이어집니다.
 
 이후는 자동으로 진행되고, 진행 상황은 상태 줄에 나옵니다. 관문에서 멈추면 입력창에 답하세요.

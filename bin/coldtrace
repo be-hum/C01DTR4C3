@@ -4,7 +4,7 @@
 #
 #   bin/coldtrace setup | doctor | status | list | report | help   see infra/front.py
 #   bin/coldtrace <binary> [vh run options]   register the binary, open the session and start working
-#   bin/coldtrace resume [number|run_id]      switch to an unfinished run and open the session
+#   bin/coldtrace resume [target|number]      switch to an unfinished run by target name or number and open the session
 #   bin/coldtrace                             open the session; continue an unfinished run (asks which when there are
 #                                             several), or wait for you when there is none (type the path of a binary)
 #   bin/coldtrace <claude options or prompt>  the same, with your own arguments for claude

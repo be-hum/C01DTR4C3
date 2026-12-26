@@ -49,15 +49,15 @@ GATE_WORDS = ("accept", "approve", "reject", "승인", "거절")
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 USAGE = """사용법
-  coldtrace <바이너리> [옵션]             새 분석 시작 (옵션: --product 이름 --version 버전 등)
-  coldtrace                              하던 분석 이어가기 (여러 개면 선택)
-  coldtrace resume [번호|ID]              지정한 분석 바로 이어가기
-  coldtrace status [번호|ID]              현재 분석과 서비스 상태 한눈에 보기
-  coldtrace list                         분석 목록
-  coldtrace report [번호] [--path 경로]   결과 보기 (--path로 특정 경로의 상세 자료 바로 보기)
+  coldtrace <바이너리> [옵션]               새 분석 시작 (옵션: --product 이름 --version 버전 등)
+  coldtrace                                하던 분석 이어가기 (여러 개면 선택)
+  coldtrace resume [대상|번호]              대상 이름이나 번호로 분석 바로 이어가기
+  coldtrace status [대상|번호]              현재 분석과 서비스 상태 한눈에 보기
+  coldtrace list [대상]                    대상별 분석 목록 (대상 이름으로 필터 가능)
+  coldtrace report [대상|번호] [--path 경로] 결과 보기 (--path로 특정 경로의 상세 자료 바로 보기)
   coldtrace setup [--docker] [--lab-tools]  설치 및 추가 도구 준비 (다시 실행해도 됩니다)
-  coldtrace doctor                       바꾸지 않고 설치·도구 상태 진단
-  coldtrace --version                    버전 확인
+  coldtrace doctor                         바꾸지 않고 설치·도구 상태 진단
+  coldtrace --version                      버전 확인
 
 관문에서는 창에 accept(승인) 또는 reject(거절)를 입력합니다. 뒤에 이유를 붙여도 됩니다."""
 
@@ -408,41 +408,71 @@ def describe(r: dict) -> str:
     return f"{r['name']}  {r['progress']}, {report.STATUS.get(r['status'], r['status'])}  ({report.when(r['run'])})"
 
 
-def list_(layout: Layout) -> int:
-    all_, active = report.runs(layout), active_run(layout)
-    if not all_:
+def _join_target(parts: list[str]) -> str | None:
+    joined = " ".join(parts).strip()
+    return joined or None
+
+
+def list_(layout: Layout, query: str | None = None) -> int:
+    groups = report.grouped_runs(layout)
+    if not groups:
         print("아직 분석이 없습니다. 시작: coldtrace <바이너리>")
         return 0
-    rows = [(f"{i:2}.", r["name"], r["progress"], report.STATUS.get(r["status"], r["status"]),
-             report.when(r["run"]), r["status"], r["run"] == active) for i, r in enumerate(all_, 1)]
-    w_name = max(_width(x[1]) for x in rows)
-    w_prog = max(_width(x[2]) for x in rows)
-    w_stat = max(_width(x[3]) for x in rows)
-    for num, nm, prog, st_txt, when, st_key, is_act in rows:
-        badge = _paint("◀ 현재", "1;36", sys.stdout) if is_act else ""
-        st_col = _paint(_pad(st_txt, w_stat), _status_color(st_key), sys.stdout)
-        when_col = _paint(when, "2", sys.stdout)
-        line = f"{num} {_pad(nm, w_name)}  {_pad(prog, w_prog)}  {st_col}  {when_col}"
-        print(f"{line}  {badge}".rstrip())
+    active = active_run(layout)
+    idx_of = {r["run"]: i for i, r in enumerate((r for _, items in groups for r in items), 1)}
+    if query:
+        matched = {r["run"] for r in report.match_runs(layout, query)}
+        groups = [(nm, [r for r in items if r["run"] in matched]) for nm, items in groups]
+        groups = [(nm, items) for nm, items in groups if items]
+        if not groups:
+            say(f"'{query}'와 일치하는 분석이 없습니다. 전체 보기: coldtrace list")
+            return 1
+    shown = [r for _, items in groups for r in items]
+    w_prog = max(_width(r["progress"]) for r in shown)
+    w_stat = max(_width(report.STATUS.get(r["status"], r["status"])) for r in shown)
+    for g_idx, (nm, items) in enumerate(groups):
+        if g_idx:
+            print()
+        head = _paint(nm, "1", sys.stdout)
+        count = _paint(f" ({len(items)}건)", "2", sys.stdout) if len(items) > 1 else ""
+        print(f"{head}{count}")
+        for r in items:
+            num = f"  {idx_of[r['run']]:2}."
+            st_txt = report.STATUS.get(r["status"], r["status"])
+            st_col = _paint(_pad(st_txt, w_stat), _status_color(r["status"]), sys.stdout)
+            when_col = _paint(report.when(r["run"]), "2", sys.stdout)
+            badge = _paint("◀ 현재", "1;36", sys.stdout) if r["run"] == active else ""
+            line = f"{num} {_pad(r['progress'], w_prog)}  {st_col}  {when_col}"
+            print(f"{line}  {badge}".rstrip())
     return 0
+
+
+def _pick_error(exc: LookupError, given: str | None) -> int:
+    if isinstance(exc, report.AmbiguousTarget):
+        say(f"'{exc.query}'와 일치하는 대상이 여러 개입니다: {', '.join(exc.targets)}")
+        say(f"버전이나 번호를 함께 지정하세요 (목록: coldtrace list {exc.query})")
+    elif given:
+        say(f"'{given}'와 일치하는 분석이 없습니다. 목록 보기: coldtrace list")
+    else:
+        say("아직 분석이 없습니다. 시작: coldtrace <바이너리>")
+    return 1
 
 
 def status(layout: Layout, given: str | None) -> int:
     try:
-        s = report.pick(layout, given)
-    except LookupError:
+        s, matches = report.pick_matches(layout, given)
+    except LookupError as exc:
         if given:
-            say("그런 분석이 없습니다. 목록 보기: coldtrace list")
-            return 1
+            return _pick_error(exc, given)
         print("아직 분석이 없습니다. 시작: coldtrace <바이너리>")
         print(f"  {_paint('서비스', '2', sys.stdout)}  라우터 {_router_status()} · Ghidra {_ghidra_status(layout)}")
         return 0
 
-    rid, st = s["run_id"], s["status"]
+    rid, st, target_name = s["run_id"], s["status"], report.name(s)
     is_active = rid == active_run(layout)
-    title = _paint(f"ColdTrace  {report.name(s)}", "1", sys.stdout)
+    title = _paint(f"ColdTrace  {target_name}", "1", sys.stdout)
     tag = _paint(" [현재]", "36", sys.stdout) if is_active else ""
-    print(f"{title}  {_paint(f'({rid})', '2', sys.stdout)}{tag}")
+    print(f"{title}  {_paint(f'({report.when(rid)})', '2', sys.stdout)}{tag}")
 
     st_txt = report.STATUS.get(st, st)
     pending = s.get("pending") or {}
@@ -466,26 +496,31 @@ def status(layout: Layout, given: str | None) -> int:
 
     print(f"  {_paint('서비스', '2', sys.stdout)}  라우터 {_router_status()} · Ghidra {_ghidra_status(layout)}")
 
+    ref = target_name if " " not in target_name else f'"{target_name}"'
     if st == "awaiting_gate":
         hint = "coldtrace 로 열어 accept(승인) 또는 reject(거절) 입력"
         if pid:
             hint += f"  (상세: coldtrace report --path {pid})"
     elif st == "done":
-        hint = "coldtrace report 로 전체 결과 확인"
+        hint = "coldtrace report 로 전체 결과 확인" if is_active else f"coldtrace report {ref} 로 전체 결과 확인"
     elif st == "failed":
-        hint = "coldtrace 로 멈춘 단계부터 재시도"
+        hint = "coldtrace 로 멈춘 단계부터 재시도" if is_active else f"coldtrace resume {ref} 로 재시도"
     else:
-        hint = "coldtrace 로 이어가기" if is_active else f"coldtrace resume {rid} 로 이어가기"
+        hint = "coldtrace 로 이어가기" if is_active else f"coldtrace resume {ref} 로 이어가기"
     print(f"  {_paint('다음', '2', sys.stdout)}    {hint}")
+    if given and len(matches) > 1:
+        print(_paint(f"  참고: {target_name} 기록이 {len(matches)}건 있어 최신 분석을 표시했습니다 (전체: coldtrace list {given})",
+                     "2", sys.stdout))
     return 0
 
 
 def show(layout: Layout, given: str | None, path_id: str | None = None) -> int:
     try:
-        s = report.pick(layout, given)
-    except LookupError:
-        say("그런 분석이 없습니다. 목록 보기: coldtrace list" if given else "아직 분석이 없습니다. 시작: coldtrace <바이너리>")
-        return 1
+        s, matches = report.pick_matches(layout, given)
+    except LookupError as exc:
+        return _pick_error(exc, given)
+    if given and len(matches) > 1:
+        say(f"{report.name(s)} 기록이 {len(matches)}건 있어 최신 분석을 표시합니다 (전체: coldtrace list {given})")
     if path_id:
         try:
             print(report.path_detail(layout, s, path_id))
@@ -512,18 +547,31 @@ def _emit_parse(mode: str, *fields: str) -> int:
 
 def _resume_select(layout: Layout, target: str | None) -> int:
     if target is not None:
-        try:
-            s = report.pick(layout, target)
-        except LookupError:
-            say("그런 분석이 없습니다. 목록 보기: coldtrace list")
+        matches = report.match_runs(layout, target)
+        if not matches:
+            say(f"'{target}'와 일치하는 분석이 없습니다. 목록 보기: coldtrace list")
             return 1
-        if s["status"] in report.ENDED:
-            say(f"이미 끝난 분석입니다: {report.name(s)} ({s['run_id']})")
+        open_ = [r for r in matches if r["resumable"]]
+        if not open_:
+            say(f"이미 끝난 분석입니다: {matches[0]['name']}")
             say(f"결과 보기: coldtrace report {target}")
             return 1
-        set_active(layout, s["run_id"])
+        if len(open_) == 1:
+            set_active(layout, open_[0]["run"])
+            return _emit_parse("resume")
+        targets = list(dict.fromkeys(r["name"] for r in open_))
+        if not interactive():
+            if len(targets) > 1:
+                say(f"'{target}'와 일치하는 진행 중 대상이 여러 개입니다: {', '.join(targets)}")
+                say(f"버전이나 번호를 함께 지정하세요 (목록: coldtrace list {target})")
+                return 1
+            set_active(layout, open_[0]["run"])
+            return _emit_parse("resume")
+        say(f"'{target}'와 일치하는 분석이 여러 개 있습니다. 이어갈 분석을 고르세요.")
+        got = choose([describe(r) for r in open_], default=1)
+        set_active(layout, open_[got - 1]["run"])
         return _emit_parse("resume")
-    open_ = [r for r in report.runs(layout) if r["resumable"]]
+    open_ = [r for r in report.ordered_runs(layout) if r["resumable"]]
     if not open_:
         say("이어갈 분석이 없습니다. 새 분석 시작: coldtrace <바이너리>")
         return 1
@@ -531,7 +579,7 @@ def _resume_select(layout: Layout, target: str | None) -> int:
         set_active(layout, open_[0]["run"])
         return _emit_parse("resume")
     if not interactive():
-        say("이어갈 분석이 여러 개입니다. 번호나 ID를 지정하세요: coldtrace resume <번호>")
+        say("이어갈 분석이 여러 개입니다. 대상 이름이나 번호를 지정하세요: coldtrace resume <대상|번호>")
         return 1
     active = active_run(layout)
     open_.sort(key=lambda r: r["run"] != active)
@@ -544,10 +592,10 @@ def _resume_select(layout: Layout, target: str | None) -> int:
 def _parse_launch(layout: Layout, argv: list[str]) -> int:
     """Classify session-opening CLI args for bin/coldtrace. Prints NUL-separated fields: mode, ..."""
     if argv and argv[0] == "resume":
-        p = argparse.ArgumentParser(prog="coldtrace resume", description="지정한 분석을 바로 이어갑니다.")
-        p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID")
+        p = argparse.ArgumentParser(prog="coldtrace resume", description="대상 이름이나 번호로 분석을 바로 이어갑니다.")
+        p.add_argument("target", nargs="*", help="분석 대상 이름, 경로, 또는 coldtrace list 번호")
         a = p.parse_args(argv[1:])
-        return _resume_select(layout, a.target)
+        return _resume_select(layout, _join_target(a.target))
 
     vh_opts: list[str] = []
     rest: list[str] = []
@@ -758,19 +806,20 @@ def main(argv: list[str]) -> int:
             return setup(a)
         if cmd == "status":
             p = argparse.ArgumentParser(prog="coldtrace status", description="분석과 서비스 상태를 한눈에 봅니다.")
-            p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID (없으면 현재 분석)")
+            p.add_argument("target", nargs="*", help="분석 대상 이름, 경로, 또는 번호 (없으면 현재 분석)")
             a = p.parse_args(rest)
-            return status(layout, a.target)
+            return status(layout, _join_target(a.target))
         if cmd == "list":
-            p = argparse.ArgumentParser(prog="coldtrace list", description="저장된 분석 목록을 봅니다.")
-            p.parse_args(rest)
-            return list_(layout)
+            p = argparse.ArgumentParser(prog="coldtrace list", description="대상별로 정리된 분석 목록을 봅니다.")
+            p.add_argument("target", nargs="*", help="특정 대상만 필터링 (예: uftpd)")
+            a = p.parse_args(rest)
+            return list_(layout, _join_target(a.target))
         if cmd == "report":
             p = argparse.ArgumentParser(prog="coldtrace report", description="분석 결과를 봅니다.")
-            p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID (없으면 현재 분석)")
+            p.add_argument("target", nargs="*", help="분석 대상 이름, 경로, 또는 번호 (없으면 현재 분석)")
             p.add_argument("--path", dest="path_id", help="특정 경로(예: p0001)의 상세 자료(review.md)만 보기")
             a = p.parse_args(rest)
-            return show(layout, a.target, a.path_id)
+            return show(layout, _join_target(a.target), a.path_id)
         if cmd == "_parse":
             return _parse_launch(layout, rest)
         if cmd == "_before_run":
