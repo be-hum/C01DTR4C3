@@ -1,0 +1,408 @@
+[
+ {
+  "name": "rsync-old",
+  "cve": "CVE-2024-12084",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/r/rsync/rsync_3.3.0-1_amd64.deb",
+    "sha256": "9496c2d367f9c751cc499d32cf9f725fdefd355202981749717f828804376f79",
+    "take": {
+     "usr/bin/rsync": "rsync"
+    }
+   }
+  ]
+ },
+ {
+  "name": "rsync-new",
+  "cve": "CVE-2024-12084",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/r/rsync/rsync_3.3.0-1ubuntu0.2_amd64.deb",
+    "sha256": "36e07e8b2532cd327c495eac158469dfc4f04b96620cc9b78c544939c85526b7",
+    "take": {
+     "usr/bin/rsync": "rsync"
+    }
+   }
+  ]
+ },
+ {
+  "name": "pppd-old",
+  "cve": "CVE-2020-8597",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/p/ppp/ppp_2.4.7-2+4.1ubuntu4_amd64.deb",
+    "sha256": "e74a92545d952e496aac9cac05d6759e684de4238de485c3a007bb9946528886",
+    "take": {
+     "usr/sbin/pppd": "pppd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "pppd-new",
+  "cve": "CVE-2020-8597",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/p/ppp/ppp_2.4.7-2+4.1ubuntu4.1_amd64.deb",
+    "sha256": "811442c3fc1b8390196c76323b202fc60ffa57857bf7fd9bf0ddfb39b50f37b3",
+    "take": {
+     "usr/sbin/pppd": "pppd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dnsmasq-old",
+  "cve": "CVE-2017-14493",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/d/dnsmasq/dnsmasq-base_2.76-5_amd64.deb",
+    "sha256": "c65907e00a70845783bfc19dda019028cc67e83a57ff689696cfdd0bbad0a9b6",
+    "take": {
+     "usr/sbin/dnsmasq": "dnsmasq"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dnsmasq-new",
+  "cve": "CVE-2017-14493",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/d/dnsmasq/dnsmasq-base_2.76-5ubuntu0.1_amd64.deb",
+    "sha256": "5940b330807b9e3767d8ccd39f3186de74cfbc8231febb4d1c9e8d6874c3c01f",
+    "take": {
+     "usr/sbin/dnsmasq": "dnsmasq"
+    }
+   }
+  ]
+ },
+ {
+  "name": "formail-old",
+  "cve": "CVE-2017-16844",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/p/procmail/procmail_3.22-25build1_amd64.deb",
+    "sha256": "01d10a4e47de3f074102466d323e2740fbf1d69f0ee57a9114ff1d6965e21b2d",
+    "take": {
+     "usr/bin/formail": "formail"
+    }
+   }
+  ]
+ },
+ {
+  "name": "formail-new",
+  "cve": "CVE-2017-16844",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/p/procmail/procmail_3.22-25ubuntu0.17.10.1_amd64.deb",
+    "sha256": "f54d16bbc7f97f5f48b60a40a2eb5516578c30379f39d58dd41389165b08ca40",
+    "take": {
+     "usr/bin/formail": "formail"
+    }
+   }
+  ]
+ },
+ {
+  "name": "telnetd-old",
+  "cve": "CVE-2026-24061",
+  "packages": [
+   {
+    "url": "http://archive.ubuntu.com/ubuntu/pool/universe/i/inetutils/inetutils-telnetd_2.5-3ubuntu4_amd64.deb",
+    "sha256": "98d2f5156d8770b0ab53b8c18b61f3f01c137e3656e669102d4c93443c90bbb3",
+    "take": {
+     "usr/sbin/telnetd": "telnetd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "telnetd-new",
+  "cve": "CVE-2026-24061",
+  "packages": [
+   {
+    "url": "http://archive.ubuntu.com/ubuntu/pool/universe/i/inetutils/inetutils-telnetd_2.5-3ubuntu4.2_amd64.deb",
+    "sha256": "85f4002811e427cc50cc5927025cb6028875deec343d5779a965719a90d58031",
+    "take": {
+     "usr/sbin/telnetd": "telnetd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "mutt-old",
+  "cve": "CVE-2018-14354",
+  "packages": [
+   {
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/m/mutt/mutt_1.9.4-3_amd64.deb",
+    "sha256": "90b7fa90cfd7cde7791747f7222a6c2773c502b66490abc223d9f0616256dea2",
+    "take": {
+     "usr/bin/mutt": "mutt"
+    }
+   }
+  ]
+ },
+ {
+  "name": "mutt-new",
+  "cve": "CVE-2018-14354",
+  "packages": [
+   {
+    "url": "http://archive.ubuntu.com/ubuntu/pool/main/m/mutt/mutt_1.9.4-3ubuntu0.6_amd64.deb",
+    "sha256": "6315d30cbb6bc8a68313abfb61e8bc252a0b9524f7381098c1901f16184dccae",
+    "take": {
+     "usr/bin/mutt": "mutt"
+    }
+   }
+  ]
+ },
+ {
+  "name": "curl-old",
+  "cve": "CVE-2023-38545",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/c/curl/curl_8.2.1-1ubuntu3_amd64.deb",
+    "sha256": "e4e7f3a356edba352d931075b1738df0c4a8c6a1bd1a5db5890ea0b9be5b5f76",
+    "take": {
+     "usr/bin/curl": "curl"
+    }
+   },
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/c/curl/libcurl4_8.2.1-1ubuntu3_amd64.deb",
+    "sha256": "66146823aee9bdef0d3188a08558ca4b5e347775b9082d44ed6008e1e3090d19",
+    "take": {
+     "usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0": "libcurl.so.4"
+    }
+   }
+  ]
+ },
+ {
+  "name": "curl-new",
+  "cve": "CVE-2023-38545",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/c/curl/curl_8.2.1-1ubuntu3.3_amd64.deb",
+    "sha256": "733f2b85a630f2cff51c159e2e8046d5616a19a9cc51f06165b3b93fef76a8ea",
+    "take": {
+     "usr/bin/curl": "curl"
+    }
+   },
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/c/curl/libcurl4_8.2.1-1ubuntu3.3_amd64.deb",
+    "sha256": "b61e969820e82194081813cfa8fb0c2ce3c3982788910ce56ce5bcc5361c4a37",
+    "take": {
+     "usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0": "libcurl.so.4"
+    }
+   }
+  ]
+ },
+ {
+  "name": "exim4-old",
+  "cve": "CVE-2019-10149",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/e/exim4/exim4-daemon-light_4.91-6ubuntu1_amd64.deb",
+    "sha256": "e67b1747645daaa3e9e4ed6e22e0e1088be3969d2bcc4a99ad172ca6233fb274",
+    "take": {
+     "usr/sbin/exim4": "exim4"
+    }
+   }
+  ]
+ },
+ {
+  "name": "exim4-new",
+  "cve": "CVE-2019-10149",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/e/exim4/exim4-daemon-light_4.91-6ubuntu1.1_amd64.deb",
+    "sha256": "8ca140f794a7c7fa9f1d123896a5bf4a955b7027c7990c2b20a2cacbf8d94f65",
+    "take": {
+     "usr/sbin/exim4": "exim4"
+    }
+   }
+  ]
+ },
+ {
+  "name": "wget-old",
+  "cve": "CVE-2019-5953",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/w/wget/wget_1.19.5-1ubuntu1_amd64.deb",
+    "sha256": "f6cc9deeff117983d2189f6f6ba7003f26e2f36abb1b26dad48e9ba3b073bd11",
+    "take": {
+     "usr/bin/wget": "wget"
+    }
+   }
+  ]
+ },
+ {
+  "name": "wget-new",
+  "cve": "CVE-2019-5953",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/w/wget/wget_1.19.5-1ubuntu1.1_amd64.deb",
+    "sha256": "a24a0d43f1cde377f1e5bbf40f0961abb3918e4989a2addd96dc864f52d8a0a1",
+    "take": {
+     "usr/bin/wget": "wget"
+    }
+   }
+  ]
+ },
+ {
+  "name": "ssh-agent-old",
+  "cve": "CVE-2023-38408",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-client_9.0p1-1ubuntu8_amd64.deb",
+    "sha256": "08f7338cd0341522836b866f4bcfb47c7815564a5afe6391ade137a3c0207cba",
+    "take": {
+     "usr/bin/ssh-agent": "ssh-agent",
+     "usr/lib/openssh/ssh-pkcs11-helper": "ssh-pkcs11-helper"
+    }
+   }
+  ]
+ },
+ {
+  "name": "ssh-agent-new",
+  "cve": "CVE-2023-38408",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-client_9.0p1-1ubuntu8.7_amd64.deb",
+    "sha256": "227edd99f055f19319901ae854c4d7ce741d2901d6f1725b0964e0de1bf648d6",
+    "take": {
+     "usr/bin/ssh-agent": "ssh-agent",
+     "usr/lib/openssh/ssh-pkcs11-helper": "ssh-pkcs11-helper"
+    }
+   }
+  ]
+ },
+ {
+  "name": "bash-old",
+  "cve": "CVE-2014-6271",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/bash/bash_4.1-2ubuntu3_amd64.deb",
+    "sha256": "26a360af5fbfeaa65114ee91008b53d696392fb82ff45d0873148ff334b53f33",
+    "take": {
+     "bin/bash": "bash"
+    }
+   }
+  ]
+ },
+ {
+  "name": "bash-new",
+  "cve": "CVE-2014-6271",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/bash/bash_4.1-2ubuntu3.5_amd64.deb",
+    "sha256": "e8701bbddeac9fcecb293cf85977ce7d5328c67e3b3f25439a082952577b853c",
+    "take": {
+     "bin/bash": "bash"
+    }
+   }
+  ]
+ },
+ {
+  "name": "opensmtpd-old",
+  "cve": "CVE-2020-7247",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/o/opensmtpd/opensmtpd_6.0.3p1-6_amd64.deb",
+    "sha256": "695c6e230ac18e9bee4dfd9d8550ea9b1711fca05a8b81e242f96e7dd35fd606",
+    "take": {
+     "usr/sbin/smtpd": "smtpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "opensmtpd-new",
+  "cve": "CVE-2020-7247",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/o/opensmtpd/opensmtpd_6.0.3p1-6ubuntu0.2_amd64.deb",
+    "sha256": "a910ae1a70315792654aef33a450a6bfcbc19037488da1d9689940c3bc0ab009",
+    "take": {
+     "usr/sbin/smtpd": "smtpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "atftpd-old",
+  "cve": "CVE-2019-11365",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/a/atftp/atftpd_0.7.git20120829-3build1_amd64.deb",
+    "sha256": "9715006274421747b70d51cc636d544227df6d3e4eec491d2b9f3a8cfd9674eb",
+    "take": {
+     "usr/sbin/atftpd": "atftpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "atftpd-new",
+  "cve": "CVE-2019-11365",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/a/atftp/atftpd_0.7.git20120829-3.1_amd64.deb",
+    "sha256": "8df3d982ecd8487a8ecb674c77f0fa8c6888c2b382e3d0c23a6ebfd4a36617f4",
+    "take": {
+     "usr/sbin/atftpd": "atftpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dropbear-old",
+  "cve": "CVE-2016-7406",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/d/dropbear/dropbear_2014.65-1ubuntu2_amd64.deb",
+    "sha256": "c47e3ea57d2914240ebb2bee5584db0f55b14277cdaca36c02eb29f852bc9de3",
+    "take": {
+     "usr/bin/dbclient": "dbclient"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dropbear-new",
+  "cve": "CVE-2016-7406",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/d/dropbear/dropbear-bin_2016.74-1_amd64.deb",
+    "sha256": "e7cb4e8d36bdf465077848fc3cc01d5dfeb528b36bd058ac840f6a2db0c8f3a3",
+    "take": {
+     "usr/bin/dbclient": "dbclient"
+    }
+   }
+  ]
+ },
+ {
+  "name": "busybox-old",
+  "cve": "CVE-2018-1000517",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/busybox/busybox-initramfs_1.27.2-2ubuntu4_amd64.deb",
+    "sha256": "5e2f347bf5400d30571407d9fa1df40b30cd79766be0abc81435647485ceadc5",
+    "take": {
+     "usr/lib/initramfs-tools/bin/busybox": "busybox"
+    }
+   }
+  ]
+ },
+ {
+  "name": "busybox-new",
+  "cve": "CVE-2018-1000517",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/busybox/busybox-initramfs_1.27.2-2ubuntu4.1_amd64.deb",
+    "sha256": "c2dde69f85859f53b107d4bb21c7ee138087e5aa10f87e501b3be79192840a67",
+    "take": {
+     "usr/lib/initramfs-tools/bin/busybox": "busybox"
+    }
+   }
+  ]
+ }
+]

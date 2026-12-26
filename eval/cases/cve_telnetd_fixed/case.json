@@ -1,0 +1,27 @@
+{
+  "binary": "eval/cve/bin/telnetd-new/telnetd",
+  "known": {
+    "cve": "CVE-2026-24061",
+    "source": "read@telnetd!0x10e106",
+    "sink_site": "telnetd!0x11638c",
+    "defect_fns": [
+      "telnetd!0x115320",
+      "telnetd!0x10b700",
+      "telnetd!0x10b920"
+    ],
+    "defect_cwes": ["CWE-20", "CWE-74", "CWE-77", "CWE-78", "CWE-88", "CWE-287", "CWE-288"]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "other_defect",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "binary": "eval/cve/bin/curl-new/curl",
+  "known": {
+    "cve": "CVE-2023-38545",
+    "source": "SSL_read@libcurl.so.4!0x17710b",
+    "sink_site": "libcurl.so.4!0x166709",
+    "defect_fns": [
+      "libcurl.so.4!0x1655d0"
+    ],
+    "defect_cwes": ["CWE-20", "CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-130", "CWE-131", "CWE-190", "CWE-193", "CWE-680", "CWE-787", "CWE-788", "CWE-805", "CWE-806"]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "other_defect",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

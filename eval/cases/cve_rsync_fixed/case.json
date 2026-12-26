@@ -1,0 +1,28 @@
+{
+  "binary": "eval/cve/bin/rsync-new/rsync",
+  "known": {
+    "cve": "CVE-2024-12084",
+    "source": "read@rsync!0x14348e",
+    "sink_site": "rsync!0x1448cb",
+    "defect_fns": [
+      "rsync!0x128e00",
+      "rsync!0x147f10",
+      "rsync!0x147180",
+      "rsync!0x144880"
+    ],
+    "defect_cwes": ["CWE-20", "CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-130", "CWE-131", "CWE-190", "CWE-193", "CWE-680", "CWE-787", "CWE-788", "CWE-805", "CWE-806"]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "other_defect",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

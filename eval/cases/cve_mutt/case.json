@@ -1,0 +1,19 @@
+{
+  "binary": "eval/cve/bin/mutt-old/mutt",
+  "known": {
+    "cve": "CVE-2018-14354",
+    "source": "__fread_chk@mutt!0x14997f",
+    "sink_site": "mutt!0x147563",
+    "defect_fns": [
+      "mutt!0x1c2a70",
+      "mutt!0x1bdea0",
+      "mutt!0x147270"
+    ],
+    "defect_cwes": ["CWE-20", "CWE-74", "CWE-77", "CWE-78", "CWE-88", "CWE-94"]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

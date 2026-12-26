@@ -37,7 +37,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 
 ## 실제 실행 채점 (`vh eval`)
 
-`eval/cases`에는 위의 짝 세 개가 사례 여섯 개로 들어 있습니다. 채점기는 분석을 시작하지 않고 이미 있는 run만 읽으므로 먼저 분석을 돌립니다.
+`eval/cases`에는 위의 짝 세 개가 사례 여섯 개로 들어 있습니다. `cve_`로 시작하는 사례는 실제 프로그램의 공개된 CVE이고, 바이너리를 따로 받아야 합니다(`eval/cve/README.md`). 채점기는 분석을 시작하지 않고 이미 있는 run만 읽으므로 먼저 분석을 돌립니다.
 
 ```bash
 bin/coldtrace tests/fixtures/bin/stack_copy   # 끝까지 진행

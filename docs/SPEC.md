@@ -973,6 +973,8 @@ run_timeout_s = 30
 - (M7 구현) **읽기 전용 채점기**다. vh는 LLM을 부르지 않고 관문은 사람만 열므로, run을 시작하지 않고 이미 있는 run을 바이너리 해시로 찾아 채점한다. 기준은 가장 최근 run, 이전 run은 `earlier`에 요약. 위 세 값 외에 `wait`(아직 안 감), `n/a`(안전 경로가 올바르게 끝남), `info`(expect에 없는 단계의 값)를 쓴다. `first_fail`은 채점 단계가 아닌 노드(summarize, poc_writer 등)가 포기한 경우에도 그 이름을 적는다. `expect`에 `reason`을 추가했고 값은 배열도 된다. 등록 절차는 `docs/eval-cases.md`.
 - `check`의 값은 산출물의 `all_verified`가 아니라 run이 실제로 탄 전이로 정한다. E12면 `verified`, E13·E14·E36이면 `mismatch`다. `unverifiable`이 섞여도 틀린 주장이 없고 `verified`가 하나 이상이면 E12이므로 `verified`로 채점한다(7.2, 9.5).
 - check가 `mismatch`이거나 emulate가 `no_trigger`여도 vh가 재현한 결함이면 경로가 끝나지 않고 handoff로 간다(E36, E37). 이때 채점도 뒤 단계까지 이어 간다. 안전 사례(`expect`의 마지막 단계가 `no_issue`, `mismatch`, `no_trigger`로만 된 사례)가 이렇게 handoff에 가면 실패이고 `first_fail`은 `handoff`다.
+- `known.defect_fns`(선택): 결함이 있는 함수 목록. 가설의 `defect_site`가 이 함수들 밖이면 `reason`의 값은 `other_defect`다. 다른 결함을 찾은 것을 적중으로 세지 않기 위해서다. `known.defect_cwes`(선택)는 그 결함으로 인정하는 CWE 목록이고, 가설의 `cwe`가 목록에 없으면 같은 함수라도 `other_defect`다. 한 함수에 결함이 둘 있을 수 있기 때문이다(pppd 패치 후 판에서 실제로 그랬다). 종류까지 같은 다른 결함은 가려내지 못한다. `expect.reason`이 `other_defect`를 허용하는 사례(패치된 판)는 거기서 `n/a`로 끝난다: 뒤 단계는 그 다른 결함에 대한 것이기 때문이다.
+- `cve_*` 사례(2026-12-26): 공개된 CVE의 패치 전/후 판. 바이너리는 저장소에 없고 `eval/cve/fetch.py`가 받는다.
 - 픽스처 case 5개는 M7에서 등록. 실제 사례 디렉토리는 **빈 자리(README만)**로 둔다(지§11).
 
 ---
