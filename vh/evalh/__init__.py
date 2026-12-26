@@ -16,7 +16,7 @@ from vh.jsonio import read_json, sha256_file, write_json, write_text
 STAGES = ("in_queue", "reason", "check", "emulate", "prove")
 # value sets a case may expect. STOPS end a safe path properly: nothing after them is required. A defect vh reproduced
 # itself goes on to handoff all the same (E36, E37)
-# "other_defect": a hypothesis about a function that the case does not name in known.defect_fns
+# "other_defect": a hypothesis outside known.defect_fns, or of a type that known.defect_cwes does not list
 VALUES = {"reason": {"hypothesis", "no_issue", "other_defect"}, "check": {"verified", "mismatch"},
           "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
           "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
@@ -48,6 +48,10 @@ def load_case(layout: Layout, case_id: str) -> dict[str, Any]:
     fns = known.get("defect_fns")
     if fns is not None and not (isinstance(fns, list) and fns and all(isinstance(f, str) for f in fns)):
         raise CaseError(f"{case_id}: known.defect_fns must be a list of function ids")
+    cwes = known.get("defect_cwes")
+    if cwes is not None and not (isinstance(cwes, list) and cwes and all(
+            isinstance(c, str) and re.fullmatch(r"CWE-[0-9]+", c) for c in cwes)):
+        raise CaseError(f"{case_id}: known.defect_cwes must be a list of CWE ids")
     if exp.get("in_queue") is not True:
         raise CaseError(f"{case_id}: expect.in_queue must be true (a case names a path that must be examined)")
     for k, v in exp.items():
@@ -96,8 +100,15 @@ def _inside(program: dict[str, Any], site: str, fns: list[str]) -> bool:
                for f in fns)
 
 
-def _reached(layout: Layout, s: dict[str, Any], pid: str,
-             defect_fns: list[str] | None = None) -> tuple[dict[str, str], set[str]]:
+def _known_defect(layout: Layout, run_id: str, hyp: dict[str, Any], known: dict[str, Any]) -> bool:
+    """Whether the hypothesis is about the defect of the case. One function can hold several defects, so the type counts too."""
+    fns, cwes = known.get("defect_fns"), known.get("defect_cwes")
+    if cwes and hyp["cwe"] not in cwes:
+        return False
+    return not fns or _inside(read_json(layout.run_dir(run_id) / "program.json"), hyp["defect_site"], fns)
+
+
+def _reached(layout: Layout, s: dict[str, Any], pid: str, known: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
     """Last value of each stage on this path, and the stages whose stop value did not stop it.
     A new attempt of a stage drops the later stages of the old attempt."""
     got: dict[str, str] = {}
@@ -110,8 +121,7 @@ def _reached(layout: Layout, s: dict[str, Any], pid: str,
                 went_on.discard(later)
             body = read_json(layout.abs(h["body_ref"]))["body"]
             got[n] = _value(n, body, h["edge"])
-            if got[n] == "hypothesis" and defect_fns and not _inside(
-                    read_json(layout.run_dir(s["run_id"]) / "program.json"), body["hypothesis"]["defect_site"], defect_fns):
+            if got[n] == "hypothesis" and not _known_defect(layout, s["run_id"], body.get("hypothesis") or {}, known):
                 got[n] = "other_defect"
             if (n, got[n]) in STOPS and h["to"] == "handoff":
                 went_on.add(n)
@@ -159,7 +169,7 @@ def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, An
         return finish("skip")
     out["rank"], out["path_id"] = hit
     mark("in_queue", "pass", True)
-    got, went_on = _reached(layout, s, out["path_id"], case["known"].get("defect_fns"))
+    got, went_on = _reached(layout, s, out["path_id"], case["known"])
     end = next((r for r in s["results"] if r["path_id"] == out["path_id"]), None)
     for name in STAGES[1:]:
         if name not in got:

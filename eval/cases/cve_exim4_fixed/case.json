@@ -7,7 +7,8 @@
     "defect_fns": [
       "exim4!0x13bd90",
       "exim4!0x12fa90"
-    ]
+    ],
+    "defect_cwes": ["CWE-20", "CWE-74", "CWE-77", "CWE-78", "CWE-88", "CWE-94"]
   },
   "expect": {
     "in_queue": true,

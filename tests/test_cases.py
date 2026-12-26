@@ -35,5 +35,5 @@ def test_every_cve_case_has_a_fixed_build():
     assert cve and {i.removesuffix("_fixed") for i in cve} == {i for i in cve if not i.endswith("_fixed")}
     for i in cve:
         c = load_case(LAYOUT, i)
-        assert c["known"]["cve"].startswith("CVE-") and c["known"]["defect_fns"]
+        assert c["known"]["cve"].startswith("CVE-") and c["known"]["defect_fns"] and c["known"]["defect_cwes"]
         assert ("hypothesis" == c["expect"]["reason"]) != i.endswith("_fixed")

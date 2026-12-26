@@ -255,7 +255,8 @@
     "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-client_9.0p1-1ubuntu8_amd64.deb",
     "sha256": "08f7338cd0341522836b866f4bcfb47c7815564a5afe6391ade137a3c0207cba",
     "take": {
-     "usr/bin/ssh-agent": "ssh-agent"
+     "usr/bin/ssh-agent": "ssh-agent",
+     "usr/lib/openssh/ssh-pkcs11-helper": "ssh-pkcs11-helper"
     }
    }
   ]
@@ -268,7 +269,8 @@
     "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/o/openssh/openssh-client_9.0p1-1ubuntu8.7_amd64.deb",
     "sha256": "227edd99f055f19319901ae854c4d7ce741d2901d6f1725b0964e0de1bf648d6",
     "take": {
-     "usr/bin/ssh-agent": "ssh-agent"
+     "usr/bin/ssh-agent": "ssh-agent",
+     "usr/lib/openssh/ssh-pkcs11-helper": "ssh-pkcs11-helper"
     }
    }
   ]
@@ -295,6 +297,110 @@
     "sha256": "e8701bbddeac9fcecb293cf85977ce7d5328c67e3b3f25439a082952577b853c",
     "take": {
      "bin/bash": "bash"
+    }
+   }
+  ]
+ },
+ {
+  "name": "opensmtpd-old",
+  "cve": "CVE-2020-7247",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/o/opensmtpd/opensmtpd_6.0.3p1-6_amd64.deb",
+    "sha256": "695c6e230ac18e9bee4dfd9d8550ea9b1711fca05a8b81e242f96e7dd35fd606",
+    "take": {
+     "usr/sbin/smtpd": "smtpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "opensmtpd-new",
+  "cve": "CVE-2020-7247",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/o/opensmtpd/opensmtpd_6.0.3p1-6ubuntu0.2_amd64.deb",
+    "sha256": "a910ae1a70315792654aef33a450a6bfcbc19037488da1d9689940c3bc0ab009",
+    "take": {
+     "usr/sbin/smtpd": "smtpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "atftpd-old",
+  "cve": "CVE-2019-11365",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/a/atftp/atftpd_0.7.git20120829-3build1_amd64.deb",
+    "sha256": "9715006274421747b70d51cc636d544227df6d3e4eec491d2b9f3a8cfd9674eb",
+    "take": {
+     "usr/sbin/atftpd": "atftpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "atftpd-new",
+  "cve": "CVE-2019-11365",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/a/atftp/atftpd_0.7.git20120829-3.1_amd64.deb",
+    "sha256": "8df3d982ecd8487a8ecb674c77f0fa8c6888c2b382e3d0c23a6ebfd4a36617f4",
+    "take": {
+     "usr/sbin/atftpd": "atftpd"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dropbear-old",
+  "cve": "CVE-2016-7406",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/d/dropbear/dropbear_2014.65-1ubuntu2_amd64.deb",
+    "sha256": "c47e3ea57d2914240ebb2bee5584db0f55b14277cdaca36c02eb29f852bc9de3",
+    "take": {
+     "usr/bin/dbclient": "dbclient"
+    }
+   }
+  ]
+ },
+ {
+  "name": "dropbear-new",
+  "cve": "CVE-2016-7406",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/universe/d/dropbear/dropbear-bin_2016.74-1_amd64.deb",
+    "sha256": "e7cb4e8d36bdf465077848fc3cc01d5dfeb528b36bd058ac840f6a2db0c8f3a3",
+    "take": {
+     "usr/bin/dbclient": "dbclient"
+    }
+   }
+  ]
+ },
+ {
+  "name": "busybox-old",
+  "cve": "CVE-2018-1000517",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/busybox/busybox-initramfs_1.27.2-2ubuntu4_amd64.deb",
+    "sha256": "5e2f347bf5400d30571407d9fa1df40b30cd79766be0abc81435647485ceadc5",
+    "take": {
+     "usr/lib/initramfs-tools/bin/busybox": "busybox"
+    }
+   }
+  ]
+ },
+ {
+  "name": "busybox-new",
+  "cve": "CVE-2018-1000517",
+  "packages": [
+   {
+    "url": "https://old-releases.ubuntu.com/ubuntu/pool/main/b/busybox/busybox-initramfs_1.27.2-2ubuntu4.1_amd64.deb",
+    "sha256": "c2dde69f85859f53b107d4bb21c7ee138087e5aa10f87e501b3be79192840a67",
+    "take": {
+     "usr/lib/initramfs-tools/bin/busybox": "busybox"
     }
    }
   ]

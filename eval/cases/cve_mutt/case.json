@@ -8,7 +8,8 @@
       "mutt!0x1c2a70",
       "mutt!0x1bdea0",
       "mutt!0x147270"
-    ]
+    ],
+    "defect_cwes": ["CWE-20", "CWE-74", "CWE-77", "CWE-78", "CWE-88", "CWE-94"]
   },
   "expect": {
     "in_queue": true,
