@@ -494,7 +494,13 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
   - 버퍼와 길이 매개변수를 둘 다 그대로 넘기는 함수는 크기와 다른 호출 수에 상관없이 source 래퍼다(깊이 2, 인자 순서가 바뀌어도 추적).
   - 스택 버퍼로 읽고 길이가 상수가 아니면 그 호출을 `read_overflow` 규칙(CWE-121)의 sink로도 표시한다. 상수 길이는 호출자 프레임까지 넘을 때만 표시한다: 디컴파일러가 버퍼를 작은 변수들로 쪼개므로 변수 크기와는 비교할 수 없다.
   - 놓치는 것: 프레임 안에서 끝나는 상수 길이 초과, 힙·전역 버퍼. sink의 rule은 source와 같은 이름이고, 같은 호출이 source이면서 sink일 수 있다.
-- 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
+- **데이터 흐름 (`vh/nodes/flow.py`, 2026-12-26)**: 호출 경로가 이어져도 입력이 위험한 인자까지 간다는 뜻은 아니다. 그래서 sink마다 결함을 좌우하는 인자(`memcpy`의 길이, `strcpy`의 원본, `sprintf`의 포맷과 값, 파일 이름, 명령)를 `slice_back`으로 거슬러 올라가 `flow`에 적는다. **순위에만 쓰고, 이것으로 후보를 빼지 않는다.**
+  - `input`: 표시된 source의 반환값이나 source가 채우는 버퍼에 닿는다. 닿은 source는 `by`, 그중 노출이 가장 큰 종류는 `by_kind`.
+  - `fixed`: 모든 끝이 상수다.
+  - `inside`: `memmove(p, p + n, strlen(p))`처럼 문자열 안에서 앞으로 당기는 복사다(op `moves_left`). 문자열 밖으로 나갈 수 없다.
+  - `unknown`: 나머지. 구조체 필드, 힙 버퍼, 함수 포인터에서 추적이 끊기는 일이 흔하므로 프로그램에 대해 아무것도 말하지 않는다.
+  - 길이 인자가 있는 복사에는 `checked`도 적는다. 호출을 지배하는 대소 비교가 있거나(`bound_checks`), 목적지를 같은 길이로 할당했거나, 스스로 길이를 비교하는 `_chk` 함수면 참이다. 그 한계가 옳다는 뜻은 아니다.
+- 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule, flow, by?, by_kind?, checked?}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
 
 ### 9.4 enumerate
 - **D-11 (경로 모양)**: 지시서의 "source를 포함하는 함수 → sink 호출 함수"를 두 모양으로 열거한다.
@@ -507,8 +513,10 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
 - `only_sink`(기본 빈 값, 평가용): 이 호출 주소에서 끝나는 경로만 남긴다. 답을 아는 결함 하나를 `max_paths = 1`로 싸게 측정할 때 쓴다. 그런 경로가 없으면 오류로 멈춘다. 에이전트에게는 알리지 않고, coverage는 나머지를 `cut`으로 센다.
 - **순위 (결정적)**:
   ```
-  score = 0.35*risk(sink) + 0.25*exposure(source) + 0.25*(1 - (len-1)/(max_depth-1)) + 0.15*(0 if 경로에 checks 호출 있음 else 1)
+  score = 0.35*risk(sink) + 0.25*exposure(source) + 0.25*(1 - (len-1)/(max_depth-1)) + 0.15*(0 if 검사 있음 else 1) + 0.15*flow(sink)
   ```
+  - `검사 있음`: sink에 `checked`가 있으면 그 값, 없으면 경로의 함수가 `checks`(`strlen` 등)를 부르는지로 대신한다.
+  - `flow`: `input`이면 `by_kind`의 노출값, `fixed`와 `inside`는 -1, `unknown`은 0. 가중치 `flow`가 없는 예전 실행은 순서가 그대로다(0이면 mark가 계산도 하지 않는다).
   소수 4자리 반올림. 동점 정렬 키: `(-score, len, source 주소, sink 주소, nodes 튜플)`. 가중치는 설정 키.
 - 중복 제거: 같은 `(source site, sink site)`에 대해 가장 짧은 경로 하나만 남기고 나머지는 `alternates`로 기록(큐에는 넣지 않음).
 - 출력: `path_queue`(전체), state에는 큐를 그대로 넣는다.
@@ -902,7 +910,7 @@ max_depth = 8
 up_depth = 2
 max_paths = 200
 only_sink = ""
-weights = { risk = 0.35, exposure = 0.25, length = 0.25, nocheck = 0.15 }
+weights = { risk = 0.35, exposure = 0.25, length = 0.25, nocheck = 0.15, flow = 0.15 }
 
 [mark]
 wrapper_max_bytes = 256
