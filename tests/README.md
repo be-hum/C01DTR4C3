@@ -4,7 +4,7 @@
 
 ```bash
 uv run pytest                                  # 전부. 없는 도구가 필요한 테스트는 이유와 함께 건너뜀
-uv run pytest -m "not ghidra and not sandbox"  # 판정 규칙만. 1초 안에 끝남
+uv run pytest -m "not ghidra and not sandbox and not docker"  # 판정 규칙만. 1초 안에 끝남
 uv run pytest -rs                              # 무엇을 왜 건너뛰었는지 보기
 ```
 
@@ -18,7 +18,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `test_repro.py` | 재현 기록에서 인정하는 것 | 없음 |
 | `test_cases.py` | 평가 사례의 형식 | 없음 |
 | `test_ghidra.py` | 실제 바이너리의 경로, 주장, 에뮬레이션 | Ghidra |
-| `test_prove.py` | 직접 쓴 PoC의 샌드박스 판정 | bubblewrap 0.11, gdb, root가 아닌 사용자 |
+| `test_prove.py` | 직접 쓴 PoC의 샌드박스 판정 | bubblewrap 0.11, gdb, root가 아닌 사용자. 같은 사례를 Docker로도 돌리며, 이때는 Docker와 PoC 이미지 |
 
 ## 예제 프로그램
 

@@ -35,8 +35,22 @@ def _no_sandbox() -> str | None:
     return "the nested sandbox does not work as root" if os.geteuid() == 0 else None
 
 
+def _no_docker() -> str | None:
+    from vh.sandbox import docker
+
+    try:
+        p = docker.cli("image", "inspect", docker.tag(), check=False)
+    except docker.DockerUnavailable as exc:
+        return str(exc)
+    if p.returncode == 0:
+        return None
+    if "no such image" in p.stderr.lower():
+        return "the PoC image is not built yet: python -m vh.sandbox.docker"
+    return "docker does not answer (is it running, and usable without sudo?)"
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    for name, probe in (("ghidra", _no_ghidra), ("sandbox", _no_sandbox)):
+    for name, probe in (("ghidra", _no_ghidra), ("sandbox", _no_sandbox), ("docker", _no_docker)):
         marked = [i for i in items if i.get_closest_marker(name)]
         why = probe() if marked else None
         if why:

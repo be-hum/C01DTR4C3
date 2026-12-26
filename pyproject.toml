@@ -29,6 +29,7 @@ testpaths = ["tests"]
 timeout = 120
 markers = [
   "ghidra: needs a Ghidra install (M1+)",
+  "docker: needs Docker and the PoC image (python -m vh.sandbox.docker)",
   "sandbox: needs bwrap/gdb/qemu (M4+)",
   "e2e: drives a real Claude Code session (manual)",
 ]

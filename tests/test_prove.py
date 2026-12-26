@@ -13,7 +13,14 @@ from vh.graph.state import Layout
 from vh.jsonio import write_json
 from vh.nodes import NodeContext, prove
 
-pytestmark = [pytest.mark.sandbox, pytest.mark.timeout(300)]
+pytestmark = pytest.mark.timeout(300)
+
+
+@pytest.fixture(params=[pytest.param("bwrap", marks=pytest.mark.sandbox), pytest.param("docker", marks=pytest.mark.docker)])
+def cfg(request, cfg):
+    """Every case in both sandboxes: the verdict must not depend on which one ran it."""
+    cfg["prove"]["backend"] = request.param
+    return cfg
 
 HEAD = """\
 import json, os, socket, struct
