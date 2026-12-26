@@ -319,6 +319,8 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
             inj = read_json(layout.abs(p["in"]))
             # keep earlier errors too: an agent that fixes one thing must not bring the previous mistake back
             inj["retry_errors"] = list(dict.fromkeys(errs + inj["retry_errors"]))[:20]
+            # the next call starts without memory: without this it designs its answer anew instead of correcting it
+            inj["rejected_out"] = p["out"] if layout.abs(p["out"]).is_file() else None
             write_json(layout.abs(p["in"]), inj)
             return {"run": run_id, "ok": False, "errors": errs, "retry": p["commit_tries"],
                     "then": f"call {AGENT_NAME[node]} again with {p['in']} (retry_errors filled)"}

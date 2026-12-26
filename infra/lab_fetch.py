@@ -3,6 +3,7 @@
     python infra/lab_fetch.py package <name> <deb arch> <dest>     distribution package plus what it needs and the host lacks
     python infra/lab_fetch.py pypi <name[==version]> <dest>        Python package with its dependencies, wheels only
     python infra/lab_fetch.py url <https url> <dest>               a .deb of an older release, or a source archive
+    python infra/lab_fetch.py tools <dest>                         valgrind and gef for every lab (once per computer)
 
 Packages are unpacked, never installed: no maintainer script runs and nothing on the host changes. Prints one JSON line.
 `dest/debs` holds only packages of the distributions themselves; that part may also be attached to `prove`. Everything else
@@ -10,11 +11,13 @@ goes to `dest/files` or `dest/py` and is for the lab alone.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -137,6 +140,38 @@ def url(address: str, dest: Path) -> dict:
         return {"file": f"/pkgs/files/{name}", "bytes": f.stat().st_size}
 
 
+GEF = "https://github.com/hugsy/gef/archive/refs/tags/2026.01.tar.gz"
+GEF_SHA256 = "04cdfe961f1e9151933d32cf6b548d9e6a76a1aef8b27c020c575b8d4264ed20"
+WRAPPERS = {
+    "valgrind": "export VALGRIND_LIB=/tools/debs/usr/libexec/valgrind\n"
+                "exec /tools/debs/usr/bin/valgrind --extra-debuginfo-path=/tools/debs/usr/lib/debug \"$@\"\n",
+    "gef": "exec gdb -q -iex 'source /tools/gef.py' -iex 'gef config gef.disable_color True' \"$@\"\n"}
+
+
+def tools(dest: Path) -> dict:
+    """Everything is made next to `dest` and moved there at the end, so a lab never sees half of it."""
+    if dest.exists():
+        raise Refused(f"{dest} exists already; remove it first to fetch the tools again")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".lab_tools-") as t:
+        new = Path(t) / "new"
+        got = [x for name in ("valgrind", "libc6-dbg") for x in package(name, "amd64", new)["attached"]]
+        url(GEF, new)
+        with tarfile.open(new / "files" / GEF.rsplit("/", 1)[-1]) as tar:
+            member = next(m for m in tar if m.isfile() and m.name.count("/") == 1 and m.name.endswith("/gef.py"))
+            code = tar.extractfile(member).read()  # type: ignore[union-attr]
+        if hashlib.sha256(code).hexdigest() != GEF_SHA256:
+            raise Refused("gef.py is not the expected version")
+        (new / "gef.py").write_bytes(code)
+        shutil.rmtree(new / "files")
+        (new / "bin").mkdir()
+        for name, text in WRAPPERS.items():
+            (new / "bin" / name).write_text("#!/bin/bash\n" + text)
+            (new / "bin" / name).chmod(0o755)
+        new.rename(dest)
+    return {"attached": [*got, "gef 2026.01"]}
+
+
 def main(a: list[str]) -> int:
     try:
         if len(a) == 4 and a[0] == "package":
@@ -145,8 +180,10 @@ def main(a: list[str]) -> int:
             res = pypi(a[1], Path(a[2]))
         elif len(a) == 3 and a[0] == "url":
             res = url(a[1], Path(a[2]))
+        elif len(a) == 2 and a[0] == "tools":
+            res = tools(Path(a[1]).resolve())
         else:
-            raise Refused("usage: package <name> <arch> <dest> | url <address> <dest>")
+            raise Refused("usage: package <name> <arch> <dest> | pypi <name> <dest> | url <address> <dest> | tools <dest>")
         print(json.dumps({"ok": True, **res}))
         return 0
     except (Refused, OSError, subprocess.TimeoutExpired) as exc:

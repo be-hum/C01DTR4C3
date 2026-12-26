@@ -59,6 +59,7 @@ snitch/
 ├─ coldtrace.toml                   # D-03: 설정 (15장). 기본값은 vh/config.py에 있고 이 파일은 덮어쓰기만
 ├─ .mcp.json                     # ghidra MCP (HTTP), lab MCP (stdio) 등록
 ├─ infra/lab_fetch.py            # 실험실이 요청한 패키지를 받는 바깥쪽 프로그램. vh/ 밖 (11.8)
+├─ infra/osv_lookup.py           # osv.dev에서 제품의 공개 취약점 조회. vh/ 밖 (13.4)
 ├─ infra/model_router.py         # D-17: 모델 이름으로 Anthropic/OpenCode 라우팅. vh/ 밖 (10.4)
 ├─ vh/
 │  ├─ __init__.py
@@ -231,7 +232,7 @@ emulate(9.6)는 이 구조로만 초기 상태를 만든다. 자유 텍스트를
 ### 6.4 commit 절차 (`vh commit <node>`)
 1. `pending.kind == agent`이고 `pending.agent == <node>`인지 확인. 아니면 거부.
 2. `pending.out` 읽기 → 봉투 스키마 → body 스키마 → 의미 검증(아래) 순서.
-3. 실패: `pending.commit_tries += 1`, 오류 목록을 `in.json`의 `retry_errors`에 적고 같은 지시를 다시 낸다(앞선 시도의 오류도 남긴다. M6 f2 실행에서 두 오류가 번갈아 재발했다). 3번째 실패(재호출 2회 후, 지§4.3)면 노드 결과를 `{commit_failed: true}`로 두고 전이 표를 평가한다 → E33(경로를 `error`로 기록하고 다음 경로로).
+3. 실패: `pending.commit_tries += 1`, 오류 목록을 `in.json`의 `retry_errors`에 적고 같은 지시를 다시 낸다(앞선 시도의 오류도 남긴다. M6 f2 실행에서 두 오류가 번갈아 재발했다). 거절된 출력의 경로는 `rejected_out`에 적는다: 새로 불린 에이전트가 처음부터 다시 만들지 않고 그 파일을 고치게 한다(uftpd 2.17 run에서 한 줄짜리 거절 3번에 148분 중 57분을 썼다). 3번째 실패(재호출 2회 후, 지§4.3)면 노드 결과를 `{commit_failed: true}`로 두고 전이 표를 평가한다 → E33(경로를 `error`로 기록하고 다음 경로로).
 4. 성공: body를 state/kb에 반영(노드별 효과), 전이 표 평가, `history` 추가, 다음 코드 노드 자동 실행은 하지 않는다(그건 `vh next`의 몫).
 
 의미 검증 예: summarize의 `fn_hash` 대조, reason 주장의 주소가 프로젝트에 실제 존재하는 프로그램 ID인지, poc_writer 코드가 허용된 채널 규약(11.3)만 쓰는지(문법, 채널, 표식 변수. IP 주소 금지는 없앴다: 샌드박스에 네트워크가 없고, 주소가 입력의 일부일 수 있다).
@@ -601,8 +602,8 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 |---|---|
 | summarize | 대상 함수 ID ≤ 8개(경로 순서), 각 `fn_hash`, 같은 바이너리의 기존 요약(경로 이웃 함수만), out 경로, `inputs` 목록 |
 | reason | 경로(`nodes, source, sink, shape, pivot`), 경로 위 함수 요약, `feedback`(있으면), 관련 기록 ≤ 5(12.3), 허용 주장 타입 목록과 각 args 예시, 이전 시도 out(있으면) |
-| dup_checker | handoff 요지, 벤더·제품·버전·프로그램 이름, `search`(13.4의 모드와 허용 이름). 함수·sink 이름과 문자열 단서는 `open`일 때만. `feedback`은 주지 않는다. **로컬 경로·사용자명은 vh가 빼고 넣는다** |
-| poc_writer | `finding`(handoff의 가설·주장·재현 스크립트), 재시도면 `previous`(이전 body), 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시) |
+| dup_checker | handoff 요지, 벤더·제품·버전·프로그램 이름, `search`(13.4의 모드와 허용 이름). `published`(osv.dev의 공개 취약점, 13.4). 함수·sink 이름과 문자열 단서는 `open`일 때만. `feedback`은 주지 않는다. **로컬 경로·사용자명은 vh가 빼고 넣는다** |
+| poc_writer | `finding`(handoff의 가설·주장·재현 스크립트), 재시도면 `previous`(이전 body), 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시), `found_in_this_run`(이미 다룬 버그를 다시 증명하지 않게). 채널 규약에는 commit이 거절하는 형식과 prove의 제한 시간(`prove.run_timeout_s`)도 들어간다 |
 | recorder | 해당 경로의 모든 봉투 경로 목록, vh가 복사한 최종 등급, 코드가 정한 `ended`(끝난 이유)와 `kb_key` |
 
 에이전트 호출 프롬프트는 "`<in.json 경로>`를 읽고 `<out.json 경로>`에 쓴 뒤 경로 한 줄만 답하라" 한 줄이다(Orchestrator 문맥 절약).
@@ -756,6 +757,7 @@ else:                                                -> failed
 - **`try_poc()`** (poc_writer만, 2026-12-26, `vh/lab/trial.py`): 써 둔 out 파일을 commit과 같은 검사, prove와 같은 샌드박스와 `judge`로 실행해 결과를 돌려준다. 첫 공격 실행에서 표식도 위험한 손상도 없으면 거기서 멈춘다. 판정으로 쓰이지 않는다: 제출한 PoC는 prove가 새 nonce로 다시 실행한다. 관문 1 승인 뒤에만 부를 수 있다. 기록은 시도 폴더의 `try<n>/`.
 - **poc_writer의 호출 상한**: 시도마다 `sh`와 `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
+- **기본 도구 `/tools`** (2026-12-24): valgrind(크래시가 없어도 힙 오류를 보고)와 gef. 컴퓨터마다 한 번 `infra/lab_fetch.py tools work/_lab_tools`로 받는다. 있을 때만 `sh` 설명에 나온다. Docker에서 도는 poc_writer의 실험실에는 없다: valgrind는 함께 받은 libc 기호와 맞는 libc에서만 돌고, 이미지의 libc는 날짜가 고정되어 다르다. 쓸지는 LLM이 정하고, 판정은 읽지 않는다.
 - **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
 - **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
 - 실험실에서 그냥 본 것은 어떤 전이, 검증기, 판정도 읽지 않는다. 기록: 시도 폴더의 `lab_log.jsonl`.
@@ -842,6 +844,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
   - `off`: 검색하지 않는다. `unverifiable`로 gate1에 간다.
   - `open`: 단어 제한 없음(공개된 소프트웨어·결함 전용).
   - 남는 노출: `names`에서도 "이 제품의 이런 종류 버그를 찾는다"는 사실과 바이너리 파일 이름은 나간다. 이것도 안 되면 `off`를 쓴다. 이 설정은 웹 검색만 다룬다: 모델 제공자에게 가는 프롬프트는 그대로다.
+- **osv.dev 조회 (`dup.osv`, 기본 켜짐, 2026-12-24)**: dup_checker의 입력을 만들 때 코드가 `infra/osv_lookup.py`로 제품의 공개 취약점을 묻고 `task.published`에 넣는다. 나가는 것은 제품 이름, 버전, 프로그램 문자열에 있는 같은 이름의 공개 저장소 주소뿐이다. `dup.search = "off"`면 묻지 않는다. 돌아온 URL은 tool_log에 적혀 열거나 근거로 쓸 수 있다. 조회가 실패해도 진행하고, `not_found`에는 여전히 검색 2회가 필요하다.
 - `evidence[].same_defect`: 바로 이 결함을 다룬 페이지인가. `duplicate`는 하나 이상, 나머지는 하나도 없어야 한다. 기록의 `known:`에는 `true`인 URL만 적는다.
 - (M6 프로브) DeepSeek에서 WebSearch는 오류가 아니라 **학습 지식으로 쓴 글을 성공 응답으로** 돌려준다(결과 목록 없음). 그래서 tool_log에 `live`(실제 결과 목록이 있었는가, WebFetch는 HTTP 200)를 남기고, `live`가 아닌 검색은 `not_found`와 근거로 인정하지 않는다. `status`와 무관하게 `queries`에는 실제로 실행한 질의만 적을 수 있다.
 

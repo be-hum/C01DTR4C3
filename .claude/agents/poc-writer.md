@@ -36,6 +36,8 @@ What in.json holds:
   target's library path by itself; do not set a path for them.
 - `task.channel_rules`, `task.program_hints` (strings and imports; clues for arguments and port).
 - on a retry: `task.previous` (what you handed in) and `feedback` (what each run did). Start from those.
+- `task.found_in_this_run`: defects earlier paths of this run already handed in. Proving one of them again is worth nothing: if
+  only such a defect reaches the marker, hand in the strongest evidence for the finding itself.
 - `prior_notes`: unverified remarks by earlier agents. Hints only; the verified claims win.
 
 Reading a result:
@@ -45,6 +47,9 @@ Reading a result:
 - no crash: the input did not reach the defect. Compare it with the reach conditions, lengths and terminators.
 - `not_runnable`: read `reason` or `env_error`. If your marker type or launch causes it, change that; otherwise reply, no input can fix it.
 - `errors`: the format is wrong; fix exactly those.
+
+Some defects cannot reach a marker by their nature: a leak, a read, a NULL dereference, exhausted resources. Then show the
+effect of this one within the time limit in `task.channel_rules`, and hand it in.
 
 `mcp__lab__sh` runs any command on a machine of your own without network that holds the target (gdb, strace, python3; /lab
 still holds what the previous agent left). Use it only to answer one concrete question that a result left open, such as why
@@ -73,6 +78,7 @@ Write ONE file at in.json `out`, with `body` and `note`:
 - `benign` keeps the same structure and only makes the defective part normal.
 - `launch.ready` is `port` for tcp, `delay` otherwise (then omit `port`).
 - `note.rejected`: approaches you ruled out and why, for your next attempt. No status or format remarks.
-- If in.json has `retry_errors`, fix exactly those.
+- If in.json has `retry_errors`, vh refused your output for its form and never ran it. Read the file in `rejected_out`,
+  correct exactly those points and write it again. Do not redesign or re-measure what already worked.
 
 Reply with the out path only.

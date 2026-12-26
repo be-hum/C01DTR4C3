@@ -5,6 +5,10 @@ import ast
 from typing import Any
 
 CHANNEL_RULES = """\
+vh refuses the output, before running anything, unless all of this holds:
+- trigger reads SNITCH_NONCE or SNITCH_PC from the environment by that name, also when no marker can be reached.
+- launch.env sets no LD_*, SNITCH_*, QEMU_* or GDB* variable. Only LD_LIBRARY_PATH may name folders under /target; vh adds
+  runner.attached_libs itself.
 The code is a standalone Python 3 script (standard library only), run alone in a sandbox with no internet.
 - tcp: vh starts the target, waits for launch.port, then runs the script; connect to env SNITCH_HOST:SNITCH_PORT.
 - stdin: write the bytes to /out/stdin.bin; vh then starts the target with them as stdin.
@@ -14,6 +18,11 @@ The code is a standalone Python 3 script (standard library only), run alone in a
 Launch: argv[0] must be runner.target_path. trigger and benign run with the same launch and the same channel.
 The code cannot see the target's files or /snitch_marker; it only delivers input.
 """
+
+
+def channel_rules(prove_cfg: dict[str, Any]) -> str:
+    return CHANNEL_RULES + (f"Time: vh stops the script {prove_cfg['run_timeout_s']} seconds after it starts and judges what "
+                            "happened until then; the target is slower there than in the lab (gdb).\n")
 
 
 def errors(body: dict[str, Any], runner: dict[str, Any]) -> list[str]:
