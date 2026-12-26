@@ -1,0 +1,17 @@
+{
+  "binary": "eval/cve/bin/pppd-old/pppd",
+  "known": {
+    "cve": "CVE-2020-8597",
+    "source": "SSL_read@pppd!0x13b386",
+    "sink_site": "pppd!0x1382d5",
+    "defect_fns": [
+      "pppd!0x137ec0",
+      "pppd!0x138430"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

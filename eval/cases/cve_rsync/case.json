@@ -1,0 +1,19 @@
+{
+  "binary": "eval/cve/bin/rsync-old/rsync",
+  "known": {
+    "cve": "CVE-2024-12084",
+    "source": "read@rsync!0x1417c6",
+    "sink_site": "rsync!0x142cdb",
+    "defect_fns": [
+      "rsync!0x127ea0",
+      "rsync!0x1462e0",
+      "rsync!0x1455a0",
+      "rsync!0x142c90"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

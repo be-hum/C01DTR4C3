@@ -1,0 +1,17 @@
+{
+  "binary": "eval/cve/bin/exim4-old/exim4",
+  "known": {
+    "cve": "CVE-2019-10149",
+    "source": "read@exim4!0x1a7b34",
+    "sink_site": "exim4!0x12fc84",
+    "defect_fns": [
+      "exim4!0x13bd70",
+      "exim4!0x12fa70"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

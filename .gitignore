@@ -8,3 +8,4 @@ __pycache__/
 /eval/reports/
 .claude/settings.local.json
 .pytest_cache/
+/eval/cve/bin/

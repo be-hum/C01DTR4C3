@@ -1,0 +1,18 @@
+{
+  "binary": "eval/cve/bin/telnetd-old/telnetd",
+  "known": {
+    "cve": "CVE-2026-24061",
+    "source": "read@telnetd!0x10e0b6",
+    "sink_site": "telnetd!0x116330",
+    "defect_fns": [
+      "telnetd!0x1152d0",
+      "telnetd!0x10b690",
+      "telnetd!0x10b8d0"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

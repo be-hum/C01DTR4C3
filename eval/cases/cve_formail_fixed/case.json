@@ -1,0 +1,24 @@
+{
+  "binary": "eval/cve/bin/formail-new/formail",
+  "known": {
+    "cve": "CVE-2017-16844",
+    "source": "fgetc@formail!0x102ca7",
+    "sink_site": "formail!0x10602c",
+    "defect_fns": [
+      "formail!0x105fc0"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "other_defect",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

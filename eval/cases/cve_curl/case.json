@@ -1,0 +1,16 @@
+{
+  "binary": "eval/cve/bin/curl-old/curl",
+  "known": {
+    "cve": "CVE-2023-38545",
+    "source": "SSL_read@libcurl.so.4!0x17709b",
+    "sink_site": "libcurl.so.4!0x166830",
+    "defect_fns": [
+      "libcurl.so.4!0x165560"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

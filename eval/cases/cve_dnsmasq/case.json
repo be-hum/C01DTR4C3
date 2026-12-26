@@ -1,0 +1,16 @@
+{
+  "binary": "eval/cve/bin/dnsmasq-old/dnsmasq",
+  "known": {
+    "cve": "CVE-2017-14493",
+    "source": "recvmsg@dnsmasq!0x13a074",
+    "sink_site": "dnsmasq!0x137149",
+    "defect_fns": [
+      "dnsmasq!0x136b30"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified"
+  }
+}

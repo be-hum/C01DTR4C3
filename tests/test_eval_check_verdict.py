@@ -118,3 +118,29 @@ def test_safe_case_that_was_dropped_still_passes(tmp_path):
     again = ("reason", {"verdict": "hypothesis"})
     row = score_path(tmp_path, [refused, again, refused], {"check": "mismatch", "emulate": "no_trigger"})
     assert row["overall"] == "pass" and row["stages"]["emulate"]["result"] == "n/a"
+
+
+# ---- known.defect_fns: a hypothesis about something else is no hit ----------------------------------------------------
+FIXED = {"reason": ["no_issue", "other_defect", "hypothesis"], "check": ["verified", "mismatch"], "emulate": "no_trigger"}
+
+
+@pytest.mark.parametrize("site, expect, overall, actual", [
+    ("srv!0x40120f", {"reason": "hypothesis"}, "wait", "hypothesis"),
+    ("srv!0x401240", {"reason": "hypothesis"}, "fail", "other_defect"),
+    ("libc!0x401200", {"reason": "hypothesis"}, "fail", "other_defect"),
+    ("srv!0x401240", FIXED, "pass", "other_defect"),
+])
+def test_hypothesis_must_name_the_known_function(tmp_path, site, expect, overall, actual):
+    layout, cfg, ref = Layout(tmp_path), {"graph": DEFAULTS["graph"]}, "runs/r1/p0001/reason/a1/out.json"
+    s = new_state("r1", {"sha256": "0"}, "defaults")
+    s.update(node="enumerate", path_queue=[copy.deepcopy(PATH)])
+    s, _, _ = step(s, "enumerate", {"next": PATH, "missing": []}, cfg)
+    body = {"verdict": "hypothesis", "hypothesis": {"defect_site": site}}
+    write_json(tmp_path / ref, {"body": body})
+    s, _, _ = step(s, "reason", body, cfg, body_ref=ref)
+    write_json(layout.run_dir("r1") / "program.json", {"functions": [{"id": "srv!0x401200", "size": 64}]})
+    write_json(layout.run_dir("r1") / "paths.json", [PATH])
+    write_json(layout.state_file("r1"), s)
+    known = {"source": PATH["source"], "sink_site": "srv!0x4012f0", "defect_fns": ["srv!0x401200"]}
+    row = score_run(layout, {"known": known, "expect": {"in_queue": True, "check": "verified", **expect}}, "r1")
+    assert (row["overall"], row["stages"]["reason"]["actual"]) == (overall, actual)
