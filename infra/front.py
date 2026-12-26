@@ -1,21 +1,30 @@
-"""The part of `coldtrace` a person talks to: setup, list, report, and the questions bin/coldtrace asks (SPEC 14.3).
+"""The part of `coldtrace` a person talks to: setup, doctor, status, list, report, resume, and session prep (SPEC 14.3).
 
 It never decides anything about an analysis: runs are made and advanced by `vh`, gates are answered in the session.
 Standard library only, because `setup` runs before the project's packages exist. Questions and notes go to stderr;
-stdout carries only the answer bin/coldtrace reads.
+stdout carries only user-facing output or the machine-readable answer `bin/coldtrace` reads.
 """
 from __future__ import annotations
 
 import argparse
+import difflib
 import getpass
+import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
+import tomllib
+import unicodedata
+import urllib.error
+import urllib.request
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -33,15 +42,53 @@ COMMAND = Path.home() / ".local" / "bin" / "coldtrace"
 SYSTEM = (("bwrap", "bubblewrap"), ("gdb", "gdb"), ("strace", "strace"))
 OPTIONAL = (("gdb-multiarch", "gdb-multiarch", "다른 아키텍처 조사"), ("qemu-arm", "qemu-user", "다른 아키텍처 조사"),
             ("binwalk", "binwalk", "펌웨어 이미지 분석"))
+COMMANDS = ("setup", "doctor", "status", "list", "report", "resume", "help")
+VH_VALUE_OPTS = ("--vendor", "--platform", "--product", "--version", "--target", "--launch")
+VH_FLAG_OPTS = ("--force-switch",)
+GATE_WORDS = ("accept", "approve", "reject", "승인", "거절")
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
 USAGE = """사용법
-  coldtrace setup                 처음 한 번: 필요한 것을 확인하고 설치 (다시 실행해도 됩니다)
-  coldtrace <바이너리> [옵션]      새 분석 시작 (옵션: --product 이름 --version 버전 등)
-  coldtrace                       하던 분석 이어가기. 여러 개면 고를 수 있습니다
-  coldtrace list                  분석 목록
-  coldtrace report [번호]          결과 보기. 번호는 list의 번호이고, 없으면 현재 분석입니다
-  coldtrace setup --check         바꾸지 않고 설치 상태만 확인
+  coldtrace <바이너리> [옵션]             새 분석 시작 (옵션: --product 이름 --version 버전 등)
+  coldtrace                              하던 분석 이어가기 (여러 개면 선택)
+  coldtrace resume [번호|ID]              지정한 분석 바로 이어가기
+  coldtrace status [번호|ID]              현재 분석과 서비스 상태 한눈에 보기
+  coldtrace list                         분석 목록
+  coldtrace report [번호] [--path 경로]   결과 보기 (--path로 특정 경로의 상세 자료 바로 보기)
+  coldtrace setup [--docker] [--lab-tools]  설치 및 추가 도구 준비 (다시 실행해도 됩니다)
+  coldtrace doctor                       바꾸지 않고 설치·도구 상태 진단
+  coldtrace --version                    버전 확인
 
 관문에서는 창에 accept(승인) 또는 reject(거절)를 입력합니다. 뒤에 이유를 붙여도 됩니다."""
+
+
+# ---- terminal formatting ------------------------------------------------------------------------------------------
+def _use_color(stream: Any = None) -> bool:
+    s = stream if stream is not None else sys.stderr
+    return bool(getattr(s, "isatty", lambda: False)()) and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+
+
+def _paint(text: str, code: str, stream: Any = None) -> str:
+    return f"\033[{code}m{text}\033[0m" if _use_color(stream) else text
+
+
+def _width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(0, width - _width(text))
+
+
+def _status_color(status: str) -> str:
+    return {"done": "32", "awaiting_gate": "1;33", "ask_user": "33", "failed": "31"}.get(status, "36")
+
+
+def _fmt_elapsed(seconds: float) -> str:
+    if seconds < 10:
+        return f"{seconds:.1f}초"
+    m, sec = divmod(int(seconds), 60)
+    return f"{m}분 {sec:02d}초" if m else f"{sec}초"
 
 
 def say(text: str = "") -> None:
@@ -74,7 +121,21 @@ def choose(options: list[str], default: int | None = None) -> int:
         say(f"1에서 {len(options)} 사이의 번호를 입력하세요.")
 
 
-# ---- setup --------------------------------------------------------------------------------------------------------
+def version_text() -> str:
+    ver = "0.0.0"
+    try:
+        ver = str(tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        p = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=5)
+        rev = p.stdout.strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        rev = ""
+    return f"coldtrace {ver} ({rev})" if rev else f"coldtrace {ver}"
+
+
+# ---- setup & doctor -----------------------------------------------------------------------------------------------
 def ghidra_version(d: Path) -> str | None:
     try:
         m = re.search(r"^application\.version=(\S+)", (d / "Ghidra" / "application.properties").read_text(), re.MULTILINE)
@@ -84,8 +145,6 @@ def ghidra_version(d: Path) -> str | None:
 
 
 def configured_ghidra() -> Path | None:
-    import tomllib
-
     try:
         d = tomllib.loads((ROOT / "coldtrace.toml").read_text(encoding="utf-8")).get("ghidra", {}).get("install_dir")
     except (OSError, ValueError):
@@ -130,8 +189,6 @@ def install_packages(ghidra: Path) -> None:
     if ghidra == DEFAULT_GHIDRA:
         subprocess.run(["uv", "sync"], cwd=ROOT, check=True)
         return
-    import tomllib
-
     local = {p["name"]: Path(p["wheels"][0]["path"]).name
              for p in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
              if str(p["source"].get("registry", "")).startswith("/")}
@@ -182,15 +239,42 @@ def docker_ready() -> str:
     return "Docker가 켜져 있는지 확인하세요: sudo systemctl start docker"
 
 
+def docker_image_tag() -> str:
+    df = ROOT / "infra" / "docker" / "Dockerfile"
+    return "coldtrace-poc:" + hashlib.sha256(df.read_bytes()).hexdigest()[:12]
+
+
+def docker_image_ready(tag: str) -> bool:
+    try:
+        p = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", tag], capture_output=True, text=True, timeout=15)
+        return p.returncode == 0 and bool(p.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def lab_tools_ready() -> bool:
+    return (ROOT / "work" / "_lab_tools" / "bin").is_dir()
+
+
 def setup(a: argparse.Namespace) -> int:
     missing: list[str] = []
 
+    def section(title: str) -> None:
+        say(_paint(title, "1"))
+
     def row(ok: bool, what: str, fix: str = "", needed: bool = True) -> None:
-        say(f"  {'[확인]' if ok else '[필요]' if needed else '[선택]'} {what}" + ("" if ok or not fix else f"\n         {fix}"))
+        if ok:
+            mark = _paint("✓", "32")
+        elif needed:
+            mark = _paint("✗", "31")
+        else:
+            mark = _paint("•", "33")
+        tag = "" if ok else (" (선택)" if not needed else "")
+        say(f"  {mark} {what}{tag}" + ("" if ok or not fix else f"\n      {_paint(fix, '2')}"))
         if not ok and needed:
             missing.append(what)
 
-    say("1. 프로그램")
+    section("1. 프로그램")
     row(bool(shutil.which("uv")), "uv", "설치 방법: https://docs.astral.sh/uv/")
     row(bool(shutil.which("claude")), "Claude Code", "설치 방법: https://code.claude.com/docs")
     java = java_version()
@@ -203,7 +287,7 @@ def setup(a: argparse.Namespace) -> int:
     for exe, pkg, use in OPTIONAL:
         row(bool(shutil.which(exe, path="/usr/bin:/usr/sbin")), f"{pkg}: {use}에 사용", f"sudo apt install {pkg}", needed=False)
 
-    say("2. Ghidra")
+    section("2. Ghidra")
     ghidra = find_ghidra(a.ghidra)
     if ghidra is None and not a.check and interactive():
         got = ask(f"  Ghidra {GHIDRA_VERSION} 폴더를 찾지 못했습니다. 경로를 입력하세요 (Enter: 건너뛰기): ")
@@ -218,11 +302,11 @@ def setup(a: argparse.Namespace) -> int:
             if a.check:
                 row(False, "coldtrace.toml의 Ghidra 위치", "coldtrace setup")
             elif set_ghidra(ghidra):
-                say("         coldtrace.toml에 위치를 적었습니다.")
+                say("      coldtrace.toml에 위치를 적었습니다.")
             else:
                 row(False, "coldtrace.toml의 Ghidra 위치", f"[ghidra] 아래에 적어 주세요: install_dir = \"{ghidra}\"")
 
-    say("3. Python 패키지")
+    section("3. Python 패키지")
     if not a.check and good and shutil.which("uv"):
         assert ghidra is not None
         try:
@@ -231,9 +315,10 @@ def setup(a: argparse.Namespace) -> int:
             say("  설치하지 못했습니다. 이유는 위의 오류에 있습니다.")
         except (OSError, ValueError, LookupError) as exc:
             say(f"  설치하지 못했습니다: {exc}")
-    row(packages_ok(), "패키지", "위의 항목을 먼저 해결하고 다시 실행하세요: coldtrace setup")
+    pkgs_ok = packages_ok()
+    row(pkgs_ok, "패키지", "위의 항목을 먼저 해결하고 다시 실행하세요: coldtrace setup")
 
-    say("4. OpenCode API 키")
+    section("4. OpenCode API 키")
     has = bool(os.environ.get(KEY_ENV)) or (KEY.is_file() and bool(KEY.read_text().strip()))
     if not has and not a.check and interactive():
         key = getpass.getpass("  키를 붙여 넣으세요. 화면에는 보이지 않습니다 (Enter: 건너뛰기): ", stream=sys.stderr).strip()
@@ -246,7 +331,7 @@ def setup(a: argparse.Namespace) -> int:
             has = True
     row(has, "API 키", f"coldtrace setup을 터미널에서 다시 실행하거나 {KEY}에 저장하세요")
 
-    say("5. coldtrace 명령")
+    section("5. coldtrace 명령")
     mine = ROOT / "bin" / "coldtrace"
     if not a.check and not os.path.lexists(COMMAND):
         COMMAND.parent.mkdir(parents=True, exist_ok=True)
@@ -255,17 +340,70 @@ def setup(a: argparse.Namespace) -> int:
     row(linked, f"{COMMAND}", "coldtrace setup" if not os.path.lexists(COMMAND) else
         "같은 이름의 다른 파일이 있어 그대로 두었습니다. 그 파일을 옮기고 다시 실행하세요", needed=False)
     if linked and str(COMMAND.parent) not in os.environ.get("PATH", "").split(":"):
-        say(f"         {COMMAND.parent}가 PATH에 없습니다. 셸 설정에 추가하세요: export PATH=\"$HOME/.local/bin:$PATH\"")
+        say(f"      {COMMAND.parent}가 PATH에 없습니다. 셸 설정에 추가하세요: export PATH=\"$HOME/.local/bin:$PATH\"")
+
+    section("6. 추가 도구")
+    py = str(ROOT / ".venv" / "bin" / "python")
+    if getattr(a, "docker", False) and not a.check:
+        if docker or not pkgs_ok:
+            say("  Docker 또는 Python 패키지가 준비되지 않아 PoC 이미지를 만들지 못했습니다.")
+        else:
+            say("  PoC Docker 이미지를 준비합니다...")
+            subprocess.run([py, "-m", "vh.sandbox.docker"], cwd=ROOT)
+    img_tag = docker_image_tag()
+    img_ok = (not docker) and docker_image_ready(img_tag)
+    row(img_ok, f"PoC Docker 이미지 ({img_tag})",
+        "coldtrace setup --docker (또는 처음 PoC 단계에서 자동 생성됨)", needed=False)
+
+    if getattr(a, "lab_tools", False) and not a.check:
+        if not pkgs_ok:
+            say("  Python 패키지가 준비되지 않아 실험실 도구를 받지 못했습니다.")
+        else:
+            say("  실험실 도구(Valgrind, gef)를 준비합니다...")
+            subprocess.run([py, str(ROOT / "infra" / "lab_fetch.py"), "tools", str(ROOT / "work" / "_lab_tools")], cwd=ROOT)
+    row(lab_tools_ready(), "실험실 디버깅 도구 (Valgrind, gef)", "coldtrace setup --lab-tools", needed=False)
+
     start = "coldtrace" if linked and shutil.which("coldtrace") else str(mine)
     say()
     if missing:
-        say(f"아직 {len(missing)}개가 필요합니다: {', '.join(missing)}")
+        say(_paint(f"아직 {len(missing)}개가 필요합니다: {', '.join(missing)}", "31"))
         return 1
-    say(f"준비가 끝났습니다. 분석 시작: {start} <바이너리>")
+    say(_paint(f"준비가 끝났습니다. 분석 시작: {start} <바이너리>", "32"))
     return 0
 
 
-# ---- runs ---------------------------------------------------------------------------------------------------------
+# ---- service probes -----------------------------------------------------------------------------------------------
+def _router_status() -> str:
+    port = os.environ.get("COLDTRACE_ROUTER_PORT", "8788")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/_coldtrace/health", timeout=0.5) as r:
+            if json.loads(r.read()).get("router") == "coldtrace":
+                return f"실행 중 (:{port})"
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
+    return "꺼짐"
+
+
+def _ghidra_status(layout: Layout) -> str:
+    d = layout.work / "ghidra"
+    info_file, sock = d / "service.json", d / "service.sock"
+    if not info_file.is_file():
+        return "꺼짐"
+    try:
+        info = json.loads(info_file.read_text(encoding="utf-8"))
+        pid = int(info.get("pid") or 0)
+        if pid:
+            os.kill(pid, 0)
+        if sock.exists():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                s.connect(str(sock))
+        return f"실행 중 (pid {pid})" if pid else "실행 중"
+    except (OSError, ValueError):
+        return "꺼짐"
+
+
+# ---- runs: list, status, report, resume ---------------------------------------------------------------------------
 def describe(r: dict) -> str:
     return f"{r['name']}  {r['progress']}, {report.STATUS.get(r['status'], r['status'])}  ({report.when(r['run'])})"
 
@@ -274,20 +412,200 @@ def list_(layout: Layout) -> int:
     all_, active = report.runs(layout), active_run(layout)
     if not all_:
         print("아직 분석이 없습니다. 시작: coldtrace <바이너리>")
-    for i, r in enumerate(all_, 1):
-        print(f"{i:3}. {describe(r)}{'  <- 현재' if r['run'] == active else ''}")
+        return 0
+    rows = [(f"{i:2}.", r["name"], r["progress"], report.STATUS.get(r["status"], r["status"]),
+             report.when(r["run"]), r["status"], r["run"] == active) for i, r in enumerate(all_, 1)]
+    w_name = max(_width(x[1]) for x in rows)
+    w_prog = max(_width(x[2]) for x in rows)
+    w_stat = max(_width(x[3]) for x in rows)
+    for num, nm, prog, st_txt, when, st_key, is_act in rows:
+        badge = _paint("◀ 현재", "1;36", sys.stdout) if is_act else ""
+        st_col = _paint(_pad(st_txt, w_stat), _status_color(st_key), sys.stdout)
+        when_col = _paint(when, "2", sys.stdout)
+        line = f"{num} {_pad(nm, w_name)}  {_pad(prog, w_prog)}  {st_col}  {when_col}"
+        print(f"{line}  {badge}".rstrip())
     return 0
 
 
-def show(layout: Layout, given: str | None) -> int:
+def status(layout: Layout, given: str | None) -> int:
+    try:
+        s = report.pick(layout, given)
+    except LookupError:
+        if given:
+            say("그런 분석이 없습니다. 목록 보기: coldtrace list")
+            return 1
+        print("아직 분석이 없습니다. 시작: coldtrace <바이너리>")
+        print(f"  {_paint('서비스', '2', sys.stdout)}  라우터 {_router_status()} · Ghidra {_ghidra_status(layout)}")
+        return 0
+
+    rid, st = s["run_id"], s["status"]
+    is_active = rid == active_run(layout)
+    title = _paint(f"ColdTrace  {report.name(s)}", "1", sys.stdout)
+    tag = _paint(" [현재]", "36", sys.stdout) if is_active else ""
+    print(f"{title}  {_paint(f'({rid})', '2', sys.stdout)}{tag}")
+
+    st_txt = report.STATUS.get(st, st)
+    pending = s.get("pending") or {}
+    cur = s.get("current") or {}
+    pid = cur.get("path_id")
+    extra = ""
+    if st == "awaiting_gate" and pending.get("gate"):
+        extra = f" ({pending['gate']}" + (f", {pid}" if pid else "") + ")"
+    elif st not in report.ENDED and s.get("node"):
+        extra = f" ({pid + ' ' if pid else ''}{s['node']})"
+    print(f"  {_paint('상태', '2', sys.stdout)}    {_paint(st_txt + extra, _status_color(st), sys.stdout)} · {report.progress(s)}")
+    print(f"  {_paint('대상', '2', sys.stdout)}    {s['target']['input_path']}")
+
+    results = s.get("results") or []
+    if results:
+        order = {v: i for i, v in enumerate(report.VERDICT)}
+        by = Counter(r["verdict"] for r in results)
+        summary = ", ".join(f"{report.VERDICT.get(v, (v,))[0]} {by[v]}"
+                            for v in sorted(by, key=lambda v: order.get(v, len(order))))
+        print(f"  {_paint('판정', '2', sys.stdout)}    {summary}")
+
+    print(f"  {_paint('서비스', '2', sys.stdout)}  라우터 {_router_status()} · Ghidra {_ghidra_status(layout)}")
+
+    if st == "awaiting_gate":
+        hint = "coldtrace 로 열어 accept(승인) 또는 reject(거절) 입력"
+        if pid:
+            hint += f"  (상세: coldtrace report --path {pid})"
+    elif st == "done":
+        hint = "coldtrace report 로 전체 결과 확인"
+    elif st == "failed":
+        hint = "coldtrace 로 멈춘 단계부터 재시도"
+    else:
+        hint = "coldtrace 로 이어가기" if is_active else f"coldtrace resume {rid} 로 이어가기"
+    print(f"  {_paint('다음', '2', sys.stdout)}    {hint}")
+    return 0
+
+
+def show(layout: Layout, given: str | None, path_id: str | None = None) -> int:
     try:
         s = report.pick(layout, given)
     except LookupError:
         say("그런 분석이 없습니다. 목록 보기: coldtrace list" if given else "아직 분석이 없습니다. 시작: coldtrace <바이너리>")
         return 1
+    if path_id:
+        try:
+            print(report.path_detail(layout, s, path_id))
+        except LookupError:
+            known = sorted({r["path_id"] for r in s.get("results") or []}
+                           | ({s["current"]["path_id"]} if (s.get("current") or {}).get("path_id") else set()))
+            say(f"경로 '{path_id}'를 찾지 못했습니다." + (f" 있는 경로: {', '.join(known)}" if known else ""))
+            return 1
+        return 0
     print(report.text(layout, s))
-    print(f"\n자료 위치는 {ROOT} 폴더 기준입니다.")
+    results = s.get("results") or []
+    first = next((r["path_id"] for r in results if r["verdict"] not in report.BRIEF), None)
+    if first:
+        ref = f" {given}" if given else ""
+        print(f"\n특정 경로 자세히 보기: coldtrace report{ref} --path {first}")
+    print(f"자료 위치는 {ROOT} 폴더 기준입니다.")
     return 0
+
+
+def _emit_parse(mode: str, *fields: str) -> int:
+    sys.stdout.write("\0".join([mode, *fields]) + "\0")
+    return 0
+
+
+def _resume_select(layout: Layout, target: str | None) -> int:
+    if target is not None:
+        try:
+            s = report.pick(layout, target)
+        except LookupError:
+            say("그런 분석이 없습니다. 목록 보기: coldtrace list")
+            return 1
+        if s["status"] in report.ENDED:
+            say(f"이미 끝난 분석입니다: {report.name(s)} ({s['run_id']})")
+            say(f"결과 보기: coldtrace report {target}")
+            return 1
+        set_active(layout, s["run_id"])
+        return _emit_parse("resume")
+    open_ = [r for r in report.runs(layout) if r["resumable"]]
+    if not open_:
+        say("이어갈 분석이 없습니다. 새 분석 시작: coldtrace <바이너리>")
+        return 1
+    if len(open_) == 1:
+        set_active(layout, open_[0]["run"])
+        return _emit_parse("resume")
+    if not interactive():
+        say("이어갈 분석이 여러 개입니다. 번호나 ID를 지정하세요: coldtrace resume <번호>")
+        return 1
+    active = active_run(layout)
+    open_.sort(key=lambda r: r["run"] != active)
+    say("이어갈 분석을 고르세요.")
+    got = choose([describe(r) for r in open_], default=1)
+    set_active(layout, open_[got - 1]["run"])
+    return _emit_parse("resume")
+
+
+def _parse_launch(layout: Layout, argv: list[str]) -> int:
+    """Classify session-opening CLI args for bin/coldtrace. Prints NUL-separated fields: mode, ..."""
+    if argv and argv[0] == "resume":
+        p = argparse.ArgumentParser(prog="coldtrace resume", description="지정한 분석을 바로 이어갑니다.")
+        p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID")
+        a = p.parse_args(argv[1:])
+        return _resume_select(layout, a.target)
+
+    vh_opts: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in VH_VALUE_OPTS:
+            if i + 1 >= len(argv):
+                say(f"coldtrace: 옵션에 값이 필요합니다: {tok}")
+                return 1
+            vh_opts += [tok, argv[i + 1]]
+            i += 2
+        elif any(tok.startswith(f"{o}=") for o in VH_VALUE_OPTS):
+            k, v = tok.split("=", 1)
+            vh_opts += [k, v]
+            i += 1
+        elif tok in VH_FLAG_OPTS:
+            vh_opts.append(tok)
+            i += 1
+        else:
+            rest.append(tok)
+            i += 1
+
+    if vh_opts:
+        if not rest:
+            say("coldtrace: 분석할 바이너리 경로를 함께 입력하세요.")
+            say("사용법 보기: coldtrace help")
+            return 1
+        cand = Path(rest[0]).expanduser()
+        if cand.is_dir():
+            say(f"coldtrace: 폴더가 아니라 실행 파일 경로를 입력하세요: {rest[0]}")
+            return 1
+        if not cand.is_file():
+            say(f"coldtrace: 파일을 찾을 수 없습니다: {rest[0]}")
+            say("사용법 보기: coldtrace help")
+            return 1
+        return _emit_parse("run", os.path.realpath(cand), *vh_opts, *rest[1:])
+
+    if rest:
+        first = rest[0]
+        cand = Path(first).expanduser()
+        if cand.is_file():
+            return _emit_parse("run", os.path.realpath(cand), *rest[1:])
+        if len(rest) == 1 and first not in GATE_WORDS and not first.startswith("-") and not any(c.isspace() for c in first):
+            if cand.is_dir():
+                say(f"coldtrace: 폴더가 아니라 실행 파일 경로를 입력하세요: {first}")
+                return 1
+            if ("/" not in first and not first.startswith((".", "~"))
+                    and (guess := difflib.get_close_matches(first, COMMANDS, n=1, cutoff=0.6))):
+                say(f"coldtrace: 알 수 없는 명령입니다: {first}")
+                say(f"혹시 'coldtrace {guess[0]}'를 입력하려 하셨나요?")
+                say("사용법 보기: coldtrace help")
+                return 1
+            say(f"coldtrace: 파일을 찾을 수 없습니다: {first}")
+            say("사용법 보기: coldtrace help")
+            return 1
+
+    return _emit_parse("open", *argv)
 
 
 def before_run(layout: Layout, target: str, args: list[str]) -> int:
@@ -343,22 +661,35 @@ def doing(layout: Layout, rid: str) -> str:
 
 
 def next_(layout: Layout) -> int:
-    rid, live, t0, last = active_run(layout) or "", sys.stderr.isatty(), time.monotonic(), ""
+    rid, live, step_t0, last, frame = active_run(layout) or "", sys.stderr.isatty(), time.monotonic(), "", 0
     p = subprocess.Popen([str(ROOT / ".venv" / "bin" / "vh"), "next"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
     while True:
         try:
-            out, _ = p.communicate(timeout=1)
+            out, _ = p.communicate(timeout=0.15 if live else 1.0)
             break
         except subprocess.TimeoutExpired:
+            now = time.monotonic()
             what = doing(layout, rid)
             if live:
-                m, sec = divmod(int(time.monotonic() - t0), 60)
-                print(f"\r\033[K{what} ({m}분 {sec:02}초 지남)", end="", file=sys.stderr, flush=True)
+                if last and what != last:
+                    print(f"\r\033[K  {_paint('✓', '32')} {last} {_paint(f'({_fmt_elapsed(now - step_t0)})', '2')}",
+                          file=sys.stderr, flush=True)
+                    step_t0 = now
+                elif not last:
+                    step_t0 = now
+                spin = _paint(SPINNER[frame % len(SPINNER)], "36")
+                frame += 1
+                print(f"\r\033[K  {spin} {what} {_paint(f'({_fmt_elapsed(now - step_t0)})', '2')}",
+                      end="", file=sys.stderr, flush=True)
             elif what != last:
                 say(what)
             last = what
     if live and last:
-        print("\r\033[K", end="", file=sys.stderr, flush=True)
+        if p.returncode == 0:
+            print(f"\r\033[K  {_paint('✓', '32')} {last} {_paint(f'({_fmt_elapsed(time.monotonic() - step_t0)})', '2')}",
+                  file=sys.stderr, flush=True)
+        else:
+            print("\r\033[K", end="", file=sys.stderr, flush=True)
     print(out, end="")
     return p.returncode
 
@@ -383,7 +714,7 @@ def failed(layout: Layout, out: str) -> int:
         say("Ghidra 기록의 마지막 부분:")
         for x in log.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]:
             say(f"  {x[:300]}")
-        say("설치 상태 확인: coldtrace setup --check")
+        say("설치 상태 확인: coldtrace doctor")
     say("원인을 고친 뒤 coldtrace를 다시 실행하면 멈춘 단계부터 이어집니다.")
     say("새로 시작하려면: coldtrace <바이너리>")
     return 0
@@ -409,15 +740,39 @@ def choose_target(layout: Layout, out: str) -> int:
 def main(argv: list[str]) -> int:
     layout, cmd, rest = Layout(ROOT), argv[0] if argv else "help", argv[1:]
     try:
+        if cmd in ("--version", "-V"):
+            print(version_text())
+            return 0
         if cmd == "setup":
-            p = argparse.ArgumentParser(prog="coldtrace setup")
+            p = argparse.ArgumentParser(prog="coldtrace setup", description="필요한 프로그램·패키지·추가 도구를 준비합니다.")
             p.add_argument("--check", action="store_true", help="바꾸지 않고 상태만 확인")
             p.add_argument("--ghidra", help="Ghidra 폴더")
+            p.add_argument("--docker", action="store_true", help="PoC Docker 이미지 미리 빌드")
+            p.add_argument("--lab-tools", action="store_true", help="실험실 디버깅 도구(Valgrind, gef) 받기")
             return setup(p.parse_args(rest))
+        if cmd == "doctor":
+            p = argparse.ArgumentParser(prog="coldtrace doctor", description="바꾸지 않고 설치·도구 상태를 진단합니다.")
+            p.add_argument("--ghidra", help="Ghidra 폴더")
+            a = p.parse_args(rest)
+            a.check, a.docker, a.lab_tools = True, False, False
+            return setup(a)
+        if cmd == "status":
+            p = argparse.ArgumentParser(prog="coldtrace status", description="분석과 서비스 상태를 한눈에 봅니다.")
+            p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID (없으면 현재 분석)")
+            a = p.parse_args(rest)
+            return status(layout, a.target)
         if cmd == "list":
+            p = argparse.ArgumentParser(prog="coldtrace list", description="저장된 분석 목록을 봅니다.")
+            p.parse_args(rest)
             return list_(layout)
         if cmd == "report":
-            return show(layout, rest[0] if rest else None)
+            p = argparse.ArgumentParser(prog="coldtrace report", description="분석 결과를 봅니다.")
+            p.add_argument("target", nargs="?", help="coldtrace list 번호 또는 분석 ID (없으면 현재 분석)")
+            p.add_argument("--path", dest="path_id", help="특정 경로(예: p0001)의 상세 자료(review.md)만 보기")
+            a = p.parse_args(rest)
+            return show(layout, a.target, a.path_id)
+        if cmd == "_parse":
+            return _parse_launch(layout, rest)
         if cmd == "_before_run":
             return before_run(layout, rest[0], rest[1:])
         if cmd == "_before_open":

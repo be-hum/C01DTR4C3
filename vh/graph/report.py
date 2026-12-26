@@ -98,11 +98,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
         out.append("- 처음 가설과 다른 버그로 확인됐습니다.")
-    for gate in ("gate2", "gate1"):
-        f = _latest(layout, run_id, pid, gate, "review.md")
-        if f:
-            out.append(f"- 자세한 자료: `{layout.rel(f)}`")
-            break
+    if f := review_file(layout, run_id, pid):
+        out.append(f"- 자세한 자료: `{layout.rel(f)}`")
     else:
         out.append(f"- 자세한 자료: `{layout.rel(layout.run_dir(run_id) / pid)}/`")
     return out
@@ -156,3 +153,29 @@ def pick(layout: Layout, given: str | None) -> dict[str, Any]:
     if rid is None or not layout.state_file(rid).is_file():
         raise LookupError(given or "")
     return load(layout, rid)
+
+
+def review_file(layout: Layout, run_id: str, pid: str) -> Path | None:
+    """Latest gate review.md for `pid` (gate2 preferred over gate1), or None."""
+    for gate in ("gate2", "gate1"):
+        f = _latest(layout, run_id, pid, gate, "review.md")
+        if f is not None:
+            return f
+    return None
+
+
+def path_detail(layout: Layout, s: dict[str, Any], pid: str) -> str:
+    """Detailed view of one path: its latest review.md if present, otherwise its finding summary."""
+    rid = s["run_id"]
+    f = review_file(layout, rid, pid)
+    if f is not None:
+        return f.read_text(encoding="utf-8", errors="replace").rstrip()
+    hit = next((r for r in s.get("results") or [] if r["path_id"] == pid), None)
+    if hit is not None:
+        return "\n".join(_finding(layout, rid, hit))
+    cur = s.get("current") or {}
+    if cur.get("path_id") == pid:
+        return f"### {pid}: 진행 중 (`{s['node']}`)\n- 자료 위치: `{layout.rel(layout.run_dir(rid) / pid)}/`"
+    if (layout.run_dir(rid) / pid).is_dir():
+        return f"### {pid}\n- 자료 위치: `{layout.rel(layout.run_dir(rid) / pid)}/`"
+    raise LookupError(pid)
