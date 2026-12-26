@@ -94,6 +94,7 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
                   "proved_safe": len(marks.get("safe", [])),  # by code in mark; not part of total
                   "missed": dict(sorted(Counter(m["why"] for m in missed).items()))},
         "paths": {"found": len(every), "queued": len(queue), "examined": len(done),
+                  "inputs": sum(p.get("inputs", 1) for p in every),  # input calls joined into those paths
                   "guessed": sum(bool(p.get("guessed")) for p in queue)},
         "sources": len({s["site"] for s in marks["sources"]}),
         "indirect_calls": sum(e["kind"] == "indirect" for e in program["callgraph"]),

@@ -5,7 +5,9 @@ Shapes:
 - updown: a pivot reaches the source function within `up_depth` calls and the sink function too
           (e.g. a handler calls read_packet() and later parse()); nodes = [S .. pivot .. K]. The pivot may hold the
           sink itself (the handler copies what read_packet() returned); then nodes = [S .. pivot].
-One path per (source site, sink site): the shortest (BFS over sorted edges), ties broken lexicographically.
+One path per (source site, sink site): the shortest (BFS over sorted edges), ties broken lexicographically. Paths to
+the same sink then become one queue entry: the best one leads and names the others in `other_inputs`, so a sink that
+many inputs reach is examined once, with all of them in view.
 
 Sinks that no direct call chain reaches get at most one more path, over calls through function pointers guessed by
 ingest (`program["pointers"]`). Such a path lists them in `guessed` and ranks lower; nothing treats them as proven.
@@ -20,6 +22,8 @@ from vh.ids import path_id
 from vh.jsonio import read_json, write_json
 from vh.kb import store
 from vh.nodes.mark import load_rules
+
+MAX_OTHERS = 8  # listed in one queue entry besides its own path
 
 
 def _adjacency(program: dict[str, Any], guessed: bool = False) -> dict[str, list[str]]:
@@ -168,6 +172,24 @@ def _from_args(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, A
     return [*best.values(), *_guessed(program, mine, ecfg, rules, set(best))]
 
 
+def _group(paths: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per sink from ordered paths. `other_inputs` holds the best path of each other reading function and kind
+    of input; `inputs` counts every input call that reaches the sink, also those not listed."""
+    lead: dict[str, dict[str, Any]] = {}
+    seen: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for p in paths:
+        q = lead.setdefault(p["sink"], p)
+        key = (p["nodes"][0], p["source"].split("@", 1)[0])
+        if q is p:
+            p["other_inputs"], p["inputs"] = [], 1
+        else:
+            q["inputs"] += 1
+            if key not in seen[p["sink"]] and len(q["other_inputs"]) < MAX_OTHERS:
+                q["other_inputs"].append({k: p[k] for k in ("source", "source_kind", "nodes", "names", "guessed") if k in p})
+        seen[p["sink"]].add(key)
+    return list(lead.values())
+
+
 def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[str, Any],
                     rules: dict[str, Any]) -> list[dict[str, Any]]:
     ecfg = cfg["enumerate"]
@@ -176,16 +198,12 @@ def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[st
     out += _guessed(program, calls, ecfg, rules, {p["sink"] for p in out})
     out += _from_args(program, marks, ecfg, rules, {p["sink"] for p in out})
     out.sort(key=_order)
+    out = _group(out)
     if only := ecfg.get("only_sink"):  # absent in runs made before the setting
         out = [p for p in out if p["sink"].endswith("@" + only)]
         if not out:
             raise ValueError(f"enumerate.only_sink: no path ends at {only}")
-    limit = int(ecfg["max_paths"])
-    if len(out) > limit:  # keep the best path of every sink before a second path to the same one
-        seen: set[str] = set()
-        first = [p for p in out if not (p["sink"] in seen or seen.add(p["sink"]))]
-        ids = {id(p) for p in first}
-        out = sorted((first + [p for p in out if id(p) not in ids])[:limit], key=_order)
+    out = out[:int(ecfg["max_paths"])]
     for i, p in enumerate(out, 1):
         p["path_id"] = path_id(i)
     return [{"path_id": p.pop("path_id"), **p} for p in out]
