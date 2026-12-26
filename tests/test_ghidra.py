@@ -86,11 +86,19 @@ def test_data_flow_and_frame(analysed: Analysed):
                         "verified", "mismatch", "verified", "mismatch"]
 
 
-@pytest.mark.xfail(strict=True, reason="slice_back drops the address of a global (PTRSUB of two constants) and reports "
-                   "nothing reached, so a true claim is refuted; SPEC 9.5 wants unverifiable")
 @pytest.mark.parametrize("analysed", ["heap_copy"], indirect=True)
 def test_flow_through_a_global_stays_open(analysed: Analysed):
     """The packet goes through a static buffer, which the slice cannot follow: neither proven nor refuted."""
     source = case(analysed)["known"]["source"]
     assert verdicts(analysed, ("arg_from_source", {"site": defect(analysed)[1], "arg_index": 1, "source": source})) == [
         "unverifiable"]
+    other = {"site": defect(analysed)[1], "arg_index": 1, "source": "getenv"}
+    assert verdicts(analysed, ("arg_from_source", other)) == ["mismatch"]  # the program has no such source
+
+
+@pytest.mark.parametrize("analysed", ["cmd_env"], indirect=True)
+def test_literal_does_not_come_from_input(analysed: Analysed):
+    """A string literal has an address too, but nobody can write there: the claim stays refuted."""
+    source = case(analysed)["known"]["source"]
+    fmt = {"site": analysed.site("lookup", "snprintf"), "arg_index": 2, "source": source}
+    assert verdicts(analysed, ("arg_from_source", fmt)) == ["mismatch"]

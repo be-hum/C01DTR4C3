@@ -701,6 +701,13 @@ def _callers_args(P: Programs, pid: str, func: Any, index: int) -> list[tuple[st
     return out
 
 
+def _writable(P: Programs, addr: str) -> bool:
+    """False only for memory known to be read-only (string literals): nothing can put input there."""
+    _, prog, a = P.parse(addr)
+    block = prog.getMemory().getBlock(a)
+    return block is None or bool(block.isWrite())
+
+
 def op_slice_back(P: Programs, site: str, arg_index: int, depth: int | None = None,
                   max_nodes: int = 400) -> dict[str, Any]:
     """Backward data flow of a call argument; crosses into callers when it reaches a parameter.
@@ -762,6 +769,11 @@ def op_slice_back(P: Programs, site: str, arg_index: int, depth: int | None = No
         if off is not None:
             reaches.append({"kind": "stack_local", "fn": fid, "offset": off})
             continue
+        if m in ("PTRSUB", "PTRADD", "INT_ADD"):  # the address of a global is built from constants only
+            cls = classify_varnode(P, cpid, chigh, vn)
+            if cls["origin"] == "global":
+                reaches.append({"kind": "global" if _writable(P, cls["addr"]) else "const", "fn": fid, "addr": cls["addr"]})
+                continue
         if m == "LOAD":
             reaches.append({"kind": "load", "fn": fid, "at": P.fid(cpid, dop.getSeqnum().getTarget())})
         for i in range(dop.getNumInputs()):
