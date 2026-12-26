@@ -1020,13 +1020,29 @@ def op_emulate(P: Programs, fn: str, init: dict[str, Any], max_steps: int = 2000
     return emulate(P, fn, init, max_steps, timeout_s, max_unstubbed)
 
 
+def op_loop_writes(P: Programs, fns: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Per function the writes a loop repeats at a moving address (loop_writes.py). Unreadable functions are left out."""
+    from vh.ghidra import loop_writes
+
+    out = {}
+    for fn in fns:
+        pid, prog, f = P.function(fn)
+        try:
+            found = loop_writes.find(prog, P.decompile(pid, f).getHighFunction())
+        except OpError:
+            continue
+        if found:
+            out[fn] = sorted(({**w, "at": P.fid(pid, w["at"])} for w in found), key=lambda w: w["at"])
+    return out
+
+
 OPS: dict[str, Callable[..., Any]] = {
     "functions": op_functions, "callgraph": op_callgraph, "pointers": op_pointers, "imports": op_imports,
     "strings": op_strings, "loose_code": op_loose_code,
     "decompile": op_decompile, "xrefs": op_xrefs, "func_info": op_func_info, "callsite_args": op_callsite_args, "sink_facts": op_sink_facts,
     "arg_bounds": op_arg_bounds,
     "frame_layout": op_frame_layout, "slice_back": op_slice_back, "bound_checks": op_bound_checks,
-    "moves_left": op_moves_left,
+    "moves_left": op_moves_left, "loop_writes": op_loop_writes,
     "emulate": op_emulate,
     "search_symbols": op_search_symbols, "search_strings": op_search_strings,
 }

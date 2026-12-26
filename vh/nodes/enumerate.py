@@ -11,6 +11,7 @@ many inputs reach is examined once, with all of them in view.
 
 Sinks that no direct call chain reaches get at most one more path, over calls through function pointers guessed by
 ingest (`program["pointers"]`). Such a path lists them in `guessed` and ranks lower; nothing treats them as proven.
+Each viewpoint (views.py) is ranked by itself and has its own number of places, so none pushes out another.
 main's arguments reach nearly everything by calls alone, so they too only give a path, one, to sinks no other input has.
 """
 from __future__ import annotations
@@ -192,20 +193,33 @@ def _group(paths: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(lead.values())
 
 
-def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[str, Any],
-                    rules: dict[str, Any]) -> list[dict[str, Any]]:
-    ecfg = cfg["enumerate"]
+def _ranked(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any],
+            rules: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every path to the sinks of `marks`, one entry per sink, best first."""
     calls = {**marks, "sources": [s for s in marks["sources"] if s["kind"] != "argv"]}
     out = _candidates(program, calls, ecfg, rules, _adjacency(program))
     out += _guessed(program, calls, ecfg, rules, {p["sink"] for p in out})
     out += _from_args(program, marks, ecfg, rules, {p["sink"] for p in out})
     out.sort(key=_order)
-    out = _group(out)
-    if only := ecfg.get("only_sink"):  # absent in runs made before the setting
-        out = [p for p in out if p["sink"].endswith("@" + only)]
-        if not out:
-            raise ValueError(f"enumerate.only_sink: no path ends at {only}")
-    out = out[:int(ecfg["max_paths"])]
+    return _group(out)
+
+
+def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[str, Any],
+                    rules: dict[str, Any]) -> list[dict[str, Any]]:
+    ecfg = cfg["enumerate"]
+    only = ecfg.get("only_sink")  # absent in runs made before the setting
+
+    def queue(sinks: list[dict[str, Any]], places: int) -> list[dict[str, Any]]:
+        q = _ranked(program, {**marks, "sinks": sinks}, ecfg, rules) if sinks else []
+        return [p for p in q if not only or p["sink"].endswith("@" + only)][:places]
+
+    out = queue([s for s in marks["sinks"] if "view" not in s], int(ecfg["max_paths"]))
+    for view, places in (ecfg.get("views") or {}).items():  # absent in runs made before the setting
+        found = {f"{s['rule']}@{s['site']}": s for s in marks["sinks"] if s.get("view") == view}
+        out += [{**p, "view": view, "spots": found[p["sink"]]["spots"]} for p in queue(list(found.values()), int(places))]
+    out.sort(key=_order)  # keeps the order within each viewpoint
+    if only and not out:
+        raise ValueError(f"enumerate.only_sink: no path ends at {only}")
     for i, p in enumerate(out, 1):
         p["path_id"] = path_id(i)
     return [{"path_id": p.pop("path_id"), **p} for p in out]

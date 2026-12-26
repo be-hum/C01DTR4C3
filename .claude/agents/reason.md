@@ -29,6 +29,11 @@ Read the in.json given in the prompt:
   A file sink (`open`, `fopen`, `unlink`, `rename`, ...) asks whether input can choose a file outside the intended folder
   (CWE-22). Opening what the user of a command line tool names is its purpose, no defect. `repro` cannot show this
   kind; use the claims `callsite_exists` and `arg_from_source` on the file name argument.
+- `task.question` (if any): this path was not chosen for a dangerous call but from another viewpoint, `task.path.view`.
+  Work from this question instead of "is this call harmful". `sink` then names the first of `task.path.spots`, the places
+  in the path's last function that raised it. What code wrote about a spot comes from the shape of the code alone: a hint
+  where to look, never proof. A place without a call fits few claim types, so `repro` carries more weight here;
+  `defect_site` is the address of the writing instruction.
 - `task.path.other_inputs` (if any): further inputs that reach the same sink, each with its own `source` and `nodes`.
   They get no turn of their own: before you answer `no_issue`, check whether one of them reaches the sink without the
   check that stops the first. `task.path.inputs` counts all input calls, also ones not listed. In a claim name the

@@ -13,6 +13,8 @@ from typing import Any
 from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
 
+VIEWS = {"write": "크기를 넘겨 쓸 수 있는 반복문과 읽기"}  # nodes/views.py
+
 # verdict -> (label, what it means); most important first
 VERDICT = {
     "confirmed": ("증명됨", "공격자가 실행을 통제할 수 있음을 샌드박스에서 보였습니다"),
@@ -138,6 +140,8 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     if sinks:
         out += ["", "## 검사 범위", f"- 위험한 호출 {sinks.get('total', '?')}개 중 {sinks.get('examined', '?')}개를 검사했습니다."
                 f" 안전하다고 증명되어 미리 뺀 {sinks.get('proved_safe', '?')}개는 여기에 들어 있지 않습니다."]
+        out += [f"- {VIEWS.get(name, name)} {v['total']}곳 중 {v['examined']}곳을 검사했습니다."
+                for name, v in (cov.get("views") or {}).items()]
         if not cov.get("complete"):
             out.append(f"- 보지 못한 곳과 이유: `{layout.rel(layout.run_dir(rid) / 'coverage.json')}`")
     return "\n".join(out)

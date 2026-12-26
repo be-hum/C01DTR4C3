@@ -10,6 +10,7 @@ The arguments of main are a source without a call: its site is main's own addres
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,8 +18,9 @@ from typing import Any
 import yaml
 
 from vh.jsonio import read_json, write_json
+from vh.nodes import views
 from vh.nodes.flow import annotate
-from vh.nodes.read_bounds import Spec, forwards, may_overflow, spec_of
+from vh.nodes.read_bounds import Spec, forwards, may_overflow, open_length, spec_of
 from vh.nodes.safe_sinks import NAMES, PATH, constant_path, proved_safe
 
 RULES_FILE = Path(__file__).with_name("mark_rules.yaml")
@@ -73,9 +75,11 @@ def find_mains(program: dict[str, Any], callsite_args: Callable[[str], list[dict
 
 
 def _reads(cg: list[dict[str, Any]], sources: dict[str, tuple[str, dict]],
-           arg_bounds: Callable[[list[str]], dict[str, list[dict[str, Any]]]]) -> tuple[list[dict], set[str], set[str]]:
+           arg_bounds: Callable[[list[str]], dict[str, list[dict[str, Any]]]]
+           ) -> tuple[list[dict], set[str], set[str], list[dict]]:
     """Every call that ends in a read with a known (buffer, length): direct ones and, up to two levels, calls of
-    functions that pass both on. Returns (calls with their rule, forwarding functions, sites that may overflow)."""
+    functions that pass both on. Returns (calls with their rule, forwarding functions, sites that may overflow,
+    calls that read a computed length into memory outside the stack)."""
     level: list[tuple[dict[str, Any], str, dict, Spec, str]] = []
     for e in cg:
         m = sources.get(e.get("callee_name") or "") if e["kind"] in ("external", "cross_binary") else None
@@ -85,6 +89,7 @@ def _reads(cg: list[dict[str, Any]], sources: dict[str, tuple[str, dict]],
     found: list[dict] = []
     passing: set[str] = set()
     overflow: set[str] = set()
+    open_reads: list[dict] = []
     for depth in range(3):
         facts = arg_bounds(sorted({c[0]["site"] for c in level})) if level else {}
         calls: dict[str, set[Spec]] = {}
@@ -94,6 +99,8 @@ def _reads(cg: list[dict[str, Any]], sources: dict[str, tuple[str, dict]],
             found.append({"edge": e, "rule": name, "def": rule, "via": via})
             if may_overflow(spec, args):
                 overflow.add(e["site"])
+            elif open_length(spec, args) and not forwards(spec, args):  # one that forwards: its callers decide
+                open_reads.append({"fn": e["caller"], "site": e["site"], "rule": name, "callee": e["callee"]})
             up = forwards(spec, args)
             if up and e["caller"] not in passing:
                 calls.setdefault(e["caller"], set()).add(up)
@@ -105,7 +112,7 @@ def _reads(cg: list[dict[str, Any]], sources: dict[str, tuple[str, dict]],
         passing |= set(new)
         level = [(e, *rule_of[e["callee"]], new[e["callee"]], f"wrapper:{e['callee']}") for e in cg
                  if e["kind"] in ("direct", "cross_binary") and e["callee"] in new and e["caller"] != e["callee"]]
-    return found, passing, overflow
+    return found, passing, overflow, open_reads
 
 
 def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
@@ -180,8 +187,9 @@ def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
                         out[kind].append(entry)
                         hits[kind].setdefault(e["caller"], []).append(entry)
     passing: set[str] = set()
+    open_reads: list[dict] = []
     if arg_bounds is not None:
-        reads, passing, overflow = _reads(cg, idx["sources"], arg_bounds)
+        reads, passing, overflow, open_reads = _reads(cg, idx["sources"], arg_bounds)
         for c in reads:
             for kind, rule in (("sources", c["def"]), ("sinks", rules["read_overflow"])):
                 site = c["edge"]["site"]
@@ -192,8 +200,8 @@ def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
     for kind in out:
         out[kind].sort(key=lambda x: (x["fn"], x["site"], x["rule"]))
     safe.sort(key=lambda x: (x["fn"], x["site"], x["rule"]))
-    return {**out, "safe": safe, "wrappers": {"sources": sorted({*wrappers["sources"], *passing}),
-                                          "sinks": sorted(wrappers["sinks"])}}
+    return {**out, "safe": safe, "open_reads": open_reads,
+            "wrappers": {"sources": sorted({*wrappers["sources"], *passing}), "sinks": sorted(wrappers["sinks"])}}
 
 
 def run(ctx: Any) -> dict[str, Any]:
@@ -208,6 +216,8 @@ def run(ctx: Any) -> dict[str, Any]:
                lambda sites: manage.op(ctx.layout, "arg_bounds", sites=sites))
     if ctx.cfg["enumerate"]["weights"].get("flow"):
         annotate(res, program["callgraph"], lambda name, **args: manage.op(ctx.layout, name, **args))
+    res["sinks"] += views.find(ctx.cfg, program, res, lambda name, **args: manage.op(ctx.layout, name, **args))
     write_json(run_dir / "marks.json", res)
     return {"marks_json": ctx.layout.rel(run_dir / "marks.json"),
-            "counts": {k: len(res[k]) for k in ("sources", "sinks", "checks", "safe")}, "wrappers": res["wrappers"]}
+            "counts": {k: len(res[k]) for k in ("sources", "sinks", "checks", "safe")},
+            "views": dict(Counter(s["view"] for s in res["sinks"] if "view" in s)), "wrappers": res["wrappers"]}

@@ -42,6 +42,13 @@ def forwards(spec: Spec, args: list[dict[str, Any]] | None) -> Spec | None:
     return got[0]["param"], tuple(lens)
 
 
+def open_length(spec: Spec, args: list[dict[str, Any]] | None) -> bool:
+    """A computed length into memory that is not on the stack: heap, a global buffer, or a field. Also a call whose
+    arguments the decompiler shows incompletely, which happens at functions that pass a read on."""
+    got = _pick(spec, args)
+    return bool(args) if got is None else not got[0].get("stack") and any("const" not in a for a in got[1])
+
+
 def may_overflow(spec: Spec, args: list[dict[str, Any]] | None) -> bool:
     got = _pick(spec, args)
     if got is None or not got[0].get("stack"):

@@ -81,10 +81,12 @@ snitch/
 │  │  ├─ check.py     check_types.py      # 주장 타입 ↔ 검증기 1:1 (9.5)
 │  │  ├─ emulate.py   handoff.py  prove.py
 │  │  ├─ bundles.py              # LLM 노드 입력(in.json) 조립 (10.2)
+│  │  ├─ views.py                # 위험한 호출이 아닌 관점 (9.3.1)
 │  │  └─ mark_rules.yaml
 │  ├─ ghidra/
 │  │  ├─ service.py  ops.py  mcp_server.py  run_script.py
 │  │  ├─ rpc.py                  # 코드 노드용 로컬 RPC 클라이언트/프로토콜 (8.3)
+│  │  ├─ loop_writes.py          # 반복문이 주소를 옮기며 쓰는 곳 (9.3.1)
 │  │  └─ stubs.py                # emulate용 외부 호출 스텁 (9.6)
 │  ├─ sandbox/
 │  │  ├─ base.py                 # Runner 인터페이스, Evidence (11.2)
@@ -501,6 +503,33 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
   - 입력에 닿아 보이는 호출을 올리거나 길이 검사가 있는 호출을 내리지는 않는다. 처음에는 그렇게 했으나(PR 11), 검사가 있어도 틀린 결함(pppd CVE-2020-8597, rsync CVE-2024-12084, formail CVE-2017-16844)이 뒤로 밀렸다.
 - 출력: `{sources:[{fn, site, rule, kind}], sinks:[{fn, site, rule, flow}], checks:[{fn, site, rule}], safe:[{…sink, why}]}`.
 
+### 9.3.1 관점 (`vh/nodes/views.py`, 2026-12-26)
+위의 표시는 "입력이 위험한 호출까지 이어지는가"라는 한 관점이다. 이름으로 찾을 호출이 없는 결함은 여기서 나오지 않는다. 다른 관점은 다음 셋으로 이루어지고, 입력에서 그곳까지의 경로와 이후 단계는 함께 쓴다.
+1. **찾는 법** (`FIND`): sink와 같은 모양에 `view`와 `spots`(의심 지점 목록)를 더한 항목을 `marks.sinks`에 넣는다.
+2. **자리** (`enumerate.views`): 관점마다 `max_paths`와 별도로 받는다. 관점끼리 서로 밀어내지 않는다. 0이면 찾지도 않는다.
+3. **질문** (`QUESTION`): reason의 `task.question`으로 간다. 후보만 늘리고 "이 호출이 위험한가"를 그대로 물으면 관점이 바뀌지 않기 때문이다.
+
+**메모리 쓰기 (`write`, CWE-787)**: 크기를 넘겨 쓸 수 있는 곳. 함수마다 한 항목이고, 가장 의심되는 지점이 `sink`가 된다.
+- **반복문 쓰기 (`vh/ghidra/loop_writes.py`, op `loop_writes`)**: 반복문 안의 STORE 가운데 주소가 직전 값에서 움직이는 것. 움직임은 상수여도, 계산한 길이여도 된다. 매번 메모리에서 새로 읽는 주소(연결 리스트)는 뺀다.
+- `limit`은 코드가 그 위치를 무엇과 비교하는지다. `none`: 비교가 없어 데이터가 끝나야 멈춤. `value`: 실행 중 계산한 값. `const`: 시작과 끝이 모두 상수이며 후보에서 뺀다. `while (n--)`는 0과 비교하지만 시작값이 상수가 아니므로 `value`다.
+- **스택 밖으로 읽기**: 길이가 상수가 아닌 `read` 계열이 힙, 전역, 필드에 쓰는 것. 스택 버퍼는 이미 sink다(`read_bounds.py`).
+- 위험도: 입력 바이트를 비교 없이 쓰면 0.9, 나머지는 0.5~0.6. **비교가 있다고 빼지 않는다.** 비교가 틀린 결함이 많다.
+- 놓치는 것: 위치를 메모리에 두고 한 번에 하나씩 쓰는 코드(반복이 함수 밖에 있음), 상수 비교가 틀린 반복문, 입력까지 경로가 없는 함수.
+- **실측 (LLM 없이, 후보에 드는지만)**: 규칙을 정할 때 보지 않은 프로그램의 공개 결함으로 쟀다. 기존 200개에는 아래 함수의 해당 쓰기가 하나도 없었다.
+
+| 프로그램 | 결함 | 자리 60 안의 순위 / 전체 |
+|---|---|---|
+| cpio 2.13 | CVE-2021-38185 | 5 / 27 |
+| sudo 1.8.31 (`sudoers.so`) | CVE-2021-3156 | 15 / 49 |
+| dnsmasq 2.76 | CVE-2020-25682 | 15 / 60 |
+| busybox 1.27.2 | CVE-2018-1000517 | 17 / 133 |
+| exim 4.89 | CVE-2018-6789 | 27 / 118 |
+| exim 4.91 | CVE-2019-15846 | 47 / 118 |
+| mutt 1.9.4 | CVE-2018-14352, CVE-2018-14359 | 81, 99 / 133: 자리 밖 |
+| nginx 1.18.0 | CVE-2021-23017 | 표시되지만 입력까지 경로가 없음 (실행 중 정해지는 함수 포인터) |
+
+  nginx의 결과를 본 뒤 "계산한 길이만큼 움직이는 쓰기"를 더했으므로, 그 수정에 대해 처음 보는 예는 cpio뿐이다. 나머지는 수정 전에도 같은 다섯이 60 안이었다. dhclient CVE-2018-5732도 60 안(53위)이지만 같은 함수의 `strcpy`가 이미 후보라 새로 열린 것으로 세지 않는다.
+
 ### 9.4 enumerate
 - **D-11 (경로 모양)**: 지시서의 "source를 포함하는 함수 → sink 호출 함수"를 두 모양으로 열거한다.
   - `down`: source 호출 함수 S에서 호출 엣지를 따라 sink 호출 함수 K까지 (S = K 포함).
@@ -583,7 +612,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 - 셈: 함수(전체/요약 있음/분석한 경로에 있음, thunk 제외), sink(전체/분석함), 경로(찾음/큐에 넣음/분석함), 간접 호출 수. `error`로 끝난 경로는 분석한 것으로 치지 않는다.
 - 분석하지 않은 sink마다 이유 하나: `error`(에이전트가 포기), `cut`(`max_paths`에 밀림), `limits`(닿지만 `max_depth` 초과), `far_input`(입력과 공통 호출자가 있지만 입력에서 `up_depth`보다 멀리 거슬러 올라가야 함), `uncalled`(추정 연결로도 부르는 곳이 없음: 죽은 코드이거나 실행 중에 정해지는 포인터), `no_input`(부르는 곳은 있지만 표시된 입력과 이어지지 않음).
 - 함수에 속하지 않은 코드(`functions.bytes_outside`, 목록은 `loose_code`)가 있으면 `complete`는 거짓이다(2026-12-26).
-- 전체 목록은 `runs/<id>/coverage.json`, 집계는 state의 `coverage`와 `vh next`/`vh status`의 요약에 나온다. **이름 규칙으로 표시된 sink만 센다**: 직접 짠 복사 루프처럼 mark가 모르는 위험은 `complete: true`여도 남아 있을 수 있다.
+- 전체 목록은 `runs/<id>/coverage.json`, 집계는 state의 `coverage`와 `vh next`/`vh status`의 요약에 나온다. **mark가 표시한 것만 센다**: 어느 관점도 모르는 위험은 `complete: true`여도 남아 있을 수 있다. 다른 관점(9.3.1)은 `views`에 따로 세고(전체/큐에 넣음/분석함), 못 본 곳이 있으면 `complete`는 거짓이다.
 - **실측 (2026-12-23, LLM 없이 코드 단계만, 큐에 든 경로를 모두 분석한다고 가정)**: wget은 sink 223개 중 102개(`cut` 73, `uncalled` 39, `limits` 9), nginx는 223개 중 40개(`uncalled` 169, `no_input` 14)만 경로에 든다. nginx의 손실은 대부분 함수 포인터 호출이다.
 - **함수 복구와 추정 연결 뒤**: nginx는 함수 889개를 복구해 sink가 386개로 늘었고 354개에 경로가 있다(그중 154개는 `max_paths`에 밀림). wget은 84개를 복구, sink 282개 중 276개에 경로(76개는 밀림). 추정은 과대 근사라 실제로는 불리지 않는 연결이 섞인다.
 
@@ -907,6 +936,7 @@ commit_retries = 2
 max_depth = 8
 up_depth = 2
 max_paths = 200
+views = { write = 60 }
 only_sink = ""
 weights = { risk = 0.35, exposure = 0.25, length = 0.25, nocheck = 0.15, flow = 0.15 }
 

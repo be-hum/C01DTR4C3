@@ -165,6 +165,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | 키 | 기본값 | 뜻 |
 |---|---|---|
 | `enumerate.max_paths` | 200 | 검사할 경로 수 상한 |
+| `enumerate.views` | `{ write = 60 }` | 위 상한과 별도로, 다른 관점이 더 검사할 경로 수. `write`는 함수 호출 없이 반복문이 직접 쓰거나 힙으로 바로 읽는 곳. 0이면 끔 |
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |

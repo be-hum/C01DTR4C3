@@ -17,6 +17,7 @@ from vh.jsonio import read_json, sha256_file
 from vh.kb import records, select, store
 from vh.nodes import dup_rules
 from vh.nodes.poc_rules import channel_rules
+from vh.nodes.views import QUESTION
 
 IN_SCHEMA = "snitch/in/v1"
 
@@ -192,8 +193,9 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
     if node == "summarize":
         return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
     if node == "reason":
-        return {"path": cur["path"], "related_records": select.related(layout, state),
-                "found_in_this_run": found_here(layout, state)}
+        question = QUESTION.get(cur["path"].get("view"))
+        return {"path": cur["path"], **({"question": question} if question else {}),
+                "related_records": select.related(layout, state), "found_in_this_run": found_here(layout, state)}
     if node == "dup_checker":
         # Search clues only, never host paths (SPEC 10.2). Clues from inside the binary only when they may be searched.
         path = cur["path"]
