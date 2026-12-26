@@ -6,6 +6,7 @@ Sinks whose arguments prove them harmless (safe_sinks.py) go to `safe` with the 
 around such a call is no wrapper either.
 Reads (sources with `buf_arg` and `len_arg`) are followed through functions of any size that pass both on unchanged,
 and a read into a stack buffer is a sink as well unless its length is a constant inside the frame (read_bounds.py).
+The arguments of main are a source without a call: its site is main's own address (`argv@<main>`).
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import yaml
 
 from vh.jsonio import read_json, write_json
 from vh.nodes.read_bounds import Spec, forwards, may_overflow, spec_of
-from vh.nodes.safe_sinks import NAMES, proved_safe
+from vh.nodes.safe_sinks import NAMES, PATH, constant_path, proved_safe
 
 RULES_FILE = Path(__file__).with_name("mark_rules.yaml")
 
@@ -28,7 +29,8 @@ def load_rules(path: Path = RULES_FILE) -> dict[str, Any]:
         for rule in raw.get(kind, []):
             for name in [rule["name"], *rule.get("aliases", [])]:
                 idx[kind][name] = (rule["name"], rule)
-    return {"index": idx, "exposure": raw["exposure"], "read_overflow": raw["read_overflow"], "raw": raw}
+    return {"index": idx, "exposure": raw["exposure"], "read_overflow": raw["read_overflow"], "entry": raw["entry"],
+            "raw": raw}
 
 
 def _site_entry(kind: str, e: dict[str, Any], rule_name: str, rule: dict[str, Any], via: str) -> dict[str, Any]:
@@ -38,6 +40,34 @@ def _site_entry(kind: str, e: dict[str, Any], rule_name: str, rule: dict[str, An
     elif kind == "sinks":
         d.update(cwe=rule["cwe"], risk=rule["risk"])
     return d
+
+
+def find_mains(program: dict[str, Any], callsite_args: Callable[[str], list[dict[str, Any]]] | None) -> list[str]:
+    """main of each program: by name, else what the start code hands to __libc_start_main, else the functions whose
+    address the start code takes (may include the init and fini functions of old C libraries)."""
+    ids = {f["id"] for f in program["functions"] if not f["is_thunk"]}
+    named = {f["id"] for f in program["functions"] if f["name"] == "main" and f["id"] in ids}
+    found = set(named)
+    have = {i.split("!")[0] for i in named}
+    for e in program["callgraph"]:
+        pid = e["caller"].split("!")[0]
+        if pid in have or e.get("callee_name") not in ("__libc_start_main", "__uClibc_main") or callsite_args is None:
+            continue
+        try:
+            first = callsite_args(e["site"])[0]
+        except Exception:  # noqa: BLE001 - unreadable start code: the next rule may still find main
+            continue
+        ref = first.get("addr") or (f"{pid}!{first['value']}" if first.get("origin") == "const" else None)
+        hit = next((i for i in ids if ref and i.split("!")[0] == pid
+                    and int(i.split("!")[1], 16) in (int(ref.split("!")[1], 16), int(ref.split("!")[1], 16) & ~1)), None)
+        if hit:
+            found.add(hit)
+            have.add(pid)
+    start = {f["id"] for f in program["functions"] if f["name"] in ("_start", "entry")}
+    for p in program.get("pointers", []):
+        if p["caller"] in start and p["via"] == "code" and p["callee"] in ids and p["caller"].split("!")[0] not in have:
+            found.add(p["callee"])
+    return sorted(found)
 
 
 def _reads(cg: list[dict[str, Any]], sources: dict[str, tuple[str, dict]],
@@ -104,6 +134,7 @@ def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
 
     # wrappers: small fn, exactly one source/sink call, an argument of that call is one of the fn's own params
     wrappers: dict[str, dict[str, tuple[str, dict]]] = {"sources": {}, "sinks": {}}
+    path_param: dict[str, int] = {}  # wrapper of a file sink -> its parameter that is the file name
     if callsite_args is not None:
         for _depth in (1, 2):  # wrappers of wrappers
             for kind in ("sources", "sinks"):
@@ -118,16 +149,32 @@ def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
                         args = callsite_args(inside[0]["site"])
                     except Exception:  # noqa: BLE001 - a wrapper we cannot inspect is simply not a wrapper
                         continue
+                    hit = inside[0]
+                    if "path_arg" in idx["sinks"].get(hit["rule"], ("", {}))[1] and kind == "sinks":
+                        at = (path_param[hit["callee"]],) if hit["callee"] in path_param else next(
+                            (PATH.get(e["callee_name"], ()) for e in imported if e["site"] == hit["site"]), ())
+                        named = [a.get("param_index") for a in args if a["index"] in at and a.get("origin") == "param"]
+                        if not named:  # its callers do not choose the file name
+                            continue
+                        if len(at) == 1 and named[0] is not None:
+                            path_param[fn] = named[0]
                     if any(a.get("origin") == "param" for a in args):
                         wrappers[kind][fn] = (inside[0]["rule"], next(
                             r for n, r in idx[kind].values() if n == inside[0]["rule"]))
+            ask = sorted({e["site"] for e in cg if e["callee"] in path_param and e["kind"] in ("direct", "cross_binary")})
+            facts = sink_facts(ask) if sink_facts is not None and ask else {}
             for kind in ("sources", "sinks"):
                 for e in cg:
                     w = wrappers[kind].get(e["callee"] or "")
                     if w and e["kind"] in ("direct", "cross_binary"):
-                        if any(x["site"] == e["site"] for x in out[kind]):
+                        if any(x["site"] == e["site"] for x in (*out[kind], *(safe if kind == "sinks" else ()))):
                             continue
                         entry = _site_entry(kind, e, w[0], w[1], f"wrapper:{e['callee']}")
+                        reason = constant_path((path_param[e["callee"]],), facts.get(e["site"])) \
+                            if kind == "sinks" and e["callee"] in path_param else None
+                        if reason:
+                            safe.append({**entry, "why": reason})
+                            continue
                         out[kind].append(entry)
                         hits[kind].setdefault(e["caller"], []).append(entry)
     passing: set[str] = set()
@@ -138,6 +185,8 @@ def mark(program: dict[str, Any], rules: dict[str, Any], wrapper_max_bytes: int,
                 site = c["edge"]["site"]
                 if (kind == "sources" or site in overflow) and not any(x["site"] == site for x in out[kind]):
                     out[kind].append(_site_entry(kind, c["edge"], c["rule"], rule, c["via"]))
+    out["sources"] += [{"fn": m, "site": m, "rule": rules["entry"]["name"], "callee": "main", "via": "entry",
+                        "kind": rules["entry"]["kind"]} for m in find_mains(program, callsite_args)]
     for kind in out:
         out[kind].sort(key=lambda x: (x["fn"], x["site"], x["rule"]))
     safe.sort(key=lambda x: (x["fn"], x["site"], x["rule"]))

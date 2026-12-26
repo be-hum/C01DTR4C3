@@ -24,6 +24,11 @@ Read the in.json given in the prompt:
 - `task.path`: `nodes` (function ids in call order), `names`, `source` (`recv@<call site>`), `sink` (`memcpy@<call site>`).
   A sink named like an input function (`read@<call site>`) is a read into a stack buffer whose length is not a
   harmless constant: the question is whether that length can exceed the buffer. Source and sink may then be the same call.
+  A source `argv@<address of main>` stands for the program's arguments. It was chosen only because no input call reaches
+  this sink: check first whether an argument, or any other input, really gets there.
+  A file sink (`open`, `fopen`, `unlink`, `rename`, ...) asks whether input can choose a file outside the intended folder
+  (CWE-22). Opening what the user of a command line tool names is its purpose, no defect. `repro` cannot show this
+  kind; use the claims `callsite_exists` and `arg_from_source` on the file name argument.
 - `task.path.guessed` (if any): calls on this path that go through a function pointer and were only guessed from an
   address in a table or register. First read both ends and decide whether that call can really happen with this input;
   if it cannot, answer `no_issue` and say why. Never claim `path_reachable` across such a call. When it does happen, say
@@ -100,7 +105,7 @@ Claims (exact args; there are no other types). State what holds; one that code c
 one refutes. If none fits your defect, leave `claims` out and hand in `repro`:
 - `callsite_exists` {caller, callee (name or id), site} — the call exists in that function
 - `buffer_size` {fn, buffer, size} — decompiler's local buffer size (see `frame_layout`)
-- `arg_from_source` {site, arg_index (0-based), source: "<api>@<call site>"} — data from that source call reaches the argument
+- `arg_from_source` {site, arg_index (0-based), source: "<api>@<call site>" or "argv@<main>"} — data from that source reaches the argument
 - `no_bound_check` {site, arg_index} — no comparison on that value dominates the call
 - `ret_distance` {fn, buffer, distance} — bytes from buffer start to saved return address (`frame_layout.to_ret`)
 - `fmt_nonconst` {site, fmt_index} — the format string argument is not a constant

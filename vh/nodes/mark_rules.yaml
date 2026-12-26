@@ -2,35 +2,53 @@
 # then propagated to small wrapper functions. Extend freely; enumerate ranks with `risk` and `exposure`.
 # Sources with buf_arg and len_arg (a list is multiplied) are also checked for lengths larger than the buffer; the _chk
 # variants that shift the arguments therefore have their own line.
+# `once`: reads a byte or an item per call, so one function often calls it many times; only its first call starts paths.
+# `path_arg`: the file name of a file sink. A constant name is dropped as safe (safe_sinks.py).
 sources:
   - { name: recv,      kind: network, buf_arg: 1, len_arg: 2, ret: length, aliases: [__recv_chk] }
   - { name: recvfrom,  kind: network, buf_arg: 1, len_arg: 2, ret: length, aliases: [__recvfrom_chk] }
-  - { name: recvmsg,   kind: network, ret: length }
-  - { name: read,      kind: file,    buf_arg: 1, len_arg: 2, ret: length, aliases: [__read_chk] }
+  - { name: recvmsg,   kind: network, ret: length, aliases: [recvmmsg] }
+  - { name: SSL_read,  kind: network, buf_arg: 1, len_arg: 2, ret: length }
+  - { name: readv,     kind: file,    ret: length }
+  - { name: read,      kind: file,    buf_arg: 1, len_arg: 2, ret: length, aliases: [__read_chk, pread, pread64, __pread_chk, __pread64_chk] }
   - { name: fread,     kind: file,    buf_arg: 0, len_arg: [1, 2], ret: length }
   - { name: __fread_chk, kind: file,  buf_arg: 0, len_arg: [2, 3], ret: length }
   - { name: fgets,     kind: file,    buf_arg: 0, len_arg: 1, ret: buffer }
   - { name: __fgets_chk, kind: file,  buf_arg: 0, len_arg: 2, ret: buffer }
-  - { name: getline,   kind: file,    buf_arg: 0, ret: length }
+  - { name: getline,   kind: file,    buf_arg: 0, ret: length, aliases: [getdelim, __getdelim] }
+  - { name: fgetc,     kind: file,    ret: value, once: true, aliases: [getc, _IO_getc, getc_unlocked, fgetc_unlocked] }
+  - { name: getchar,   kind: stdin,   ret: value, once: true, aliases: [getchar_unlocked] }
+  - { name: gets,      kind: stdin,   buf_arg: 0, ret: buffer, aliases: [__gets_chk] }
+  - { name: scanf,     kind: stdin,   once: true, aliases: [__isoc99_scanf, __isoc23_scanf] }
+  - { name: fscanf,    kind: file,    once: true, aliases: [__isoc99_fscanf, __isoc23_fscanf] }
   - { name: getenv,    kind: env,     ret: buffer, aliases: [secure_getenv] }
   - { name: nvram_get, kind: nvram,   ret: buffer, aliases: [nvram_safe_get, acosNvramConfig_get, nvram_bufget] }
   - { name: websGetVar, kind: network, ret: buffer, aliases: [webGetVar, httpGetEnv, get_cgi, cgi_get] }
+# main's own arguments: no call to match, so mark finds main itself. enumerate uses it only for sinks no other input reaches.
+entry: { name: argv, kind: argv }
 sinks:
-  - { name: gets,     cwe: [CWE-121, CWE-122], risk: 1.0, dst_arg: 0 }
+  - { name: gets,     cwe: [CWE-121, CWE-122], risk: 1.0, dst_arg: 0, aliases: [__gets_chk] }
   - { name: strcpy,   cwe: [CWE-121, CWE-122], risk: 0.9, dst_arg: 0, src_arg: 1, aliases: [__strcpy_chk, stpcpy] }
   - { name: strcat,   cwe: [CWE-121, CWE-122], risk: 0.9, dst_arg: 0, src_arg: 1, aliases: [__strcat_chk] }
   - { name: memcpy,   cwe: [CWE-121, CWE-122], risk: 0.8, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__memcpy_chk] }
   - { name: memmove,  cwe: [CWE-121, CWE-122], risk: 0.7, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__memmove_chk] }
   - { name: sprintf,  cwe: [CWE-121, CWE-134], risk: 0.8, dst_arg: 0, fmt_arg: 1, aliases: [__sprintf_chk] }
   - { name: vsprintf, cwe: [CWE-121, CWE-134], risk: 0.8, dst_arg: 0, fmt_arg: 1, aliases: [__vsprintf_chk] }
-  - { name: sscanf,   cwe: [CWE-121],          risk: 0.6, fmt_arg: 1, aliases: [scanf, fscanf, __isoc99_sscanf, __isoc99_scanf, __isoc99_fscanf] }
-  - { name: strncpy,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2 }
-  - { name: strncat,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2 }
+  - { name: sscanf,   cwe: [CWE-121],          risk: 0.6, fmt_arg: 1, aliases: [scanf, fscanf, __isoc99_sscanf, __isoc99_scanf, __isoc99_fscanf, __isoc23_sscanf, __isoc23_scanf, __isoc23_fscanf] }
+  - { name: strncpy,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__strncpy_chk] }
+  - { name: strncat,  cwe: [CWE-121, CWE-122], risk: 0.5, dst_arg: 0, src_arg: 1, len_arg: 2, aliases: [__strncat_chk] }
   - { name: snprintf, cwe: [CWE-134],          risk: 0.3, fmt_arg: 2, aliases: [__snprintf_chk, vsnprintf] }
-  - { name: printf,   cwe: [CWE-134],          risk: 0.3, fmt_arg: 0, aliases: [fprintf, syslog, __printf_chk, __fprintf_chk] }
+  - { name: printf,   cwe: [CWE-134],          risk: 0.3, fmt_arg: 0, aliases: [fprintf, syslog, __printf_chk, __fprintf_chk, __syslog_chk] }
   - { name: system,   cwe: [CWE-78],           risk: 1.0, cmd_arg: 0 }
   - { name: popen,    cwe: [CWE-78],           risk: 1.0, cmd_arg: 0 }
   - { name: execve,   cwe: [CWE-78],           risk: 0.9, cmd_arg: 0, aliases: [execv, execvp, execl, execlp, execle, doSystemCmd, twsystem] }
+  - { name: open,     cwe: [CWE-22],           risk: 0.5, path_arg: 0, aliases: [open64, __open_2, __open64_2, creat, creat64] }
+  - { name: openat,   cwe: [CWE-22],           risk: 0.5, path_arg: 1, aliases: [openat64, __openat_2, __openat64_2] }
+  - { name: fopen,    cwe: [CWE-22],           risk: 0.5, path_arg: 0, aliases: [fopen64, freopen, freopen64] }
+  - { name: unlink,   cwe: [CWE-22],           risk: 0.6, path_arg: 0, aliases: [remove, rmdir] }
+  - { name: unlinkat, cwe: [CWE-22],           risk: 0.6, path_arg: 1 }
+  - { name: rename,   cwe: [CWE-22],           risk: 0.6, path_arg: [0, 1], aliases: [link, symlink] }
+  - { name: mkdir,    cwe: [CWE-22],           risk: 0.4, path_arg: 0, aliases: [chmod, chown] }
 read_overflow: { cwe: [CWE-121], risk: 0.8 }  # a source whose length may exceed the stack buffer it fills
 checks:   # an intermediate check on the path lowers the rank (SPEC 9.4)
   - { name: strlen }

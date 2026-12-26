@@ -3,11 +3,13 @@
 Shapes:
 - down:   the function holding the source call reaches the sink function along call edges (or is it).
 - updown: a pivot reaches the source function within `up_depth` calls and the sink function too
-          (e.g. a handler calls read_packet() and later parse()); nodes = [S .. pivot .. K].
+          (e.g. a handler calls read_packet() and later parse()); nodes = [S .. pivot .. K]. The pivot may hold the
+          sink itself (the handler copies what read_packet() returned); then nodes = [S .. pivot].
 One path per (source site, sink site): the shortest (BFS over sorted edges), ties broken lexicographically.
 
 Sinks that no direct call chain reaches get at most one more path, over calls through function pointers guessed by
 ingest (`program["pointers"]`). Such a path lists them in `guessed` and ranks lower; nothing treats them as proven.
+main's arguments reach nearly everything by calls alone, so they too only give a path, one, to sinks no other input has.
 """
 from __future__ import annotations
 
@@ -63,6 +65,8 @@ def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, 
     for s in marks["sinks"]:
         sinks_by_fn[s["fn"]].append(s)
     check_fns = {c["fn"] for c in marks["checks"]}
+    wrapped = {(s["fn"], s["via"].partition(":")[2]) for s in marks["sources"] if s["via"].startswith("wrapper:")}
+    once: set[tuple[str, str]] = set()
 
     cands: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -77,6 +81,10 @@ def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, 
                           "alternates": alternates}
 
     for src in sorted(marks["sources"], key=lambda s: (s["fn"], s["site"])):
+        if rules["index"]["sources"].get(src["rule"], ("", {}))[1].get("once"):
+            if (src["fn"], src["rule"]) in once:
+                continue
+            once.add((src["fn"], src["rule"]))
         best, count = _bfs(adj, src["fn"], max_depth)
         for k, path in best.items():
             for snk in sinks_by_fn.get(k, []):
@@ -97,7 +105,9 @@ def _candidates(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, 
                 continue
             pb, pc = _bfs(adj, pivot, max_depth)
             for k, path in pb.items():
-                if k in chain:
+                # further down the chain is `down` of a nearer pivot; the pivot itself is new, unless its call of the
+                # reading function already is a source of its own
+                if k in chain and (k != pivot or (pivot, chain[1]) in wrapped):
                     continue
                 for snk in sinks_by_fn.get(k, []):
                     offer(src, snk, list(reversed(chain)) + path[1:], "updown", pivot, pc[k] - 1)
@@ -145,11 +155,26 @@ def _guessed(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any
     return list(best.values())
 
 
+def _from_args(program: dict[str, Any], marks: dict[str, Any], ecfg: dict[str, Any], rules: dict[str, Any],
+               have: set[str]) -> list[dict[str, Any]]:
+    """The best path from main's arguments for each sink without any other path."""
+    mine = {**marks, "sources": [s for s in marks["sources"] if s["kind"] == "argv"],
+            "sinks": [s for s in marks["sinks"] if f"{s['rule']}@{s['site']}" not in have]}
+    if not mine["sources"] or not mine["sinks"]:
+        return []
+    best: dict[str, dict[str, Any]] = {}
+    for p in sorted(_candidates(program, mine, ecfg, rules, _adjacency(program)), key=_order):
+        best.setdefault(p["sink"], p)
+    return [*best.values(), *_guessed(program, mine, ecfg, rules, set(best))]
+
+
 def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[str, Any],
                     rules: dict[str, Any]) -> list[dict[str, Any]]:
     ecfg = cfg["enumerate"]
-    out = _candidates(program, marks, ecfg, rules, _adjacency(program))
-    out += _guessed(program, marks, ecfg, rules, {p["sink"] for p in out})
+    calls = {**marks, "sources": [s for s in marks["sources"] if s["kind"] != "argv"]}
+    out = _candidates(program, calls, ecfg, rules, _adjacency(program))
+    out += _guessed(program, calls, ecfg, rules, {p["sink"] for p in out})
+    out += _from_args(program, marks, ecfg, rules, {p["sink"] for p in out})
     out.sort(key=_order)
     if only := ecfg.get("only_sink"):  # absent in runs made before the setting
         out = [p for p in out if p["sink"].endswith("@" + only)]
