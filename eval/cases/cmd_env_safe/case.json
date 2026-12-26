@@ -1,0 +1,23 @@
+{
+  "binary": "tests/fixtures/bin/cmd_env_safe",
+  "known": {
+    "source": "getenv@cmd_env_safe!0x4011f5",
+    "sink_site": "cmd_env_safe!0x4011dc",
+    "path": [
+      "cmd_env_safe!0x4011e3",
+      "cmd_env_safe!0x401146"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

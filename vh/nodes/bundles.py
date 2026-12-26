@@ -82,6 +82,7 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
         earlier("reason")
     elif node == "poc_writer":
         earlier("reason")
+        items = items[-1:]  # the hypothesis that got here; notes on refuted ones only lead away from it
         earlier("poc_writer")
     return [{"from": n, "attempt": k, "verified": False, "note": note} for n, k, note in items
             if note and any(note.get(x) for x in ("reasoning", "rejected", "open_questions"))]
@@ -141,6 +142,15 @@ def _program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
             "strings": list(dict.fromkeys(strings))[:120]}
 
 
+def _finding(ho: dict[str, Any]) -> dict[str, Any]:
+    """What poc_writer has to trigger, from the handoff: all of it in in.json, so nothing has to be looked up first."""
+    rep = ho.get("repro")
+    runs = (rep or {}).get("runs") or [{}]
+    return {"hypothesis": {k: v for k, v in (ho.get("hypothesis") or {}).items() if k != "explanation"},  # that is for the human
+            "claims_verified": ho.get("claims_verified") or [], "claims_open": ho.get("claims_open") or [],
+            "repro": {**{k: rep.get(k) for k in ("reproduced", "script", "faked")}, "events": runs[0].get("events")} if rep else None}
+
+
 def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any]) -> dict[str, Any]:
     cur = state.get("current") or {}
     t = state["target"]
@@ -165,9 +175,12 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any])
                 "strings": [x for x in _program_hints(layout, state)["strings"] if "/home/" not in x][:60]}
     if node == "poc_writer":
         ho = latest_out(layout, state["run_id"], cur["path_id"], "handoff")
-        runner = (read_json(ho)["body"].get("runner") if ho else None) or {}
+        found = read_json(ho)["body"] if ho else {}
+        prev = latest_out(layout, state["run_id"], cur["path_id"], "poc_writer")
+        runner = found.get("runner") or {}
         fixed = runner.get("fixed_launch")
-        return {"runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
+        return {"finding": _finding(found), **({"previous": read_json(prev)["body"]} if prev else {}),
+                "runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
                 "channel_rules": CHANNEL_RULES, "program_hints": _program_hints(layout, state),
                 **({"launch_note": f"launch is pinned by a human ({fixed}); yours is ignored"} if fixed else {})}
     if node == "recorder":

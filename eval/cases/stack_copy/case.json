@@ -1,0 +1,18 @@
+{
+  "binary": "tests/fixtures/bin/stack_copy",
+  "known": {
+    "source": "recv@stack_copy!0x401320",
+    "sink_site": "stack_copy!0x4012e8",
+    "path": [
+      "stack_copy!0x4012f6",
+      "stack_copy!0x4012a1"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified",
+    "emulate": "local_trigger",
+    "prove": "confirmed"
+  }
+}

@@ -242,7 +242,7 @@ emulate(9.6)는 이 구조로만 초기 상태를 만든다. 자유 텍스트를
 | 받는 노드 | 받는 메모 |
 |---|---|
 | reason | 경로 함수들의 summarize 메모(요약과 함께 `kb/fn_summaries/`에 저장해 재사용 때도 전달), 같은 경로의 이전 reason 시도 |
-| poc_writer | 같은 경로의 모든 reason 시도, 이전 poc_writer 시도 |
+| poc_writer | 같은 경로의 마지막 reason 시도(기각된 가설의 메모는 보내지 않는다), 이전 poc_writer 시도 |
 | dup_checker | **없음** — 외부 검색을 하므로 추론 내용이 검색어로 새는 것을 막는다 |
 | recorder | 없음(모든 봉투를 입력으로 받으므로 원본에서 본다) |
 
@@ -319,6 +319,7 @@ class Edge:
 
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
 - poc_writer는 `proves`(`hypothesis` | `other`)를 반드시 적고, `other`면 `other_defect {cwe, defect_site, summary, explanation}`를 적는다. LLM의 신고이므로 거짓이거나 빠뜨리면 코드가 알 수 없다. 관문 2가 PoC 설명을 보여 준다.
+- **변경 (2026-12-26, 사용자 요청)**: poc_writer는 handoff의 결함만 트리거한다. `proves`는 `hypothesis`만 받고 `other_defect`가 있으면 commit이 거부한다. 다른 결함을 보게 되면 `note.open_questions`에만 적는다. 스키마의 `other`와 E38·E39는 이전 run을 읽기 위해 남긴다.
 - 기록은 둘이다. `<run>-<path>.json`은 증명한 버그, `<run>-<path>-hypothesis.json`은 원래 가설(실험실에서 재현됐으면 `crash_only`, 아니면 `failed`).
 - reason은 `task.found_in_this_run`으로 이 run에서 이미 다룬 버그를 받는다. 주소가 다르게 적힌 같은 버그는 코드가 못 걸러낸다.
 - reason이 `product {name, version}`을 적으면 코드가 프로그램 파일에 그 글자가 있는지 보고, 있을 때만 dup_checker의 검색어로 허용한다. 사용자가 준 제품 이름이 우선이다.
@@ -597,7 +598,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 | summarize | 대상 함수 ID ≤ 8개(경로 순서), 각 `fn_hash`, 같은 바이너리의 기존 요약(경로 이웃 함수만), out 경로, `inputs` 목록 |
 | reason | 경로(`nodes, source, sink, shape, pivot`), 경로 위 함수 요약, `feedback`(있으면), 관련 기록 ≤ 5(12.3), 허용 주장 타입 목록과 각 args 예시, 이전 시도 out(있으면) |
 | dup_checker | handoff 요지, 벤더·제품·버전·프로그램 이름, `search`(13.4의 모드와 허용 이름). 함수·sink 이름과 문자열 단서는 `open`일 때만. `feedback`은 주지 않는다. **로컬 경로·사용자명은 vh가 빼고 넣는다** |
-| poc_writer | handoff, 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시) |
+| poc_writer | `finding`(handoff의 가설·주장·재현 스크립트), 재시도면 `previous`(이전 body), 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시) |
 | recorder | 해당 경로의 모든 봉투 경로 목록, vh가 복사한 최종 등급, 코드가 정한 `ended`(끝난 이유)와 `kb_key` |
 
 에이전트 호출 프롬프트는 "`<in.json 경로>`를 읽고 `<out.json 경로>`에 쓴 뒤 경로 한 줄만 답하라" 한 줄이다(Orchestrator 문맥 절약).
@@ -748,6 +749,8 @@ else:                                                -> failed
 에뮬레이션과 증명이 모자란 부분을 코드 규칙으로 메우지 않고, **LLM에게 자유로운 실행 환경을 주고 활용법은 LLM이 정한다.** 남기는 제한은 세 가지뿐이다: 판정을 속일 수 있는 것, 정보가 새는 것, 컴퓨터를 해치는 것.
 - **도구 (reason, poc_writer)**: MCP 서버 `lab`(stdio, `vh/lab/server.py`)의 `sh`와 `request`. `vh`가 그 에이전트를 기다리는 동안에만 동작한다. ELF만 지원한다. 같은 경로의 두 에이전트는 `/lab`을 함께 쓴다.
 - **`sh(command, timeout_s, fresh)`**: bubblewrap 안의 기계 한 대에서 bash 명령을 실행한다. 기계는 명령 사이에도 켜져 있어(`vh/lab/agent.py`) 서버, tmux, gdb 세션이 이어진다. `fresh`면 새로 시작하고 `/lab`만 남는다. 네임스페이스를 모두 분리하고(loopback뿐) 호스트는 `/usr`만 읽기 전용으로 보인다. 안에서는 root이고 1024 아래 포트, chroot, 기본 `/etc`(사용자, 호스트 이름)를 쓸 수 있다. `CAP_SYS_ADMIN`은 없다(읽기 전용 연결을 풀 수 있다). 표식 디렉토리, `runs/`, `kb/`는 없다. 제한: 명령 하나 600초, 파일 하나 4GiB, 프로세스당 데이터 8GiB. 디스크 전체 사용량은 제한하지 않는다.
+- **`try_poc()`** (poc_writer만, 2026-12-26, `vh/lab/trial.py`): 써 둔 out 파일을 commit과 같은 검사, prove와 같은 샌드박스와 `judge`로 실행해 결과를 돌려준다. 첫 공격 실행에서 표식도 위험한 손상도 없으면 거기서 멈춘다. 판정으로 쓰이지 않는다: 제출한 PoC는 prove가 새 nonce로 다시 실행한다. 관문 1 승인 뒤에만 부를 수 있다. 기록은 시도 폴더의 `try<n>/`.
+- **poc_writer의 호출 상한**: 시도마다 `sh`와 `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
 - **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
 - **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
@@ -893,6 +896,7 @@ max_timeout_s = 600
 max_out = 20000
 fetch = true
 repro_timeout_s = 180
+poc_calls = 30
 
 [prove]
 boot_timeout_s = 20
@@ -936,6 +940,8 @@ run_timeout_s = 30
 - `eval/cases/<case_id>/case.json` (지§11 형식, 주소는 D-04).
 - 단계별 채점: `in_queue(rank)`, `reason_hypothesis`, `check`, `emulate`, `prove` 각각 `pass|fail|skip(앞 단계 실패)`. 리포트는 `eval/reports/<at>.json`과 표 형태 텍스트. 실패 열이 "처음 실패한 노드"를 바로 보여 준다.
 - (M7 구현) **읽기 전용 채점기**다. vh는 LLM을 부르지 않고 관문은 사람만 열므로, run을 시작하지 않고 이미 있는 run을 바이너리 해시로 찾아 채점한다. 기준은 가장 최근 run, 이전 run은 `earlier`에 요약. 위 세 값 외에 `wait`(아직 안 감), `n/a`(안전 경로가 올바르게 끝남), `info`(expect에 없는 단계의 값)를 쓴다. `first_fail`은 채점 단계가 아닌 노드(summarize, poc_writer 등)가 포기한 경우에도 그 이름을 적는다. `expect`에 `reason`을 추가했고 값은 배열도 된다. 등록 절차는 `docs/eval-cases.md`.
+- `check`의 값은 산출물의 `all_verified`가 아니라 run이 실제로 탄 전이로 정한다. E12면 `verified`, E13·E14·E36이면 `mismatch`다. `unverifiable`이 섞여도 틀린 주장이 없고 `verified`가 하나 이상이면 E12이므로 `verified`로 채점한다(7.2, 9.5).
+- check가 `mismatch`이거나 emulate가 `no_trigger`여도 vh가 재현한 결함이면 경로가 끝나지 않고 handoff로 간다(E36, E37). 이때 채점도 뒤 단계까지 이어 간다. 안전 사례(`expect`의 마지막 단계가 `no_issue`, `mismatch`, `no_trigger`로만 된 사례)가 이렇게 handoff에 가면 실패이고 `first_fail`은 `handoff`다.
 - 픽스처 case 5개는 M7에서 등록. 실제 사례 디렉토리는 **빈 자리(README만)**로 둔다(지§11).
 
 ---

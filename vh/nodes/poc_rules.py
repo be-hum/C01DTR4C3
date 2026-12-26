@@ -30,11 +30,10 @@ def errors(body: dict[str, Any], runner: dict[str, Any]) -> list[str]:
         allowed = runner.get("marker_addrs") or []
         if body["marker"]["addr"] not in allowed:
             errs.append(f"marker/addr: must be one of the handoff addresses {allowed}")
-    if body.get("proves") not in ("hypothesis", "other"):
-        errs.append('proves: required, "hypothesis" when trigger uses the defect in the handoff, "other" when it uses a '
-                    "different one (then describe that one in other_defect: cwe, defect_site, summary, explanation)")
-    if (body.get("proves") == "other") != ("other_defect" in body):
-        errs.append('other_defect: required when proves is "other", and only then')
+    # The schema still knows "other" / other_defect: runs from before 2026-12-26 hold such outputs.
+    if body.get("proves") != "hypothesis" or "other_defect" in body:
+        errs.append('proves: must be "hypothesis", without other_defect: trigger has to use the defect in task.finding, not '
+                    "another one (mention another one in note.open_questions)")
     for kind in ("trigger", "benign"):
         code = body[kind]["code"]
         try:
