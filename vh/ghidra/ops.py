@@ -266,8 +266,9 @@ def classify_varnode(P: Programs, pid: str, high: Any, vn: Any, depth: int = 6) 
             return {"origin": "load", "ptr": classify_varnode(P, pid, high, d.getInput(1), depth - 1)}
         if m in _EXPR:
             ins = [d.getInput(i) for i in range(d.getNumInputs())]
+            # cut to 4 before following them: a big state machine merges a hundred values, and each merge multiplies
             return {"origin": "expr", "op": m,
-                    "from": [classify_varnode(P, pid, high, x, depth - 1) for x in ins if not x.isConstant()][:4],
+                    "from": [classify_varnode(P, pid, high, x, depth - 1) for x in [x for x in ins if not x.isConstant()][:4]],
                     "consts": [f"0x{x.getOffset():x}" for x in ins if x.isConstant()][:4]}
         return {"origin": "unknown", "detail": m}
     return {"origin": "unknown", "detail": "depth"}
