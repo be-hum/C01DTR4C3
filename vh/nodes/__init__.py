@@ -58,3 +58,10 @@ def prepare_agent(layout: Layout, state: dict[str, Any], cfg: dict[str, Any], no
         from vh.ghidra import manage
 
         manage.ensure_for_run(layout, state, cfg)
+    if node == "poc_writer":
+        from vh.nodes.prove import uses_docker
+
+        if uses_docker(cfg):  # a missing Docker or image shows now, not after the agent's work
+            from vh.sandbox import docker
+
+            docker.contents()

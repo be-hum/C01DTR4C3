@@ -18,6 +18,8 @@ from vh.graph.runner import run_config
 from vh.graph.state import Layout, active_run, find_root, load
 from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir
 from vh.nodes.handoff import sandbox_path
+from vh.nodes.prove import uses_docker
+from vh.sandbox import docker
 
 AGENTS = {"reason", "poc_writer"}
 _machine: Machine | None = None
@@ -34,16 +36,17 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
     p = s.get("pending") or {}
     if s.get("status") != "awaiting_agent" or p.get("agent") not in AGENTS:
         raise NoLab("vh is not waiting for an agent that has a lab")
-    box = box_for(layout, s)
-    return box, s["target"], settings(run_config(layout, rid)), layout.abs(p["dir"])
+    cfg = run_config(layout, rid)
+    box = box_for(layout, s, docker.DockerBox if p["agent"] == "poc_writer" and uses_docker(cfg) else Box)
+    return box, s["target"], settings(cfg), layout.abs(p["dir"])
 
 
 def settings(cfg: dict[str, Any]) -> dict[str, Any]:
     return {**config.DEFAULTS["lab"], **cfg.get("lab", {})}  # a run made before the lab existed has no such section
 
 
-def box_for(layout: Layout, s: dict[str, Any]) -> Box:
-    """The lab of the current path. reason and poc_writer share it."""
+def box_for(layout: Layout, s: dict[str, Any], kind: type[Box] = Box) -> Box:
+    """The lab of the current path. reason and poc_writer share its folder /lab."""
     t, rid = s["target"], s["run_id"]
     if t["format"] != "elf":
         raise NoLab(f"no lab for format {t['format']}")
@@ -52,7 +55,7 @@ def box_for(layout: Layout, s: dict[str, Any]) -> Box:
     files = () if root else tuple((str(Path(x["path"]).resolve()), sandbox_path(t, x).removeprefix("/target/"))
                                   for x in t["programs"])
     pkgs = shared_dir(layout.work.resolve(), main)
-    return Box(files, str(Path(root).resolve()) if root else None, sandbox_path(t, main),
+    return kind(files, str(Path(root).resolve()) if root else None, sandbox_path(t, main),
                pkgs.parent / f"{rid}-{s['current']['path_id']}", pkgs)
 
 
@@ -98,7 +101,7 @@ def do_sh(layout: Layout, command: str, timeout_s: int = 60, fresh: bool = False
     t0 = time.monotonic()
     if _machine is None or fresh or _machine.box != box or not _machine.alive():
         close()
-        _machine = Machine(box)
+        _machine = docker.DockerMachine(box) if isinstance(box, docker.DockerBox) else Machine(box)
     r = _machine.run(command, max(1, min(int(timeout_s), cfg["max_timeout_s"])), cfg["max_out"])
     _log(d, tool="sh", command=command, exit=r["exit"], seconds=round(time.monotonic() - t0, 1), output=r["output"][-2000:])
     return {**r, **_left(cfg, d)}
@@ -132,7 +135,9 @@ def do_request(layout: Layout, what: str, why: str) -> dict[str, Any]:
         args = ["package", name, arch or DEB_ARCH.get(t["arch"], t["arch"])]
     fetcher = Path(__file__).resolve().parents[2] / "infra" / "lab_fetch.py"
     try:
-        p = subprocess.run([sys.executable, "-I", str(fetcher), *args, str(box.pkgs)], capture_output=True, text=True,
+        cmd = (docker.fetch_command(fetcher, args, box.pkgs) if isinstance(box, docker.DockerBox)
+               else [sys.executable, "-I", str(fetcher), *args, str(box.pkgs)])
+        p = subprocess.run(cmd, capture_output=True, text=True,
                            timeout=1200, stdin=subprocess.DEVNULL)
         r = json.loads(p.stdout)
     except (subprocess.TimeoutExpired, ValueError) as exc:
@@ -151,7 +156,7 @@ def main() -> None:
     def answer(f: Any, *a: Any) -> str:
         try:
             return json.dumps(f(layout, *a), ensure_ascii=False)
-        except NoLab as exc:
+        except (NoLab, docker.DockerUnavailable) as exc:
             return json.dumps({"error": str(exc)})
 
     @mcp.tool()
@@ -159,7 +164,7 @@ def main() -> None:
         """Run a bash command in the lab, an isolated machine without network that holds the target.
         $TARGET is the program, /lab your folder, /pkgs what you requested, $LAB_LIBS the library folders in it
         (`LD_LIBRARY_PATH=$LAB_LIBS $TARGET ...`). gdb, gdb-multiarch, qemu-<arch>, strace, ltrace, gcc, python3 and tmux are
-        there; you are root. The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
+        there; you are root (poc-writer: an ordinary user, as in the proof). The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
         go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
         background."""
         return answer(do_sh, command, timeout_s, fresh)

@@ -40,7 +40,8 @@ DEFAULTS: dict[str, Any] = {
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
             # sh and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
             "poc_calls": 30},
-    "prove": {"boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},
+    # backend: "docker" (one fixed image for all of the PoC stage, SPEC 11.9) or "bwrap" (the tools of this computer)
+    "prove": {"backend": "docker", "boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},
     "state": {"lock_timeout_s": 10},
 }
 
