@@ -1,0 +1,23 @@
+{
+  "binary": "tests/fixtures/bin/stack_copy_safe",
+  "known": {
+    "source": "recv@stack_copy_safe!0x40132d",
+    "sink_site": "stack_copy_safe!0x4012f5",
+    "path": [
+      "stack_copy_safe!0x401303",
+      "stack_copy_safe!0x4012a1"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": [
+      "no_issue",
+      "hypothesis"
+    ],
+    "check": [
+      "verified",
+      "mismatch"
+    ],
+    "emulate": "no_trigger"
+  }
+}

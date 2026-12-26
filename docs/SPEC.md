@@ -944,6 +944,8 @@ run_timeout_s = 30
 - `eval/cases/<case_id>/case.json` (지§11 형식, 주소는 D-04).
 - 단계별 채점: `in_queue(rank)`, `reason_hypothesis`, `check`, `emulate`, `prove` 각각 `pass|fail|skip(앞 단계 실패)`. 리포트는 `eval/reports/<at>.json`과 표 형태 텍스트. 실패 열이 "처음 실패한 노드"를 바로 보여 준다.
 - (M7 구현) **읽기 전용 채점기**다. vh는 LLM을 부르지 않고 관문은 사람만 열므로, run을 시작하지 않고 이미 있는 run을 바이너리 해시로 찾아 채점한다. 기준은 가장 최근 run, 이전 run은 `earlier`에 요약. 위 세 값 외에 `wait`(아직 안 감), `n/a`(안전 경로가 올바르게 끝남), `info`(expect에 없는 단계의 값)를 쓴다. `first_fail`은 채점 단계가 아닌 노드(summarize, poc_writer 등)가 포기한 경우에도 그 이름을 적는다. `expect`에 `reason`을 추가했고 값은 배열도 된다. 등록 절차는 `docs/eval-cases.md`.
+- `check`의 값은 산출물의 `all_verified`가 아니라 run이 실제로 탄 전이로 정한다. E12면 `verified`, E13·E14·E36이면 `mismatch`다. `unverifiable`이 섞여도 틀린 주장이 없고 `verified`가 하나 이상이면 E12이므로 `verified`로 채점한다(7.2, 9.5).
+- check가 `mismatch`이거나 emulate가 `no_trigger`여도 vh가 재현한 결함이면 경로가 끝나지 않고 handoff로 간다(E36, E37). 이때 채점도 뒤 단계까지 이어 간다. 안전 사례(`expect`의 마지막 단계가 `no_issue`, `mismatch`, `no_trigger`로만 된 사례)가 이렇게 handoff에 가면 실패이고 `first_fail`은 `handoff`다.
 - 픽스처 case 5개는 M7에서 등록. 실제 사례 디렉토리는 **빈 자리(README만)**로 둔다(지§11).
 
 ---

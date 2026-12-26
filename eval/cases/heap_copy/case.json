@@ -1,0 +1,21 @@
+{
+  "binary": "tests/fixtures/bin/heap_copy",
+  "known": {
+    "source": "recv@heap_copy!0x401381",
+    "sink_site": "heap_copy!0x401316",
+    "path": [
+      "heap_copy!0x401360",
+      "heap_copy!0x4012c1"
+    ]
+  },
+  "expect": {
+    "in_queue": true,
+    "reason": "hypothesis",
+    "check": "verified",
+    "emulate": "local_trigger",
+    "prove": [
+      "confirmed",
+      "danger_possible"
+    ]
+  }
+}
