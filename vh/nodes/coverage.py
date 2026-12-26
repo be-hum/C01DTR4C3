@@ -17,8 +17,9 @@ REASONS = {
     "error": "a path was queued but the agents gave up on it (invalid output)",
     "cut": "a path exists but fell below enumerate.max_paths",
     "limits": "input can reach it, but only on a path longer than enumerate.max_depth",
+    "far_input": "shares a caller with an input, but more than enumerate.up_depth calls above that input",
     "uncalled": "no caller found, not even a guessed function pointer: dead code, or a pointer set at run time",
-    "no_input": "its callers are known, but none of them is reached from a marked input",
+    "no_input": "its callers are known, but none of them has anything to do with a marked input",
 }
 STARTUP = {"main", "_start", "entry", "_init", "_fini", "init", "fini"}
 
@@ -65,6 +66,7 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
     # same two shapes as enumerate: below the input function, or below a caller of it within up_depth
     starts = _reach(radj, {s["fn"] for s in marks["sources"]}, int(cfg["enumerate"]["up_depth"]))
     reachable = _reach(adj, starts)
+    shares_caller = _reach(adj, _reach(radj, {s["fn"] for s in marks["sources"]}))
 
     def why(s: dict[str, Any]) -> str:
         if s["site"] in queued:
@@ -73,6 +75,8 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
             return "cut"
         if s["fn"] in reachable:
             return "limits"
+        if s["fn"] in shares_caller:
+            return "far_input"
         roots = [f for f in _reach(radj, [s["fn"]]) if not radj.get(f)]
         return "uncalled" if any(names.get(f) not in STARTUP for f in roots) else "no_input"
 

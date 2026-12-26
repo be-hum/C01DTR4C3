@@ -8,6 +8,7 @@ from typing import Any
 
 from vh.jsonio import read_json
 from vh.nodes import bundles
+from vh.sandbox.marker import FILE_CWE
 
 
 class InitError(ValueError):
@@ -83,6 +84,8 @@ def run(ctx: Any) -> dict[str, Any]:
                         timeout_s=float(e["timeout_s"]), max_unstubbed=int(e["max_unstubbed"]))
     except RpcError as exc:
         return {"result": "not_emulatable", "why": str(exc)[:500], "observed": [], "stop": None}
+    if res["result"] == "no_trigger" and hyp.get("cwe") in FILE_CWE:  # it watches memory and commands, not file names
+        res = {**res, "result": "not_emulatable", "why": "the emulation cannot show which file is opened or changed"}
     if init.get("globals"):  # memory reason assumed: a trigger then holds only under that assumption
         res["assumed_globals"] = [g["addr"] for g in init["globals"]]
     return {**res, "entry": entry, "init": init, "reason_out": ctx.layout.rel(reason_out)}

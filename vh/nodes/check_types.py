@@ -121,6 +121,9 @@ def _source_targets(cx: Ctx, source: str) -> tuple[set[tuple], list[str]]:
     """Calls the source names. Paths name a source after its rule (`read@<site>`), also where the call goes to
     `__read_chk` or to a wrapper, so mark's own labels count as well as the callee's name."""
     name, _, site = source.partition("@")
+    mains = [s for n, s in sorted(cx.labels) if n == name == "argv" and (not site or s == site)]
+    if mains:  # main's own second parameter: there is no call to look for
+        return {("param_top", m, 1) for m in mains}, mains
     entries = [e for e in cx.callgraph if (e["callee_name"] == name or (name, e["site"]) in cx.labels)
                and (not site or e["site"] == site)]
     targets: set[tuple] = set()
@@ -155,7 +158,8 @@ def v_arg_from_source(a: dict, cx: Ctx) -> dict:
         incomplete |= not sl["complete"]
         for r in sl["reaches"]:
             key = ("call_ret", r.get("site")) if r["kind"] == "call_ret" else \
-                  ("stack_local", r["fn"], r.get("offset")) if r["kind"] == "stack_local" else None
+                  ("stack_local", r["fn"], r.get("offset")) if r["kind"] == "stack_local" else \
+                  ("param_top", r["fn"], r.get("index")) if r["kind"] == "param_top" else None
             if key in targets:
                 return _ok(actual={"via": sorted({s for s, _ in seen})})
             reached.append({k: r[k] for k in ("kind", "fn", "offset", "callee", "site", "addr", "index") if k in r})

@@ -481,8 +481,11 @@ checks:   # 경로 위 '중간 검사' 탐지용
 exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4 }
 ```
 - 임포트 기반: 임포트 이름(별칭 포함)과 일치하는 외부 함수를 부르는 호출 지점.
+- **실행 인자 (2026-12-26)**: `main`의 인자는 호출이 없는 source다. site는 `main`의 주소이고 `argv@<main>`으로 적는다. `main`은 이름, `__libc_start_main`의 첫 인자, 시작 코드가 주소를 쓰는 함수 순으로 찾는다. 마지막 방법에는 옛 C 라이브러리의 init·fini 함수가 섞일 수 있다.
+- **파일 sink (CWE-22, 2026-12-26)**: `open`, `fopen`, `unlink`, `rename` 등. `path_arg`가 파일 이름 인자의 위치다. 이름이 상수면 `safe`로 보낸다. 래퍼는 파일 이름을 매개변수로 받을 때만 인정하고, 그 래퍼를 상수 이름으로 부르는 호출도 `safe`다.
+- `once: true`(`getc`, `scanf` 등): 한 함수가 여러 번 부르는 입력이라 함수마다 첫 호출만 경로의 출발점으로 쓴다.
 - 래퍼 탐지(stripped 대비): 크기 ≤ `wrapper_max_bytes`이고 내부에서 source/sink를 정확히 하나 호출하며 자기 파라미터를 그 인자로 그대로 넘기는 함수를 같은 규칙의 래퍼로 표시(`via: wrapper`). 래퍼의 래퍼는 깊이 2까지.
-- **안전한 sink 제외 (`vh/nodes/safe_sinks.py`, 2026-12-23, `mark.drop_safe`)**: 읽기 전용 메모리의 상수 인자만으로 표시된 약점이 불가능함이 증명되는 호출은 `sinks` 대신 이유와 함께 `safe`에 적는다. 대상: `%n` 없는 상수 포맷의 printf 계열, 크기가 객체 크기 이하인 `__snprintf_chk`, 고정 크기 변환만 있는 scanf 계열, 절대 경로로 시작하는 상수 명령. 복사 함수는 제외하지 않는다: 디컴파일러의 스택 변수 크기가 실제 버퍼보다 클 수 있다(f6에서 64 → 76).
+- **안전한 sink 제외 (`vh/nodes/safe_sinks.py`, 2026-12-23, `mark.drop_safe`)**: 읽기 전용 메모리의 상수 인자만으로 표시된 약점이 불가능함이 증명되는 호출은 `sinks` 대신 이유와 함께 `safe`에 적는다. 대상: `%n` 없는 상수 포맷의 printf 계열, 크기가 객체 크기 이하인 `__snprintf_chk`, 고정 크기 변환만 있는 scanf 계열, 절대 경로로 시작하는 상수 명령, 상수 파일 이름. 복사 함수는 제외하지 않는다: 디컴파일러의 스택 변수 크기가 실제 버퍼보다 클 수 있다(f6에서 64 → 76).
 - **버퍼보다 큰 읽기 (`vh/nodes/read_bounds.py`, 2026-12-23)**: `recv(fd, buf, n)`은 복사 함수 없이도 넘친다. source 규칙의 `buf_arg`·`len_arg`(목록이면 곱)로 판정한다.
   - 버퍼와 길이 매개변수를 둘 다 그대로 넘기는 함수는 크기와 다른 호출 수에 상관없이 source 래퍼다(깊이 2, 인자 순서가 바뀌어도 추적).
   - 스택 버퍼로 읽고 길이가 상수가 아니면 그 호출을 `read_overflow` 규칙(CWE-121)의 sink로도 표시한다. 상수 길이는 호출자 프레임까지 넘을 때만 표시한다: 디컴파일러가 버퍼를 작은 변수들로 쪼개므로 변수 크기와는 비교할 수 없다.
@@ -492,9 +495,10 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
 ### 9.4 enumerate
 - **D-11 (경로 모양)**: 지시서의 "source를 포함하는 함수 → sink 호출 함수"를 두 모양으로 열거한다.
   - `down`: source 호출 함수 S에서 호출 엣지를 따라 sink 호출 함수 K까지 (S = K 포함).
-  - `updown`: 공통 호출자 A가 S를 (깊이 ≤ `up_depth`, 기본 2) 거쳐 부르고, 다시 K를 부르는 경우. `nodes = [S, …, A, …, K]`, 별도 필드 `pivot = A`. (흔한 형태: 핸들러가 `read_packet()` 래퍼를 부른 뒤 `parse()`를 부름.)
+  - `updown`: 공통 호출자 A가 S를 (깊이 ≤ `up_depth`, 기본 2) 거쳐 부르고, 다시 K를 부르는 경우. `nodes = [S, …, A, …, K]`, 별도 필드 `pivot = A`. (흔한 형태: 핸들러가 `read_packet()` 래퍼를 부른 뒤 `parse()`를 부름.) A 자신이 sink를 가져도 된다(`nodes = [S, …, A]`, 2026-12-26 수정). A가 S를 부르는 호출이 이미 래퍼 source이면 같은 경로가 되므로 만들지 않는다.
   - 총 길이 ≤ `max_depth`(기본 8), 단순 경로만(사이클 금지), 경로 수 상한 `max_paths`(기본 200).
 - **추정 경로 (2026-12-23)**: 직접 호출로 닿지 않는 sink마다 `pointers`를 더한 그래프에서 가장 좋은 경로 하나만 추가한다. 추정한 호출은 경로의 `guessed`에 적고, 하나마다 점수에 `guess_factor`(0.6)를 곱한다. reason 지침과 gate1/gate2의 review.md에 추정임을 알린다.
+- **실행 인자 경로 (2026-12-26)**: `main`에서는 거의 모든 함수에 닿으므로, `argv`는 다른 경로가 하나도 없는 sink에만 가장 좋은 경로 하나를 준다(직접 호출이 먼저, 없으면 추정 연결).
 - 경로가 `max_paths`를 넘으면 sink마다 가장 좋은 경로 하나씩을 먼저 남긴다.
 - `only_sink`(기본 빈 값, 평가용): 이 호출 주소에서 끝나는 경로만 남긴다. 답을 아는 결함 하나를 `max_paths = 1`로 싸게 측정할 때 쓴다. 그런 경로가 없으면 오류로 멈춘다. 에이전트에게는 알리지 않고, coverage는 나머지를 `cut`으로 센다.
 - **순위 (결정적)**:
@@ -523,6 +527,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 | `fmt_nonconst` | `site, fmt_index` | `callsite_args(site)[fmt_index].origin != const` |
 | `path_reachable` | `from, to` | `callgraph`에서 `from → to` 경로 존재(깊이 상한) |
 
+- `arg_from_source`의 source가 `argv@<main>`이면 슬라이스가 `main`의 두 번째 매개변수에 닿는지 본다.
 - 결과: `verified | mismatch(actual) | unverifiable(why)`. `mismatch`만 기각 사유다. `unverifiable`은 등급을 낮춘다(2026-12-24, 7.2). 맞는 주장 타입이 없으면 주장 없이 `repro`만 낼 수 있다.
 - 피드백(`current.feedback`)은 `{from:"check", items:[{claim_id, result, actual, why}]}` 형태로, 다음 reason의 in.json에 들어간다.
 - 골든 테스트: 픽스처마다 (주장 → 기대 판정) 표를 `tests/golden/check_*.json`에 두고 고정. "일부러 틀린 주장"(크기·주소·인자 번호 어긋남)도 여기 들어간다(M2 완료 기준).
@@ -545,6 +550,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
   - `no_trigger`: 함수가 보초 리턴 주소로 정상 복귀했거나 스텝 상한 내 종료. 증거로 마지막 분기 주소들과 그 조건값을 남김 → reason 피드백.
   - `not_emulatable`: 초기화 불가(필요 필드 누락), 결함 지점의 호출이 프로그램·에뮬레이션 메모리가 아닌 주소에 씀(초기 상태가 정하지 않은 포인터, 예: 버퍼가 호출자 프레임에 있음. 트리거도 기각 근거도 아니다), 트리거 없이 끝났지만 결함 지점에 닿기 전에 스텁 없는 호출이 있었음(지어낸 0 때문일 수 있다), 힙 블록을 넘겼지만 블록 크기가 지어낸 값에서 왔을 수 있음, 스텁 불가 외부 호출 과다, 지원 안 되는 명령.
   - 빈 전역 변수(2026-12-24): 프로그램이 실행 중에 채우는 전역이 여기서는 비어 있다. 트리거 없이 끝났고 그런 전역을 읽었으면 값을 채운 상태로 최대 3번 다시 돌린다. 결함 지점이 더 많이 하면(트리거, 더 자주 도달, 더 많이 씀) `not_emulatable`이다. 채운 값은 지어낸 것이라 의심의 근거만 되고 `local_trigger`의 근거는 되지 못한다. 결과가 같으면 `no_trigger`를 유지한다.
+- 파일 결함(`FILE_CWE`, CWE-22 등)의 `no_trigger`는 `not_emulatable`로 바꾼다(2026-12-26): 에뮬레이터는 메모리와 명령만 보므로 기각 근거가 못 된다.
 - 상한: `emu_max_steps`, `emu_timeout_s`.
 
 ### 9.7 handoff
@@ -565,7 +571,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 ### 9.8 coverage
 - 큐가 빌 때 한 번 돈다. "문제없음"과 "안 봤음"을 구별하는 것이 목적이며, 판정이나 경로 선택은 바꾸지 않는다.
 - 셈: 함수(전체/요약 있음/분석한 경로에 있음, thunk 제외), sink(전체/분석함), 경로(찾음/큐에 넣음/분석함), 간접 호출 수. `error`로 끝난 경로는 분석한 것으로 치지 않는다.
-- 분석하지 않은 sink마다 이유 하나: `error`(에이전트가 포기), `cut`(`max_paths`에 밀림), `limits`(닿지만 `max_depth` 초과), `uncalled`(추정 연결로도 부르는 곳이 없음: 죽은 코드이거나 실행 중에 정해지는 포인터), `no_input`(부르는 곳은 있지만 표시된 입력에서 닿지 않음).
+- 분석하지 않은 sink마다 이유 하나: `error`(에이전트가 포기), `cut`(`max_paths`에 밀림), `limits`(닿지만 `max_depth` 초과), `far_input`(입력과 공통 호출자가 있지만 입력에서 `up_depth`보다 멀리 거슬러 올라가야 함), `uncalled`(추정 연결로도 부르는 곳이 없음: 죽은 코드이거나 실행 중에 정해지는 포인터), `no_input`(부르는 곳은 있지만 표시된 입력과 이어지지 않음).
 - 전체 목록은 `runs/<id>/coverage.json`, 집계는 state의 `coverage`와 `vh next`/`vh status`의 요약에 나온다. **이름 규칙으로 표시된 sink만 센다**: 직접 짠 복사 루프처럼 mark가 모르는 위험은 `complete: true`여도 남아 있을 수 있다.
 - **실측 (2026-12-23, LLM 없이 코드 단계만, 큐에 든 경로를 모두 분석한다고 가정)**: wget은 sink 223개 중 102개(`cut` 73, `uncalled` 39, `limits` 9), nginx는 223개 중 40개(`uncalled` 169, `no_input` 14)만 경로에 든다. nginx의 손실은 대부분 함수 포인터 호출이다.
 - **함수 복구와 추정 연결 뒤**: nginx는 함수 889개를 복구해 sink가 386개로 늘었고 354개에 경로가 있다(그중 154개는 `max_paths`에 밀림). wget은 84개를 복구, sink 282개 중 276개에 경로(76개는 밀림). 추정은 과대 근사라 실제로는 불리지 않는 연결이 섞인다.
