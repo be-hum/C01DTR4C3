@@ -15,7 +15,7 @@ from vh.nodes.mark import load_rules
 
 REASONS = {
     "error": "a path was queued but the agents gave up on it (invalid output)",
-    "cut": "a path exists but fell below enumerate.max_paths",
+    "cut": "a path exists but fell below enumerate.max_paths (or learned_paths)",
     "limits": "input can reach it, but only on a path longer than enumerate.max_depth",
     "far_input": "shares a caller with an input, but more than enumerate.up_depth calls above that input",
     "uncalled": "no caller found, not even a guessed function pointer: dead code, or a pointer set at run time",
@@ -53,9 +53,11 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
     examined = {_site(p["sink"]) for p in done}
     queued = {_site(p["sink"]) for p in queue}
 
-    unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "only_sink": ""}}
+    unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "learned_paths": 10 ** 9,
+                                                 "only_sink": ""}}
     every = enumerate_paths(program, marks, unlimited, rules) if (
-        cfg["enumerate"].get("only_sink") or len(queue) >= int(cfg["enumerate"]["max_paths"])) else queue
+        cfg["enumerate"].get("only_sink") or len(queue) >= int(cfg["enumerate"]["max_paths"])
+        or any("learned" in s for s in marks["sinks"])) else queue
     has_path = {_site(p["sink"]) for p in every}
 
     adj = _adjacency(program, guessed=True)

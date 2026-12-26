@@ -38,6 +38,12 @@ Write ONE file at in.json `out`, with `body` and `note`:
 - `vendor`, `platform`, `cwe`, `sink`, `outcome`: copy `task.kb_key` unchanged.
 - `why` is the reusable lesson about the code: what made the defect possible, or what ruled it out. `task.ended` says why
   the path ended; keep to it and do not add a cause of your own.
+- `task.unlisted`, if there: library functions called near the defect that later runs do not look at on their own. If the
+  defect happens in one of them (the call itself does the harm when input controls an argument), add to `kb_proposal`:
+  `"watch": [{"function": "dlopen", "arg": 0, "why": "loads the library that the other side names"}]`. `arg`: position of
+  the argument that decides, from 0, or null. `why` in Korean. Every call of it in every later program costs an
+  examination, so name none that is merely nearby or harmless by itself (free, strcmp, logging). Usually there is none:
+  then leave `watch` out.
 - Grade `duplicate`: the web search of `dup_checker` found this defect already published. That is neither a failure nor
   something the knowledge base said. `why` names the public id (CVE) if there is one and the defect itself.
 - An emulation or proof that did not work is a separate fact with its own stop reason; never explain it by the grade.

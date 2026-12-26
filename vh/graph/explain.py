@@ -142,6 +142,10 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
         saved = ["## 남기려는 내용", "에이전트가 쓴 교훈이며, 이후 비슷한 경로를 볼 때 참고 자료로 쓰입니다.", "",
                  *([*_quote(rec["explanation"]), "", "저장되는 원문:"] if rec.get("explanation") else []),
                  *_quote(kb.get("why") or "(없음)"), ""]
+        if kb.get("watch"):
+            saved += ["**다음 실행부터 따로 볼 함수** (에이전트의 추정이며 `kb/watchlist.yaml`에 저장됩니다)", "",
+                      *(f"- `{w['function']}`" + (f"의 {w['arg'] + 1}번째 인자" if w.get("arg") is not None else "")
+                        + f" ({kb.get('cwe')}): {' '.join(w['why'].split())}" for w in kb["watch"]), ""]
         known = _known(outs.get("dup_checker")) if other or cur.get("final_grade") == "duplicate" else []
         body = [*proof, *known, *sure, *saved]
         if other:

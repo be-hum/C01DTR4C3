@@ -96,7 +96,8 @@ snitch/
 │  ├─ lab/                       # reason의 실험실 (11.8): box.py, server.py, attach.py
 │  ├─ kb/
 │  │  ├─ store.py                # fn_summaries / records / patterns / pending / scripts_log
-│  │  └─ select.py               # reason용 관련 기록 선택 (12.3)
+│  │  ├─ select.py               # reason용 관련 기록 선택 (12.3)
+│  │  └─ watch.py                # 배운 "봐야 할 함수" (12.4)
 │  └─ evalh/                     # vh eval (16.3). 'eval'은 내장 함수와 겹쳐 evalh
 ├─ .claude/
 │  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md recorder.md
@@ -802,6 +803,13 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 ### 12.3 관련 기록 선택 (`select.py`)
 점수 = `3·[fn_hash 겹침] + 2·[같은 sink] + 2·[같은 CWE(가설 전이면 sink 규칙의 CWE)] + 1·[같은 vendor] + 1·[같은 platform]`, 0점 제외, 동점은 최신순, 상위 5건. 한 건당 240자로 잘라 넣는다.
 - (M6) `error` 기록과 자기 자신은 뺀다. 모르는 값(null)끼리는 같다고 보지 않는다. 같은 run의 앞선 경로 기록은 포함한다. 결과는 reason `in.json`의 `task.related_records`에 넣고, 과거 판정은 이 경로의 근거가 아니라고 지침에 적는다.
+
+### 12.4 배운 "봐야 할 함수" (`kb/watchlist.yaml`, `vh/kb/watch.py`, 2026-12-26)
+기본 위험 함수 목록(`mark_rules.yaml`)에 없는 함수는 후보가 되지 않아 분석 차례가 오지 않는다. 실행에서 알게 된 함수를 이 파일에 모아 다음 실행의 후보로 쓴다. 기본 목록은 바꾸지 않는다.
+- **배우는 때:** 등급의 `outcome`이 `success`나 `known`인 경로뿐이다. 코드가 결함이 있는 함수와 경로의 함수들이 부르는 외부 함수 중 어느 목록에도 없는 것을 `task.unlisted`로 주고, recorder는 그 안에서만 `kb_proposal.watch`(최대 3개: `function`, `arg`, `why`)를 고른다. 다른 이름이면 commit이 거부한다. 약점 종류는 결함의 CWE를 코드가 넣는다.
+- **저장:** gate2에서 보여 주고, 승인하면 교훈과 함께 저장한다. 거절하면 저장하지 않는다. 이미 있는 함수는 그대로 둔다. 사람이 고쳐도 되며, 형식이 틀린 항목은 쓰지 않고 `coldtrace report`에 알린다.
+- **사용:** mark가 기본 규칙을 모두 적용한 뒤 그 함수의 직접 호출만 `learned`를 달아 더한다(래퍼는 찾지 않는다). `arg`의 값이 상수 문자열이면 `safe`다. enumerate는 이런 경로를 `max_paths`와 별도로 `learned_paths`(20)개까지 점수 순서에 끼워 넣는다. 그래서 다른 경로는 빠지지 않고, 파일이 없으면 결과가 이전과 같다.
+- **한계:** 분석한 경로 근처에서 결함이 난 함수만 배운다. 어느 경로에서도 가깝지 않은 함수, 외부 함수를 부르지 않는 결함은 배우지 못한다.
 
 ---
 

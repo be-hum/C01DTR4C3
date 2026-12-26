@@ -7,6 +7,7 @@ from typing import Any
 
 from vh.graph.state import Layout
 from vh.jsonio import read_json, write_json
+from vh.kb import watch
 
 UNKNOWN = "_unknown"
 
@@ -65,6 +66,8 @@ def _apply_pending(layout: Layout, run_id: str, path_id: str) -> None:
         entry["cases"].append(case)
     entry["count"] = len(entry["cases"])
     write_json(target, data)
+    for w in prop.get("watch") or []:
+        watch.add(layout, {**w, "cwe": prop.get("cwe")}, f"{run_id}/{path_id}")
     p.unlink()
 
 

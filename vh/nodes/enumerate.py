@@ -205,7 +205,13 @@ def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[st
         out = [p for p in out if p["sink"].endswith("@" + only)]
         if not out:
             raise ValueError(f"enumerate.only_sink: no path ends at {only}")
-    out = out[:int(ecfg["max_paths"])]
+    learned = {f"{s['rule']}@{s['site']}": s["learned"] for s in marks["sinks"] if "learned" in s}
+    if learned:
+        extra = [{**p, "learned": learned[p["sink"]]} for p in out if p["sink"] in learned]
+        out = [p for p in out if p["sink"] not in learned][:int(ecfg["max_paths"])]
+        out = sorted(out + extra[:int(ecfg.get("learned_paths", 0))], key=_order)
+    else:
+        out = out[:int(ecfg["max_paths"])]
     for i, p in enumerate(out, 1):
         p["path_id"] = path_id(i)
     return [{"path_id": p.pop("path_id"), **p} for p in out]

@@ -8,6 +8,7 @@ from typing import Any
 
 from vh.graph.state import Layout
 from vh.jsonio import line, read_json
+from vh.kb import watch
 from vh.kb.select import sink_name
 
 
@@ -66,11 +67,18 @@ def recorder_task(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
 
     cwes = path.get("sink_cwe") or []
     other = cur.get("other_defect")
+    defect = other or get("reason").get("hypothesis") or {}
+    unlisted = []
+    if OUTCOME.get(str(grade)) and defect.get("cwe"):  # only from a defect that is real: proved, or known already
+        from vh.nodes.mark import load_rules  # mark imports vh.kb
+
+        unlisted = watch.candidates(layout, state["run_id"], path.get("nodes") or [], defect.get("defect_site"), load_rules())
+    more = {"unlisted": unlisted} if unlisted else {}
     if other:
-        return {"final_grade": grade, "ended": _why(str(grade), "gate2", get, {}, other)[:1000], "defect": other,
+        return {**more, "final_grade": grade, "ended": _why(str(grade), "gate2", get, {}, other)[:1000], "defect": other,
                 "kb_key": {"vendor": t.get("vendor"), "platform": t.get("platform"), "cwe": other["cwe"], "sink": None,
                            "outcome": OUTCOME.get(str(grade), "failure")}}
-    return {"final_grade": grade, "ended": _why(str(grade), "gate2", get, {})[:1000],
+    return {**more, "final_grade": grade, "ended": _why(str(grade), "gate2", get, {})[:1000],
             "kb_key": {"vendor": t.get("vendor"), "platform": t.get("platform"),
                        "cwe": (get("reason").get("hypothesis") or {}).get("cwe") or (cwes[0] if cwes else None),
                        "sink": sink_name(path.get("sink")), "outcome": OUTCOME.get(str(grade), "failure")}}

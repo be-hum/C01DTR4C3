@@ -273,6 +273,9 @@ def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any]
             if body["kb_proposal"][k] != want:
                 errs.append(f"kb_proposal/{k}: must be copied from in.json task.kb_key ({want!r}), "
                             f"got {body['kb_proposal'][k]!r}")
+        for w in body["kb_proposal"].get("watch") or []:
+            if w["function"] not in (inj["task"].get("unlisted") or []):
+                errs.append(f"kb_proposal/watch: {w['function']!r} is not in task.unlisted; leave `watch` out")
     elif node == "dup_checker":
         errs += dup_rules.errors(body, layout.abs(s["pending"]["dir"]) / "tool_log.jsonl")
     return errs

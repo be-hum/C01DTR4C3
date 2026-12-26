@@ -141,6 +141,8 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
                 f" 안전하다고 증명되어 미리 뺀 {sinks.get('proved_safe', '?')}개는 여기에 들어 있지 않습니다."]
         if not cov.get("complete"):
             out.append(f"- 보지 못한 곳과 이유: `{layout.rel(layout.run_dir(rid) / 'coverage.json')}`")
+    if skipped := (_body(layout, rid, "_run", "mark").get("watchlist") or {}).get("skipped"):
+        out += ["", "`kb/watchlist.yaml`에서 형식이 맞지 않아 쓰지 않은 항목:", *(f"- {x}" for x in skipped)]
     return "\n".join(out)
 
 

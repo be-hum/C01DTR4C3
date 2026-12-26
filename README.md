@@ -162,6 +162,7 @@ coldtrace report                                    # 결과 보기 (report 2: �
 | 키 | 기본값 | 뜻 |
 |---|---|---|
 | `enumerate.max_paths` | 200 | 검사할 경로 수 상한 |
+| `enumerate.learned_paths` | 20 | 위 상한과 별도로, `kb/watchlist.yaml`(실행에서 배운 "봐야 할 함수")의 경로를 더 검사할 수. 이 파일은 직접 고치거나 지워도 됨 |
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |

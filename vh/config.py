@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
         "max_depth": 8,
         "up_depth": 2,
         "max_paths": 200,
+        "learned_paths": 20,  # of kb/watchlist.yaml, on top of max_paths: they never push out what the built-in rules found
         "only_sink": "",  # evaluation: examine only paths that end at this call site (`prog!0x401234`)
         "guess_factor": 0.6,  # rank penalty for each call through a guessed function pointer
         "weights": {"risk": 0.35, "exposure": 0.25, "length": 0.25, "nocheck": 0.15, "flow": 0.15},

@@ -26,7 +26,21 @@
         "cwe": {"type": ["string", "null"], "pattern": "^CWE-[0-9]+$"},
         "sink": {"type": ["string", "null"], "maxLength": 20000},
         "outcome": {"enum": ["success", "failure", "known"]},
-        "why": {"type": "string", "maxLength": 20000}
+        "why": {"type": "string", "maxLength": 20000},
+        "watch": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["function", "arg", "why"],
+            "properties": {
+              "function": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,99}$"},
+              "arg": {"type": ["integer", "null"], "minimum": 0, "maximum": 15},
+              "why": {"type": "string", "minLength": 1, "maxLength": 500}
+            }
+          }
+        }
       }
     }
   }
