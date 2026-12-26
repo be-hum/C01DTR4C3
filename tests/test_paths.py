@@ -1,11 +1,15 @@
 """Which paths are queued: call graphs written by hand, no Ghidra."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from vh.nodes.coverage import measure
 from vh.nodes.enumerate import MAX_OTHERS, enumerate_paths
 from vh.nodes.mark import load_rules, mark
+from vh.nodes.safe_sinks import proved_safe
 
 RULES = load_rules()
 
@@ -64,3 +68,26 @@ def test_limit_counts_sinks(cfg):
     cfg["enumerate"]["max_paths"] = 2
     queue, cov = run(cfg, *calls)
     assert len({p["sink"] for p in queue}) == 2 and cov["sinks"]["missed"] == {"cut": 1}
+
+
+def test_sinks_of_missed_cves(cfg):
+    """CVE-2023-38408 (ssh-pkcs11-helper loads a library the other side names), CVE-2016-7406 (dbclient)."""
+    queue, _ = run(cfg, ("F", "read"), ("F", "dlopen"), ("F", "__vsnprintf_chk"))
+    assert {api(p["sink"]): p["sink_cwe"] for p in queue} == {"dlopen": ["CWE-114"], "snprintf": ["CWE-134"]}
+    assert proved_safe("dlopen", [{"literal": "libcrypto.so"}]) and not proved_safe("dlopen", [{}])
+
+
+@pytest.mark.parametrize("cwe, want", [("CWE-114", "not_emulatable"), ("CWE-22", "not_emulatable"), ("CWE-121", "no_trigger")])
+def test_emulation_does_not_refute_what_it_cannot_see(cfg, tmp_path, monkeypatch, cwe, want):
+    from vh.ghidra import manage
+    from vh.nodes import bundles, emulate
+
+    (tmp_path / "program.json").write_text('{"callgraph": []}')
+    (tmp_path / "out.json").write_text('{"body": {"hypothesis": {"cwe": "%s"}}}' % cwe)
+    monkeypatch.setattr(bundles, "latest_out", lambda *_: tmp_path / "out.json")
+    monkeypatch.setattr(emulate, "build_init", lambda *_: ("x!0x1", {}))
+    monkeypatch.setattr(manage, "ensure_for_run", lambda *_: None)
+    monkeypatch.setattr(manage, "op", lambda *_, **__: {"result": "no_trigger", "observed": []})
+    layout = SimpleNamespace(run_dir=lambda _: tmp_path, rel=str)
+    ctx = SimpleNamespace(state={"current": {"path_id": "p1"}}, layout=layout, run_id="r", cfg=cfg)
+    assert emulate.run(ctx)["result"] == want
