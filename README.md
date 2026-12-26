@@ -101,33 +101,36 @@ bin/coldtrace setup
 빠진 프로그램과 설치 명령을 알려 주고, Ghidra를 찾아 Python 패키지를 설치하고, API 키를 물어 저장하고, `~/.local/bin/coldtrace`를 만들어 어느 폴더에서나 쓸 수 있게 합니다. 여러 번 실행해도 됩니다.
 
 - Ghidra를 찾지 못하면 위치를 알려 주세요: `bin/coldtrace setup --ghidra /path/to/ghidra`. 위치는 `coldtrace.toml`에 저장됩니다.
-- 바꾸지 않고 상태만 볼 때: `coldtrace setup --check`
+- 바꾸지 않고 설치·도구 상태만 진단할 때: `coldtrace doctor` (`coldtrace setup --check`도 동일)
 - API 키는 `~/.config/snitch/opencode.key`에 본인만 읽을 수 있게 저장됩니다. 환경 변수 `COLDTRACE_OPENCODE_KEY`로 줘도 됩니다. `snitch`는 이 프로젝트의 옛 이름입니다.
 - `sudo`가 필요한 설치는 명령만 알려 주고 직접 실행하지 않습니다.
 
 PoC 단계의 도구는 `infra/docker/Dockerfile`로 고정한 이미지에 들어 있습니다. 처음 필요할 때 자동으로 만들어지고, 미리 만들려면 다음을 실행합니다.
 ```bash
-.venv/bin/python -m vh.sandbox.docker
+coldtrace setup --docker
 ```
 
 `reason`의 실험실에 Valgrind와 gef를 넣으려면 한 번만 실행합니다(선택, 약 93MB).
 ```bash
-.venv/bin/python infra/lab_fetch.py tools work/_lab_tools
+coldtrace setup --lab-tools
 ```
 
 ## 사용법
 
 ```bash
-coldtrace ./target --product uftpd --version 2.11   # 새 분석 시작
+coldtrace ./target --product uftpd --version 2.11   # 새 분석 시작 (옵션을 앞에 써도 됨)
 coldtrace                                           # 하던 분석 이어가기
-coldtrace list                                      # 분석 목록
-coldtrace report                                    # 결과 보기 (report 2: 목록의 2번)
+coldtrace resume uftpd                              # 대상 이름(또는 번호)으로 바로 이어가기
+coldtrace status uftpd                              # 분석·서비스 상태 한눈에 보기
+coldtrace list                                      # 대상별 분석 목록 (list uftpd로 필터)
+coldtrace report uftpd                              # 대상 이름으로 결과 보기 (번호도 가능)
+coldtrace report uftpd --path p0001                 # 특정 경로의 상세 자료(review.md) 바로 보기
 ```
 
 제품 이름과 버전은 선택이며, 이미 공개된 취약점인지 찾을 때 씁니다. 주지 않으면 LLM이 바이너리 안에서 찾은 이름을 쓰고, 그 이름이 실제로 들어 있는지는 코드가 확인합니다. 첫 실행 뒤에는 창을 먼저 열고 바이너리의 절대 경로를 말해도 됩니다. 공백이나 한글이 든 경로는 터미널에서 `coldtrace <경로>`로 시작하세요.
 
 - **다른 대상으로 바꾸기:** 끝나지 않은 분석이 있으면 이어갈지, 보관하고 새로 시작할지 묻습니다. 묻지 않고 바꾸려면 `--force-switch`를 붙입니다.
-- **보관한 분석으로 돌아가기:** `coldtrace`를 실행하고 번호를 고릅니다. 끝나지 않은 분석이 현재 것 하나뿐이면 묻지 않고 이어갑니다.
+- **보관한 분석으로 돌아가기:** `coldtrace`를 실행해 고르거나, `coldtrace resume <대상|번호>`로 바로 이어갑니다. 끝나지 않은 분석이 현재 것 하나뿐이면 묻지 않고 이어갑니다.
 - **오류로 멈췄을 때:** 원인을 고치고 `coldtrace`를 다시 실행하면 멈춘 단계부터 이어집니다.
 
 이후는 자동으로 진행되고, 진행 상황은 상태 줄에 나옵니다. 관문에서 멈추면 입력창에 답하세요.

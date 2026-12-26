@@ -5,6 +5,7 @@ such. Standard library only: bin/coldtrace also uses it.
 """
 from __future__ import annotations
 
+import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -39,8 +40,9 @@ def runs(layout: Layout) -> list[dict[str, Any]]:
     for f in layout.runs.glob("r*/state.json") if layout.runs.is_dir() else []:
         try:
             s = load(layout, f.parent.name)
-            out.append({"run": s["run_id"], "name": name(s), "status": s["status"], "progress": progress(s),
-                        "input": s["target"]["input_path"], "resumable": s["status"] not in ENDED})
+            out.append({"run": s["run_id"], "name": name(s), "product": str(s["target"].get("product") or ""),
+                        "status": s["status"], "progress": progress(s), "input": s["target"]["input_path"],
+                        "resumable": s["status"] not in ENDED})
         except (OSError, ValueError, KeyError, TypeError):
             continue  # a broken run must not hide the others
     return sorted(out, key=lambda r: r["run"], reverse=True)
@@ -98,11 +100,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
         out.append("- 처음 가설과 다른 버그로 확인됐습니다.")
-    for gate in ("gate2", "gate1"):
-        f = _latest(layout, run_id, pid, gate, "review.md")
-        if f:
-            out.append(f"- 자세한 자료: `{layout.rel(f)}`")
-            break
+    if f := review_file(layout, run_id, pid):
+        out.append(f"- 자세한 자료: `{layout.rel(f)}`")
     else:
         out.append(f"- 자세한 자료: `{layout.rel(layout.run_dir(run_id) / pid)}/`")
     return out
@@ -144,15 +143,107 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     return "\n".join(out)
 
 
-def pick(layout: Layout, given: str | None) -> dict[str, Any]:
-    """The state of the run `given` names: an id, a number of `coldtrace list`, or none for the current run."""
-    all_ = [r["run"] for r in runs(layout)]
+class AmbiguousTarget(LookupError):
+    """Raised when a query matches runs from more than one analysis target."""
+
+    def __init__(self, query: str, targets: list[str]):
+        super().__init__(query)
+        self.query = query
+        self.targets = targets
+
+
+def grouped_runs(layout: Layout) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Runs grouped by target display name, ordered by each target's newest run first."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in runs(layout):
+        groups.setdefault(r["name"], []).append(r)
+    return list(groups.items())
+
+
+def ordered_runs(layout: Layout) -> list[dict[str, Any]]:
+    """Flat list of runs in the exact display order of `coldtrace list` (grouped by target)."""
+    return [r for _, items in grouped_runs(layout) for r in items]
+
+
+def _target_keys(r: dict[str, Any]) -> set[str]:
+    keys = {r["name"].lower(), Path(r["input"]).name.lower()}
+    if r.get("product"):
+        keys.add(r["product"].lower())
+    return keys
+
+
+def match_runs(layout: Layout, given: str) -> list[dict[str, Any]]:
+    """Runs matching a list number, run id (or unique prefix), file path, or target name."""
+    all_ = ordered_runs(layout)
+    q = given.strip()
+    if not q:
+        return []
+    if q.isdigit():
+        idx = int(q)
+        return [all_[idx - 1]] if 1 <= idx <= len(all_) else []
+    if exact_id := [r for r in all_ if r["run"] == q]:
+        return exact_id
+    if q.startswith("r"):
+        pref = [r for r in all_ if r["run"].startswith(q)]
+        if len(pref) == 1:
+            return pref
+    ql = q.lower()
+    cand = Path(q).expanduser()
+    q_path = os.path.realpath(cand) if cand.exists() else None
+    exact = [r for r in all_ if ql in _target_keys(r) or (q_path is not None and os.path.realpath(r["input"]) == q_path)]
+    if exact:
+        return exact
+    return [r for r in all_ if ql in r["name"].lower() or ql in Path(r["input"]).name.lower()
+            or (r.get("product") and ql in r["product"].lower())]
+
+
+def pick_matches(layout: Layout, given: str | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Resolve `given` (target name, path, list number, run id, or None for active) to (state, all_matches)."""
     if given is None:
-        rid = active_run(layout) or (all_[0] if all_ else None)
-    elif given.isdigit():
-        rid = all_[int(given) - 1] if 1 <= int(given) <= len(all_) else None
-    else:
-        rid = given if given in all_ else None
-    if rid is None or not layout.state_file(rid).is_file():
-        raise LookupError(given or "")
-    return load(layout, rid)
+        all_ = ordered_runs(layout)
+        rid = active_run(layout) or (all_[0]["run"] if all_ else None)
+        if rid is None or not layout.state_file(rid).is_file():
+            raise LookupError("")
+        hit = next((r for r in all_ if r["run"] == rid), None)
+        return load(layout, rid), [hit] if hit else []
+    matches = match_runs(layout, given)
+    if not matches:
+        raise LookupError(given)
+    targets = list(dict.fromkeys(r["name"] for r in matches))
+    if len(targets) > 1:
+        raise AmbiguousTarget(given, targets)
+    rid = matches[0]["run"]
+    if not layout.state_file(rid).is_file():
+        raise LookupError(given)
+    return load(layout, rid), matches
+
+
+def pick(layout: Layout, given: str | None) -> dict[str, Any]:
+    """The state of the run `given` names: target name, path, list number, run id, or none for the current run."""
+    return pick_matches(layout, given)[0]
+
+
+def review_file(layout: Layout, run_id: str, pid: str) -> Path | None:
+    """Latest gate review.md for `pid` (gate2 preferred over gate1), or None."""
+    for gate in ("gate2", "gate1"):
+        f = _latest(layout, run_id, pid, gate, "review.md")
+        if f is not None:
+            return f
+    return None
+
+
+def path_detail(layout: Layout, s: dict[str, Any], pid: str) -> str:
+    """Detailed view of one path: its latest review.md if present, otherwise its finding summary."""
+    rid = s["run_id"]
+    f = review_file(layout, rid, pid)
+    if f is not None:
+        return f.read_text(encoding="utf-8", errors="replace").rstrip()
+    hit = next((r for r in s.get("results") or [] if r["path_id"] == pid), None)
+    if hit is not None:
+        return "\n".join(_finding(layout, rid, hit))
+    cur = s.get("current") or {}
+    if cur.get("path_id") == pid:
+        return f"### {pid}: 진행 중 (`{s['node']}`)\n- 자료 위치: `{layout.rel(layout.run_dir(rid) / pid)}/`"
+    if (layout.run_dir(rid) / pid).is_dir():
+        return f"### {pid}\n- 자료 위치: `{layout.rel(layout.run_dir(rid) / pid)}/`"
+    raise LookupError(pid)
