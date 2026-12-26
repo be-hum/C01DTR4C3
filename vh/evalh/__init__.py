@@ -14,7 +14,8 @@ from vh.ids import utc_now
 from vh.jsonio import read_json, sha256_file, write_json, write_text
 
 STAGES = ("in_queue", "reason", "check", "emulate", "prove")
-# value sets a case may expect. STOPS end a safe path properly: nothing after them is required
+# value sets a case may expect. STOPS end a safe path properly: nothing after them is required. A defect vh reproduced
+# itself goes on to handoff all the same (E36, E37)
 VALUES = {"reason": {"hypothesis", "no_issue"}, "check": {"verified", "mismatch"},
           "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
           "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
@@ -81,20 +82,31 @@ def _value(node: str, body: dict[str, Any], edge: str) -> str:
     return body["result"] if node == "emulate" else body["verdict"]
 
 
-def _reached(layout: Layout, s: dict[str, Any], pid: str) -> dict[str, str]:
-    """Last value of each stage on this path. A new attempt of a stage drops the later stages of the old attempt."""
+def _reached(layout: Layout, s: dict[str, Any], pid: str) -> tuple[dict[str, str], set[str]]:
+    """Last value of each stage on this path, and the stages whose stop value did not stop it.
+    A new attempt of a stage drops the later stages of the old attempt."""
     got: dict[str, str] = {}
+    went_on: set[str] = set()
     for h in s["history"]:
         n = h["from"]
         if h["path_id"] == pid and n in VALUES:
             for later in STAGES[STAGES.index(n):]:
                 got.pop(later, None)
+                went_on.discard(later)
             got[n] = _value(n, read_json(layout.abs(h["body_ref"]))["body"], h["edge"])
+            if (n, got[n]) in STOPS and h["to"] == "handoff":
+                went_on.add(n)
     cur = s.get("current") or {}
     if cur.get("path_id") == pid and s["node"] in PATH_NODES and not any(r["path_id"] == pid for r in s["results"]):
         at = PATH_NODES.index(s["node"])  # a retry is under way: what it is about to redo does not count
         got = {n: v for n, v in got.items() if PATH_NODES.index(n) < at}
-    return got
+    return got, went_on
+
+
+def _safe(exp: dict[str, Any]) -> bool:
+    """The case expects its path to be dropped: the last stage it names may only end in a stop."""
+    last = [n for n in STAGES[1:] if n in exp][-1:]
+    return any(all((n, v) in STOPS for v in (exp[n] if isinstance(exp[n], list) else [exp[n]])) for n in last)
 
 
 def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -128,7 +140,7 @@ def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, An
         return finish("skip")
     out["rank"], out["path_id"] = hit
     mark("in_queue", "pass", True)
-    got = _reached(layout, s, out["path_id"])
+    got, went_on = _reached(layout, s, out["path_id"])
     end = next((r for r in s["results"] if r["path_id"] == out["path_id"]), None)
     for name in STAGES[1:]:
         if name not in got:
@@ -136,7 +148,7 @@ def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, An
         want = exp.get(name)
         if want is None:
             mark(name, "info", got[name])  # not part of this case's expectation; shown only
-            if (name, got[name]) in STOPS and end:
+            if (name, got[name]) in STOPS and end and name not in went_on:
                 out["first_fail"] = name  # the path ended here although the case expects a later stage
                 return finish("skip")
             continue
@@ -145,8 +157,11 @@ def score_run(layout: Layout, case: dict[str, Any], run_id: str) -> dict[str, An
         if not ok:
             out["first_fail"] = name
             return finish("skip")
-        if end and (name, got[name]) in STOPS:
+        if end and (name, got[name]) in STOPS and name not in went_on:
             return finish("n/a")
+    if went_on and _safe(exp):
+        out["first_fail"] = "handoff"  # vh reproduced a defect on a path that should have been dropped
+        return finish("skip")
     if end and any(n in exp and n not in got for n in STAGES[1:]):
         if end["verdict"] == "error":
             out["first_fail"] = end["stage"]  # e.g. summarize or poc_writer gave up

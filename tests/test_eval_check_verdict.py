@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from vh.config import DEFAULTS
-from vh.evalh import evaluate
+from vh.evalh import evaluate, score_run
 from vh.graph.effects import step
 from vh.graph.state import Layout, new_state
 from vh.jsonio import sha256_file, write_json
@@ -73,3 +73,48 @@ def test_refuted_claim_stays_a_mismatch_when_the_defect_was_reproduced(tmp_path,
 def test_run_made_under_the_old_rule_keeps_it(tmp_path, monkeypatch):
     _, row = score(tmp_path, check_body(monkeypatch, ["verified", "unverifiable"]), {"open_claims": False, "N_CHECK": 1})
     assert row["stages"]["check"]["actual"] == "mismatch"
+
+
+# ---- a stop value that did not stop the path: vh reproduced the defect (E36, E37) ------------------------------------
+MISMATCH = ("check", {"claims": [{"id": "c1", "result": "mismatch"}], "all_verified": False, "repro": {"reproduced": True}})
+VERIFIED = ("check", {"claims": [{"id": "c1", "result": "verified"}], "all_verified": True, "repro": {"reproduced": True}})
+NO_TRIGGER = ("emulate", {"result": "no_trigger"})
+TO_CONFIRMED = [("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
+                ("poc_writer", {}), ("prove", {"verdict": "confirmed"}), ("recorder", {}), ("gate2", {"decision": "approve"})]
+REPRODUCED = pytest.mark.parametrize("found", [[MISMATCH], [VERIFIED, NO_TRIGGER]], ids=["check", "emulate"])
+
+
+def score_path(root: Path, nodes: list[tuple[str, dict]], expect: dict) -> dict:
+    layout, cfg = Layout(root), {"graph": DEFAULTS["graph"]}
+    s = new_state("r1", {"sha256": "0"}, "defaults")
+    s.update(node="enumerate", path_queue=[copy.deepcopy(PATH)])
+    s, _, _ = step(s, "enumerate", {"next": PATH, "missing": []}, cfg)
+    for i, (node, body) in enumerate([("reason", {"verdict": "hypothesis"}), *nodes]):
+        ref = f"runs/r1/p0001/{node}/a{i}/out.json"
+        write_json(root / ref, {"body": body})
+        s, _, _ = step(s, node, body, cfg, body_ref=ref)
+    write_json(layout.run_dir("r1") / "paths.json", [PATH])
+    write_json(layout.state_file("r1"), s)
+    known = {"source": PATH["source"], "sink_site": "srv!0x4012f0"}
+    return score_run(layout, {"known": known, "expect": {"in_queue": True, **expect}}, "r1")
+
+
+@REPRODUCED
+def test_confirmed_path_is_not_scored_as_ended_early(tmp_path, found):
+    row = score_path(tmp_path, found + TO_CONFIRMED, {"prove": "confirmed"})
+    assert (row["overall"], row["first_fail"]) == ("pass", None)
+    assert row["stages"]["prove"]["result"] == "pass"
+
+
+@REPRODUCED
+@pytest.mark.parametrize("after", [TO_CONFIRMED, []], ids=["confirmed", "at_handoff"])
+def test_safe_case_fails_when_a_defect_was_reproduced(tmp_path, found, after):
+    row = score_path(tmp_path, found + after, {"check": ["mismatch", "verified"], "emulate": "no_trigger"})
+    assert (row["overall"], row["first_fail"]) == ("fail", "handoff")
+
+
+def test_safe_case_that_was_dropped_still_passes(tmp_path):
+    refused = ("check", {**MISMATCH[1], "repro": {"reproduced": False}})
+    again = ("reason", {"verdict": "hypothesis"})
+    row = score_path(tmp_path, [refused, again, refused], {"check": "mismatch", "emulate": "no_trigger"})
+    assert row["overall"] == "pass" and row["stages"]["emulate"]["result"] == "n/a"
