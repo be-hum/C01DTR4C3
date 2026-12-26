@@ -2,22 +2,52 @@
 # Start a ColdTrace Orchestrator session (SPEC 10.4, D-17/D-19). The development session is not affected:
 # routing (ANTHROPIC_BASE_URL) and the Orchestrator model apply only to sessions started through this script.
 #
+#   bin/coldtrace setup | list | report | help   see infra/front.py
 #   bin/coldtrace <binary> [vh run options]   register the binary, open the session and start working
-#   bin/coldtrace                             open the session; continue the current run, or wait for you when there is
-#                                             none (type the path of a binary)
+#   bin/coldtrace                             open the session; continue an unfinished run (asks which when there are
+#                                             several), or wait for you when there is none (type the path of a binary)
 #   bin/coldtrace <claude options or prompt>  the same, with your own arguments for claude
 set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
+front="$ROOT/infra/front.py"
+case "${1:-}" in
+  setup|list|report|help|-h|--help) exec python3 "$front" "$@" ;;
+esac
 target=""
-if [ $# -gt 0 ] && [ -f "$1" ]; then target="$(realpath -- "$1")"; shift; fi
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ $# -gt 0 ] && [ -f "$1" ]; then
+  target="$(realpath -- "$1")"; shift
+else
+  # A mistyped path must not end up as a prompt for the previous run. A prompt has spaces, an option starts with `-`.
+  case "${1:-}" in
+    ""|-*|accept|approve|reject|승인|거절) ;;
+    /*|./*|../*|"~"*) missing=1 ;;
+    *[[:space:]]*) ;;
+    *) missing=1 ;;
+  esac
+  if [ -n "${missing:-}" ]; then
+    echo "coldtrace: 파일을 찾을 수 없습니다: $1" >&2
+    echo "사용법 보기: coldtrace help" >&2
+    exit 1
+  fi
+fi
 cd "$ROOT"
+if [ ! -x .venv/bin/vh ]; then
+  echo "coldtrace: 아직 설치되지 않았습니다. 먼저 실행하세요: $ROOT/bin/coldtrace setup" >&2
+  exit 1
+fi
 export COLDTRACE_ROUTER_PORT="${COLDTRACE_ROUTER_PORT:-8788}"
 "$ROOT/.venv/bin/python" infra/model_router.py --ensure
 export COLDTRACE_MCP_TOKEN="$("$ROOT/.venv/bin/python" -c 'from pathlib import Path; from vh.graph.state import Layout; from vh.ghidra.manage import ensure_token; print(ensure_token(Layout(Path("."))))')"
 export PATH="$ROOT/.venv/bin:$PATH"
 if [ -n "$target" ]; then
-  vh run "$target" "$@" >&2
+  how="$(python3 "$front" _before_run "$target" "$@")" || exit 1
+  case "$how" in
+    switch) vh run "$target" "$@" --force-switch >&2 ;;
+    new) vh run "$target" "$@" >&2 ;;
+  esac
   set --
+elif [ $# -eq 0 ]; then
+  python3 "$front" _before_open || exit 1
 fi
 # Claude Code connects to MCP servers once, at start, so the Ghidra service must be up by then, or `reason` would work
 # without Ghidra for the whole session. Serving the previous run's project is enough: when a new run is made inside the
@@ -25,16 +55,20 @@ fi
 # `vh next` only runs pending code nodes and stops at the next agent or gate, exactly as it would inside the session.
 loop="Run the Orchestrator loop from your project instructions until it says stop. Run each vh command on its own."
 if [ -s runs/ACTIVE ]; then
-  if ! next="$(vh next)"; then
-    echo "$next" >&2
-    echo "coldtrace: the current run failed. Start another with: bin/coldtrace <binary>" >&2
-    exit 1
-  fi
-  case "$next" in *'"action":"end"'*) loop="" ;; esac
+  next="$(python3 "$front" _next)" || { python3 "$front" _failed "$next"; exit 1; }
+  case "$next" in *'"action":"ask_user"'*)
+    if python3 "$front" _choose_target "$next"; then
+      next="$(python3 "$front" _next)" || { python3 "$front" _failed "$next"; exit 1; }
+    fi ;;
+  esac
+  case "$next" in *'"action":"end"'*)
+    loop=""
+    echo "coldtrace: 현재 분석은 끝났습니다. 결과 보기: coldtrace report" >&2 ;;
+  esac
   vh ghidra start >&2 || [ -z "$loop" ]  # a run that ended on an unsupported file has no project to serve
 else
   loop=""
-  echo "coldtrace: no run yet, so Ghidra is not connected in this session. For the first run use: bin/coldtrace <binary>" >&2
+  echo "coldtrace: 아직 분석이 없어 이 창에는 Ghidra가 연결되지 않습니다. 첫 분석은 이렇게 시작하세요: coldtrace <바이너리>" >&2
 fi
 if [ $# -eq 0 ] && [ -n "$loop" ]; then set -- "$loop"; fi
 # Only what this work needs reaches the context: no user-level hooks, plugins or instructions, no other MCP servers.

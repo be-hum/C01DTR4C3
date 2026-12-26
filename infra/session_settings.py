@@ -6,6 +6,7 @@ away how their Claude Code window looks, so the keys that only change the displa
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ DISPLAY = ("theme", "editorMode", "tui", "verbose", "viewMode", "syntaxHighlight
 
 def merged(root: Path = ROOT, user: Path = USER) -> dict:
     cfg = json.loads((root / ".claude" / "orchestrator.settings.json").read_text(encoding="utf-8"))
+    if port := os.environ.get("COLDTRACE_ROUTER_PORT"):  # the router bin/coldtrace started, not always the default one
+        cfg["env"]["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{port}"
     try:
         mine = json.loads(user.read_text(encoding="utf-8"))
     except (OSError, ValueError):

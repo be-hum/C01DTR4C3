@@ -842,7 +842,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 
 ### 14.1 AGENTS.md (요지, 20줄 이하 목표)
 - (2026-12-23) 다른 LLM 도구도 읽는 표준 이름 `AGENTS.md`를 쓴다. Claude Code는 `CLAUDE.md`가 없을 때 이 파일을 읽으므로, 이 폴더나 상위 폴더에 `CLAUDE.md`나 `CLAUDE.local.md`를 만들지 않는다.
-- 너는 Orchestrator다. 반복: `vh next` → `call_agent`면 그 에이전트를 `in/out` 경로로 호출 → `vh commit <agent>` → 다시 `vh next`. `await_gate`면 멈추고 `explain`의 글을 그대로 보여 준다. `ask_user`·`end`·`error`면 멈추고 출력 JSON을 그대로 보여 준다.
+- 너는 Orchestrator다. 반복: `vh next` → `call_agent`면 그 에이전트를 `in/out` 경로로 호출 → `vh commit <agent>` → 다시 `vh next`. `await_gate`면 멈추고 `explain`의 글을 그대로 보여 준다. `end`면 멈추고 `explain`을 그대로, `ask_user`·`error`면 출력 JSON을 그대로 보여 준다.
 - (M5, 2026-12-23 수정) 순서: `bin/coldtrace <바이너리>` 하나로 `vh run`, 세션 기동, 루프 시작까지 한다. 인자 없이 켜면 현재 run을 이어가고, 끝난 run뿐이면 빈 창으로 열려 사용자가 바이너리 경로를 말할 때까지 기다린다(`vh run`은 세션 안에서 돈다. Ghidra 서비스는 같은 포트·토큰으로 다시 뜨고 상태가 없어 MCP 연결이 유지된다). Claude Code는 시작할 때 한 번만 MCP에 연결하므로, 실행 스크립트가 `vh next`(코드 노드만 실행)와 `vh ghidra start`로 서비스를 먼저 띄운다. 이 순서가 아니면 reason이 Ghidra 없이 요약만 보고 가설을 쓴다(M5 실측).
 - 바이너리·산출물 내용을 읽고 판단하지 않는다. 결과를 요약하거나 해석하지 않는다.
 - (불변 원칙 한 줄 요약 9개)
@@ -852,6 +852,14 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 - `vh run <path> [--vendor --platform --product --version] [--target <내부경로>] [--launch <launch.json>] [--force-switch]`
 - 모든 명령은 stdout에 한 줄 JSON, 종료 코드 0(정상)/1(거부·실패)/2(사용법 오류).
 - `vh status`: `{node, status, pending, queue_len, results_by_verdict, last_transitions:[5]}`.
+
+### 14.3 사용자 명령 (2026-12-26, 사용자 요청: 기능은 유지하고 쓰기 쉽게)
+- `bin/coldtrace setup | list | report [번호|run_id] | help`는 `infra/front.py`가 처리한다. 표준 라이브러리만 쓴다(`setup`은 패키지가 없을 때 돈다). 분석에 관한 판단은 하지 않는다: run은 `vh`가 만들고 진행하며, 관문은 13.3 그대로다.
+- `runs/ACTIVE`는 `vh run`과, 인자 없는 `bin/coldtrace`에서 사람이 다른 run을 골랐을 때만 바뀐다. 묻는 것은 터미널일 때뿐이고, 아니면 전처럼 `vh`의 거부가 그대로 나온다.
+- 첫 인자가 파일이 아니고 경로나 한 단어로 보이면 거부한다. 전에는 Claude에게 줄 말로 넘어가 이전 run이 조용히 이어졌다. 공백이 든 문장, `-`로 시작하는 옵션, 관문 답은 전처럼 넘긴다.
+- `vh next`의 `end`에는 `explain`(`vh/graph/report.py`)이 붙는다. 관문의 `explain`처럼 코드가 저장된 결과로 만들고, Orchestrator는 고치지 않고 보여 준다.
+- `setup`은 Ghidra가 기본 위치에 있으면 `uv sync`, 아니면 `uv.lock`의 같은 버전을 설치하되 Ghidra 폴더에서 가져오는 패키지만 주어진 위치에서 가져온다.
+- 라우터는 요청마다 키를 읽는다. 전에는 시작할 때 한 번만 읽어, 나중에 저장한 키가 쓰이지 않았다.
 
 ---
 
