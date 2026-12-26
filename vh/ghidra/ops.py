@@ -12,13 +12,12 @@ import bisect
 import hashlib
 import re
 from collections import OrderedDict
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import jpype
 
 from vh.ids import ADDR_RE
-
-
 
 KEEP_DECOMPILED = 256  # functions
 
@@ -68,7 +67,7 @@ class Programs:
 
     def decompiler(self, pid: str) -> Any:
         if pid not in self._decomp:
-            from ghidra.app.decompiler import DecompInterface, DecompileOptions
+            from ghidra.app.decompiler import DecompileOptions, DecompInterface
 
             d = DecompInterface()
             d.setOptions(DecompileOptions())
@@ -358,81 +357,86 @@ def _data_pointers(prog: Any) -> dict[int, int]:
     return out
 
 
+def _pointers_for_program(P: Programs, pid: str, prog: Any, table_span: int, depth: int,
+                          best: dict[tuple[str, str], dict[str, Any]]) -> None:
+    rm, fm = prog.getReferenceManager(), prog.getFunctionManager()
+    space = prog.getAddressFactory().getDefaultAddressSpace()
+    thumb = str(prog.getLanguage().getProcessor()).upper() == "ARM"  # bit 0 of a code pointer selects Thumb
+    entries: dict[int, str] = {}
+    for f in fm.getFunctions(True):
+        target = f.getThunkedFunction(True) if f.isThunk() else f
+        if target is not None and not target.isExternal() and not f.isExternal():
+            entries[int(f.getEntryPoint().getOffset())] = P.fid(pid, target.getEntryPoint())
+
+    words = _data_pointers(prog)
+    holders: dict[int, list[int]] = {}  # address -> data words that point at it
+    for at, v in words.items():
+        holders.setdefault(v, []).append(at)
+    code_refs: dict[int, dict[str, str]] = {}  # address -> {function id: first instruction that refers to it}
+    for a in rm.getReferenceDestinationIterator(prog.getMinAddress(), True):
+        if not a.isMemoryAddress():
+            break
+        for r in rm.getReferencesTo(a):
+            rt, frm = r.getReferenceType(), r.getFromAddress()
+            if rt.isCall() or rt.isJump() or not frm.isMemoryAddress():
+                continue
+            g = fm.getFunctionContaining(frm)
+            if g is not None:
+                seen = code_refs.setdefault(int(a.getOffset()), {})
+                fid, site = P.fid(pid, g.getEntryPoint()), P.fid(pid, frm)
+                if fid not in seen or site < seen[fid]:
+                    seen[fid] = site
+    named = sorted(set(holders) | set(code_refs))  # places something points at: where data objects start
+    blocks: dict[int, int] = {}
+    cache: dict[tuple[int, int], dict[str, tuple[int, str]]] = {}
+
+    def block_start(a: int) -> int:
+        if a not in blocks:
+            b = prog.getMemory().getBlock(space.getAddress(a))
+            blocks[a] = int(b.getStart().getOffset()) if b is not None else -1
+        return blocks[a]
+
+    def users(at: int, left: int) -> dict[str, tuple[int, str]]:
+        """function id -> (data pointers followed, instruction) for the data object that contains `at`."""
+        k = bisect.bisect_right(named, at) - 1
+        if left <= 0 or k < 0 or at - named[k] > table_span or block_start(at) != block_start(named[k]):
+            return {}
+        base = named[k]
+        if (base, left) not in cache:
+            out = {fid: (0, site) for fid, site in code_refs.get(base, {}).items()}
+            for h in holders.get(base, []):
+                for fid, (hops, site) in users(h, left - 1).items():
+                    if fid not in out or (hops + 1, site) < out[fid]:
+                        out[fid] = (hops + 1, site)
+            cache[(base, left)] = out
+        return cache[(base, left)]
+
+    def offer(caller: str, callee: str, site: str, via: str, hops: int) -> None:
+        cur = best.get((caller, callee))
+        if caller != callee and (cur is None or (hops, via, site) < (cur["hops"], cur["via"], cur["site"])):
+            best[(caller, callee)] = {"caller": caller, "callee": callee, "site": site, "via": via, "hops": hops}
+
+    for entry, callee in entries.items():
+        for caller, site in code_refs.get(entry, {}).items():
+            offer(caller, callee, site, "code", 0)
+    for at, v in words.items():
+        callee = entries.get(v) or (entries.get(v & ~1) if thumb else None)
+        if callee:
+            for caller, (hops, site) in users(at, depth).items():
+                offer(caller, callee, site, "table", hops)
+
+
 def op_pointers(P: Programs, table_span: int = 8192, depth: int = 4) -> list[dict[str, Any]]:
     """Guessed edges for calls through function pointers: `caller` takes the address of `callee`, or uses a table
     that holds it (`via`: code | table, `hops`: data pointers followed). Over-approximate; never proof of a call."""
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for pid, prog in P.progs.items():
-        rm, fm = prog.getReferenceManager(), prog.getFunctionManager()
-        space = prog.getAddressFactory().getDefaultAddressSpace()
-        thumb = str(prog.getLanguage().getProcessor()).upper() == "ARM"  # bit 0 of a code pointer selects Thumb
-        entries: dict[int, str] = {}
-        for f in fm.getFunctions(True):
-            target = f.getThunkedFunction(True) if f.isThunk() else f
-            if target is not None and not target.isExternal() and not f.isExternal():
-                entries[int(f.getEntryPoint().getOffset())] = P.fid(pid, target.getEntryPoint())
-
-        words = _data_pointers(prog)
-        holders: dict[int, list[int]] = {}  # address -> data words that point at it
-        for at, v in words.items():
-            holders.setdefault(v, []).append(at)
-        code_refs: dict[int, dict[str, str]] = {}  # address -> {function id: first instruction that refers to it}
-        for a in rm.getReferenceDestinationIterator(prog.getMinAddress(), True):
-            if not a.isMemoryAddress():
-                break
-            for r in rm.getReferencesTo(a):
-                rt, frm = r.getReferenceType(), r.getFromAddress()
-                if rt.isCall() or rt.isJump() or not frm.isMemoryAddress():
-                    continue
-                g = fm.getFunctionContaining(frm)
-                if g is not None:
-                    seen = code_refs.setdefault(int(a.getOffset()), {})
-                    fid, site = P.fid(pid, g.getEntryPoint()), P.fid(pid, frm)
-                    if fid not in seen or site < seen[fid]:
-                        seen[fid] = site
-        named = sorted(set(holders) | set(code_refs))  # places something points at: where data objects start
-        blocks = {}
-        cache: dict[tuple[int, int], dict[str, tuple[int, str]]] = {}
-
-        def block_start(a: int) -> int:
-            if a not in blocks:
-                b = prog.getMemory().getBlock(space.getAddress(a))
-                blocks[a] = int(b.getStart().getOffset()) if b is not None else -1
-            return blocks[a]
-
-        def users(at: int, left: int) -> dict[str, tuple[int, str]]:
-            """function id -> (data pointers followed, instruction) for the data object that contains `at`."""
-            k = bisect.bisect_right(named, at) - 1
-            if left <= 0 or k < 0 or at - named[k] > table_span or block_start(at) != block_start(named[k]):
-                return {}
-            base = named[k]
-            if (base, left) not in cache:
-                out = {fid: (0, site) for fid, site in code_refs.get(base, {}).items()}
-                for h in holders.get(base, []):
-                    for fid, (hops, site) in users(h, left - 1).items():
-                        if fid not in out or (hops + 1, site) < out[fid]:
-                            out[fid] = (hops + 1, site)
-                cache[(base, left)] = out
-            return cache[(base, left)]
-
-        def offer(caller: str, callee: str, site: str, via: str, hops: int) -> None:
-            cur = best.get((caller, callee))
-            if caller != callee and (cur is None or (hops, via, site) < (cur["hops"], cur["via"], cur["site"])):
-                best[(caller, callee)] = {"caller": caller, "callee": callee, "site": site, "via": via, "hops": hops}
-
-        for entry, callee in entries.items():
-            for caller, site in code_refs.get(entry, {}).items():
-                offer(caller, callee, site, "code", 0)
-        for at, v in words.items():
-            callee = entries.get(v) or (entries.get(v & ~1) if thumb else None)
-            if callee:
-                for caller, (hops, site) in users(at, depth).items():
-                    offer(caller, callee, site, "table", hops)
+        _pointers_for_program(P, pid, prog, table_span, depth, best)
     return [best[k] for k in sorted(best)]
 
 
 PADDING = {0x00, 0x90, 0xCC}
-_NOP = re.compile(rb"[\x66\x2e]+\x90|[\x66\x2e]*\x0f\x1f(?:\x00|\x40.|\x44..|\x80.{4}|\x84.{5})|\x8d[\x74\xb4]\x26\x00{1,4}", re.S)
+_NOP = re.compile(rb"[\x66\x2e]+\x90|[\x66\x2e]*\x0f\x1f(?:\x00|\x40.|\x44..|\x80.{4}|\x84.{5})|\x8d[\x74\xb4]\x26\x00{1,4}", re.DOTALL)
 MIN_LOOSE = 32  # bytes; shorter gaps between functions are alignment
 
 
@@ -445,7 +449,7 @@ def op_loose_code(P: Programs) -> list[dict[str, Any]]:
     for pid, prog in P.progs.items():
         if str(prog.getLanguage().getProcessor()) != "x86":
             continue
-        fm, mem, listing = prog.getFunctionManager(), prog.getMemory(), prog.getListing()
+        fm, mem = prog.getFunctionManager(), prog.getMemory()
         rest = AddressSet()
         for b in mem.getBlocks():
             if b.isExecute() and b.isInitialized() and not str(b.getName()).startswith((".plt", ".init", ".fini", "EXTERNAL")):
@@ -501,7 +505,7 @@ def op_strings(P: Programs, min_len: int = 4, limit: int = 5000) -> list[dict[st
 
 
 def op_decompile(P: Programs, fn: str, offset: int = 0) -> dict[str, Any]:
-    pid, prog, f = P.function(fn)
+    pid, _, f = P.function(fn)
     c = str(P.decompile(pid, f).getDecompiledFunction().getC())
     lines = [f"{i + 1:4d}  {ln}" for i, ln in enumerate(c.splitlines())]
     text = "\n".join(lines)
@@ -560,7 +564,7 @@ def _high_symbols(P: Programs, pid: str, f: Any) -> tuple[Any, list[dict[str, An
 
 
 def op_func_info(P: Programs, fn: str) -> dict[str, Any]:
-    pid, prog, f = P.function(fn)
+    pid, _, f = P.function(fn)
     high, syms = _high_symbols(P, pid, f)
     params = [{"name": x["name"], "type": x["type"], "storage": x["storage"]} for x in syms if x["is_param"]]
     ret = str(high.getFunctionPrototype().getReturnType().getDisplayName())
@@ -613,7 +617,7 @@ def _ret_addr_offset(prog: Any, f: Any) -> tuple[int | None, str]:
 
 
 def op_frame_layout(P: Programs, fn: str) -> dict[str, Any]:
-    pid, prog, f = P.function(fn)
+    _, prog, f = P.function(fn)
     info = op_func_info(P, fn)
     ret_off, how = _ret_addr_offset(prog, f)
     buffers = [{"name": x["name"], "offset": x["offset"], "size": x["size"],
@@ -989,7 +993,7 @@ def op_moves_left(P: Programs, site: str) -> dict[str, Any]:
 def op_search_symbols(P: Programs, query: str, limit: int = 50, functions_only: bool = False) -> list[dict]:
     if not query:
         raise OpError("query is required")
-    rx = re.compile(query, re.I) if re.search(r"[.*+?\[\]()|^$\\]", query) else None
+    rx = re.compile(query, re.IGNORECASE) if re.search(r"[.*+?\[\]()|^$\\]", query) else None
     out = []
     for pid, prog in P.progs.items():
         it = (f.getSymbol() for f in prog.getFunctionManager().getFunctions(True)) if functions_only \

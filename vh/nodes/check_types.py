@@ -7,8 +7,9 @@ return {"result": verified | mismatch | unverifiable, "actual": ..., "why": ...}
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from vh.ids import ADDR_PATTERN
 

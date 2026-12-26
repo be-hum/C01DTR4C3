@@ -22,7 +22,7 @@ KNOWN = {"ok": True, "left_out": 0, "known": [
     {"id": "CVE-2020-1", "url": "https://osv.dev/vulnerability/CVE-2020-1", "text": "t", "refs": ["https://example.org/r"]}]}
 
 
-def published(tmp_path: Path, monkeypatch, product: str | None, strings: list[str] = [], answer: str = json.dumps(KNOWN)):
+def published(tmp_path: Path, monkeypatch, product: str | None, strings: list[str] | tuple[str, ...] = (), answer: str = json.dumps(KNOWN)):
     layout, asked = Layout(tmp_path), []
     monkeypatch.setattr(bundles.subprocess, "run",
                         lambda cmd, **k: asked.append(cmd[3:]) or subprocess.CompletedProcess(cmd, 0, answer, ""))

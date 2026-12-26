@@ -27,7 +27,13 @@ import time
 from typing import Any
 
 from vh.ghidra import stubs as S
-from vh.ghidra.ops import OpError, Programs, _high_symbols, _resolve_external, _ret_addr_offset
+from vh.ghidra.ops import (
+    OpError,
+    Programs,
+    _high_symbols,
+    _resolve_external,
+    _ret_addr_offset,
+)
 
 SENTINEL = 0xDEAD0000
 STACK_ABOVE = 0x100000  # room above the initial stack pointer that still counts as stack

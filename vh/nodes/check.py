@@ -41,7 +41,8 @@ def run(ctx: Any) -> dict[str, Any]:
 
 
 def rerun(ctx: Any, repro: dict[str, Any]) -> dict[str, Any]:
-    from vh.lab import repro as lab_repro, server
+    from vh.lab import repro as lab_repro
+    from vh.lab import server
 
     try:
         return lab_repro.run(server.box_for(ctx.layout, ctx.state), repro, float(server.settings(ctx.cfg)["repro_timeout_s"]))

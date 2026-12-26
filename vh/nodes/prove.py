@@ -4,7 +4,7 @@ for every execution, then judge with code (11.6). The sandbox reports; only `jud
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +13,16 @@ from elftools.elf.elffile import ELFFile
 from vh.jsonio import read_json, sha256_file, write_json
 from vh.lab import attach
 from vh.nodes import bundles
-from vh.sandbox import marker
-from vh.sandbox.base import FORBIDDEN_ENV, FORBIDDEN_ENV_PREFIX, EnvError, Evidence, PocSpec, TargetSpec, env_violations
-from vh.sandbox import docker
+from vh.sandbox import docker, marker
+from vh.sandbox.base import (
+    FORBIDDEN_ENV,
+    FORBIDDEN_ENV_PREFIX,
+    EnvError,
+    Evidence,
+    PocSpec,
+    TargetSpec,
+    env_violations,
+)
 from vh.sandbox.elf_user import ElfUserRunner
 
 TRIGGER_RUNS = 2
@@ -230,7 +237,7 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     for i, kind in enumerate(plan, 1):
         n = marker.new_nonce()
         nonces.append({"run": i, "kind": kind, "nonce": n,
-                       "issued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+                       "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
         write_json(ctx.dir / "nonces.json", {"nonces": nonces})  # before the run: an issued nonce is on record
         code = pw["trigger" if kind == "trigger" else "benign"]
         poc = PocSpec(marker_type=mt, channel=code["channel"], code=code["code"], launch=launch, marker_addr=maddr)

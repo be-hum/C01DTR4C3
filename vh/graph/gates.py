@@ -36,7 +36,7 @@ def write_decision(layout: Layout, run_id: str, gate: str, decision: str, note: 
 
 
 # The whole prompt must be the decision; a sentence that merely contains such a word is an ordinary prompt.
-ANSWER = re.compile(r"/?(accept|approve|reject|\uc2b9\uc778|\uac70\uc808)(?:[ \t]*(?::|[ \t])[ \t]*(\S[^\n]{0,499}))?", re.I)
+ANSWER = re.compile(r"/?(accept|approve|reject|\uc2b9\uc778|\uac70\uc808)(?:[ \t]*(?::|[ \t])[ \t]*(\S[^\n]{0,499}))?", re.IGNORECASE)
 DECISION = {"accept": "approve", "approve": "approve", "\uc2b9\uc778": "approve", "reject": "reject", "\uac70\uc808": "reject"}
 
 

@@ -5,9 +5,10 @@ so nothing outside the code can swap in a fake prove. Tests pass their own regis
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from vh.graph.edges import NODE_KIND
 from vh.graph.state import Layout

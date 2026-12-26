@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import Analysed
+
 from vh.nodes.coverage import measure
 from vh.nodes.mark import load_rules
 

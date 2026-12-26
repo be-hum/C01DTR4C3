@@ -100,8 +100,8 @@ def _main(layout: Layout, tool: str, ti: dict[str, Any], cwd: str) -> None:
     raise Deny(f"the Orchestrator may not use {tool}; only vh commands and the agent vh next names")
 
 
-EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
-RUN_OR_HASH = re.compile(r"r\d{14}-[0-9a-f]{6}|\b[0-9a-f]{40,64}\b", re.I)
+EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.IGNORECASE)
+RUN_OR_HASH = re.compile(r"r\d{14}-[0-9a-f]{6}|\b[0-9a-f]{40,64}\b", re.IGNORECASE)
 
 
 def _search_mode(layout: Layout, p: dict[str, Any], tool: str, ti: dict[str, Any]) -> None:

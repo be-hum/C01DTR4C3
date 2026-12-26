@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
 from conftest import ROOT, Analysed
+
 from vh.evalh import load_case
 from vh.graph.state import Layout
 from vh.nodes.check import check_claims

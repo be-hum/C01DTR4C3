@@ -65,7 +65,8 @@ def listening_ports():
     ports = set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
-            lines = open(name).read().splitlines()[1:]
+            with open(name) as f:
+                lines = f.read().splitlines()[1:]
         except OSError:
             continue
         for line in lines:
@@ -92,12 +93,13 @@ def qemu_commands(path, qemu):
     """Programs started under qemu-user, where gdb does not see them: read from strace's record."""
     out = []
     try:
-        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
     except OSError:
         return out
     for line in lines:
         m = re.search(r'execve\("((?:[^"\\]|\\.)*)", \[(.*)\]', line)
-        if m and m[1] != qemu and (line.endswith("= 0") or line.endswith("<unfinished ...>")):
+        if m and m[1] != qemu and line.endswith(("= 0", "<unfinished ...>")):
             out.append({"exec": m[1], "argv": re.findall(r'"((?:[^"\\]|\\.)*)"', m[2])})
     return out
 
@@ -129,7 +131,7 @@ class Driver:
                                    "import os,sys;sys.stdout.write(repr(os.path.exists('/snitch_marker')))"],
                            capture_output=True, text=True, timeout=30)
         if p.returncode != 0:
-            raise EnvironmentError("inner sandbox failed: " + p.stderr[-500:])
+            raise OSError("inner sandbox failed: " + p.stderr[-500:])
         self.r["config_check"] = {"inner_sees_marker": p.stdout.strip() != "False",
                                   "inner_binds_marker": any(MARKER_DIR in a for a in argv),
                                   "inner_argv": argv}
@@ -140,7 +142,7 @@ class Driver:
             open(os.path.join(RESULT, "poc.wanted"), "w").close()
             # starting the container takes time of its own, on top of what the PoC may use
             if not self.wait_for(lambda: os.path.exists(os.path.join(RESULT, "poc.done")), self.j["run_timeout_s"] + 60):
-                raise EnvironmentError("the host did not run the PoC")
+                raise OSError("the host did not run the PoC")
             self.mark("poc end")
             return
         cmd = inner_argv(self.poc_env()) + ["/usr/bin/python3", "-I", "/poc/poc.py"]
@@ -163,8 +165,8 @@ class Driver:
             if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
                 self.r["poc_violations"].append("env.json must be an object of strings")
             else:
-                bad = [k for k in env if k in self.j["forbidden_env"]
-                       or k.startswith(tuple(self.j["forbidden_env_prefix"])) or k.startswith("SNITCH_")]
+                prefixes = (*self.j["forbidden_env_prefix"], "SNITCH_")
+                bad = [k for k in env if k in self.j["forbidden_env"] or k.startswith(prefixes)]
                 if bad:
                     self.r["poc_violations"].append("env.json sets forbidden variables: " + ", ".join(sorted(bad)))
                 else:
@@ -211,19 +213,21 @@ class Driver:
                                              stderr=se, start_new_session=True)
             qemu = self.qemu
             if not self.wait_for(lambda: os.path.exists("/tmp/gdb.sock") or qemu.poll() is not None, 10):
-                raise EnvironmentError("qemu gdbstub did not come up")
+                raise OSError("qemu gdbstub did not come up")
             if qemu.poll() is not None:
-                raise EnvironmentError("qemu exited at start: " + tail(T_ERR, 500))
-        log = open("/tmp/gdb.log", "wb")
-        gdb = self.gdb = subprocess.Popen([j["gdb"], "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
-                                          env=genv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                          start_new_session=True)
+                raise OSError("qemu exited at start: " + tail(T_ERR, 500))
+        with open("/tmp/gdb.log", "wb") as log:
+            gdb = self.gdb = subprocess.Popen([j["gdb"], "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
+                                              env=genv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                              start_new_session=True)
         ok = self.wait_for(lambda: os.path.exists(GDB_OUT + ".started") or os.path.exists(GDB_OUT)
                            or gdb.poll() is not None, j["boot_timeout_s"])
         if os.path.exists(GDB_OUT) and not os.path.exists(GDB_OUT + ".started"):
-            raise EnvironmentError("gdb setup failed: " + json.load(open(GDB_OUT)).get("error", ""))
+            with open(GDB_OUT) as f:
+                err = json.load(f).get("error", "")
+            raise OSError("gdb setup failed: " + err)
         if not ok or not os.path.exists(GDB_OUT + ".started"):
-            raise EnvironmentError("gdb did not start the target: " + tail("/tmp/gdb.log", 800))
+            raise OSError("gdb did not start the target: " + tail("/tmp/gdb.log", 800))
         self.mark("target started")
         return True
 
@@ -285,12 +289,14 @@ class Driver:
 
     def collect(self):
         try:
-            self.r["target"] = json.load(open(GDB_OUT))
+            with open(GDB_OUT) as f:
+                self.r["target"] = json.load(f)
         except (OSError, ValueError):
             self.r["target"] = {"event": "running" if self.r.get("still_running") else "unknown"}
         hits = []
         if os.path.exists(GDB_EVENTS):
-            hits = [json.loads(line) for line in open(GDB_EVENTS) if line.strip()]
+            with open(GDB_EVENTS) as f:
+                hits = [json.loads(line) for line in f if line.strip()]
         self.r["mem_hits"] = [h for h in hits if "exec" not in h]
         own = os.path.realpath(self.argv[0])  # the target starting itself again is not a command
         self.r["commands"] = [h for h in hits + qemu_commands(QEMU_EXECS, self.j.get("qemu"))
@@ -305,19 +311,20 @@ class Driver:
 
 
 def main():
-    job = json.load(open(JOB))
+    with open(JOB) as f:
+        job = json.load(f)
     d = Driver(job)
     try:
         d.run()
     except Exception as e:  # noqa: BLE001 - everything unexpected is an environment error, reported, not hidden
-        d.r["env_error"] = "%s: %s" % (type(e).__name__, e)
+        d.r["env_error"] = f"{type(e).__name__}: {e}"
         d.r["traceback"] = traceback.format_exc()[-2000:]
         for p in (d.gdb, d.qemu):
             kill_group(p)
     try:
         d.collect()
     except Exception as e:  # noqa: BLE001
-        d.r.setdefault("env_error", "collect: %s" % e)
+        d.r.setdefault("env_error", f"collect: {e}")
     with open(os.path.join(RESULT, "result.json.tmp"), "w") as f:
         json.dump(d.r, f, sort_keys=True, indent=1)
     os.replace(os.path.join(RESULT, "result.json.tmp"), os.path.join(RESULT, "result.json"))

@@ -6,7 +6,8 @@ Counts only: it changes no verdict and picks no path.
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from vh.jsonio import read_json, write_json
 from vh.kb import store

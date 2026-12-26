@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import pytest
-
 from conftest import BIN, ROOT
+
 from vh.evalh import case_ids, load_case
 from vh.graph.state import Layout
 from vh.jsonio import read_json

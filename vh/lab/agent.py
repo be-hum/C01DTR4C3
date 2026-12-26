@@ -6,7 +6,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 
 commands, answers = os.fdopen(os.dup(0), "r"), os.fdopen(os.dup(1), "w")
 null = os.open("/dev/null", os.O_RDWR)
@@ -35,7 +34,8 @@ for line in commands:
         else:
             head = f.read(cap // 2).decode("utf-8", "replace")
             f.seek(size - cap // 2)
-            text = "%s\n... [%d bytes left out] ...\n%s" % (head, size - cap, f.read(cap // 2).decode("utf-8", "replace"))
+            tail = f.read(cap // 2).decode("utf-8", "replace")
+            text = f"{head}\n... [{size - cap} bytes left out] ...\n{tail}"
     os.unlink(path)
     answers.write(json.dumps({"exit": code, "output": text}) + "\n")
     answers.flush()

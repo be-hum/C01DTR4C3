@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +56,7 @@ def tag() -> str:
     return "coldtrace-poc:" + hashlib.sha256((CONTEXT / "Dockerfile").read_bytes()).hexdigest()[:12]
 
 
-@lru_cache(maxsize=None)
+@cache
 def image() -> str:
     """Id of the tool image. Builds it when this machine does not have it yet."""
     name = tag()
@@ -75,7 +75,7 @@ print(json.dumps({"libs":{d:[n for n in os.listdir(d) if ".so" in n] for d in di
 "bin":os.listdir("/usr/bin"),"roots":[r for r in roots if os.path.isdir(r)]}))"""
 
 
-@lru_cache(maxsize=None)
+@cache
 def contents() -> dict[str, Any]:
     """What the image has: libraries per folder, programs, cross sysroots. The host's own do not count here."""
     roots = [r for _, rs in QEMU.values() for r in rs]
@@ -129,7 +129,7 @@ class DockerBox(Box):
 
 
 class DockerMachine(Machine):
-    def __init__(self, box: DockerBox):  # noqa: super().__init__ would start bubblewrap
+    def __init__(self, box: DockerBox):  # super().__init__ would start bubblewrap
         self.box, self.name = box, new_name("lab")
         self.err = tempfile.TemporaryFile()
         box.home.mkdir(parents=True, exist_ok=True)
