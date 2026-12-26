@@ -6,7 +6,7 @@ nothing the LLM wrote or fetched from elsewhere can get in, so condition 4 of th
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from elftools.common.exceptions import ELFError
 from elftools.elf.elffile import ELFFile
@@ -36,8 +36,14 @@ def _system_dirs(arch: str) -> list[Path]:
     return [Path(c) / "lib" for c in QEMU.get(arch, ("", ()))[1]]
 
 
-def libraries(work: Path, target: dict[str, Any]) -> list[dict[str, str]]:
-    """[{name, path, sha256}] of the libraries the target (or one of these) names, the system lacks and `debs/` has."""
+def _host_has(arch: str, name: str) -> bool:
+    return any((d / name).exists() for d in _system_dirs(arch))
+
+
+def libraries(work: Path, target: dict[str, Any], has: Callable[[str, str], bool] | None = None) -> list[dict[str, str]]:
+    """[{name, path, sha256}] of the libraries the target (or one of these) names, the system lacks and `debs/` has.
+    `has(arch, name)`: does the system the proof runs on have it (default: this computer)."""
+    has = has or _host_has
     main = next((p for p in target.get("programs", []) if p["role"] == "main"), None)
     if target.get("format") != "elf" or target.get("rootfs") or main is None:
         return []  # firmware brings its own libraries
@@ -50,7 +56,7 @@ def libraries(work: Path, target: dict[str, Any]) -> list[dict[str, str]]:
     found: dict[str, dict[str, str]] = {}
     while todo:
         for name in (_elf(todo.pop()) or (None, []))[1]:
-            if name in have or name in found or "/" in name or any((d / name).exists() for d in _system_dirs(target["arch"])):
+            if name in have or name in found or "/" in name or has(target["arch"], name):
                 continue
             for c in sorted(debs.rglob("*.so*")):
                 real = c.resolve()  # a package's link must stay inside the packages

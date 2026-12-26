@@ -31,7 +31,7 @@ KEY_ENV = "COLDTRACE_OPENCODE_KEY"
 COMMAND = Path.home() / ".local" / "bin" / "coldtrace"
 # the sandbox only sees /usr, so these must be there and not somewhere else on PATH
 SYSTEM = (("bwrap", "bubblewrap"), ("gdb", "gdb"), ("strace", "strace"))
-OPTIONAL = (("gdb-multiarch", "gdb-multiarch", "다른 아키텍처 증명"), ("qemu-arm", "qemu-user", "다른 아키텍처 증명"),
+OPTIONAL = (("gdb-multiarch", "gdb-multiarch", "다른 아키텍처 조사"), ("qemu-arm", "qemu-user", "다른 아키텍처 조사"),
             ("binwalk", "binwalk", "펌웨어 이미지 분석"))
 USAGE = """사용법
   coldtrace setup                 처음 한 번: 필요한 것을 확인하고 설치 (다시 실행해도 됩니다)
@@ -167,6 +167,21 @@ def java_version() -> int | None:
     return int(m.group(1)) if m else None
 
 
+def docker_ready() -> str:
+    """Empty when this user can use Docker without sudo, as the PoC stage does; otherwise what to do about it."""
+    if not shutil.which("docker"):
+        return "설치 방법: https://docs.docker.com/engine/install/ubuntu/"
+    try:
+        p = subprocess.run(["docker", "version", "-f", "{{.Server.Version}}"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return "docker가 응답하지 않습니다. Docker가 켜져 있는지 확인하세요"
+    if p.returncode == 0:
+        return ""
+    if "permission denied" in p.stderr.lower():
+        return "sudo 없이 쓸 수 있어야 합니다: sudo usermod -aG docker $USER (다시 로그인하면 적용)"
+    return "Docker가 켜져 있는지 확인하세요: sudo systemctl start docker"
+
+
 def setup(a: argparse.Namespace) -> int:
     missing: list[str] = []
 
@@ -183,6 +198,8 @@ def setup(a: argparse.Namespace) -> int:
         "sudo apt install openjdk-25-jdk")
     for exe, pkg in SYSTEM:
         row(bool(shutil.which(exe, path="/usr/bin:/usr/sbin")), pkg, f"sudo apt install {pkg}")
+    docker = docker_ready()
+    row(not docker, "Docker (sudo 없이): PoC 작성, 시험, 증명", docker)
     for exe, pkg, use in OPTIONAL:
         row(bool(shutil.which(exe, path="/usr/bin:/usr/sbin")), f"{pkg}: {use}에 사용", f"sudo apt install {pkg}", needed=False)
 

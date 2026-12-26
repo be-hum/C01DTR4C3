@@ -85,8 +85,9 @@ Ubuntu 26.04(WSL2)에서만 확인했습니다.
 **필요한 것**
 - Python 3.13과 [uv](https://docs.astral.sh/uv/)
 - Ghidra 12.2와 JDK 25
-- `bubblewrap`, `gdb`, `strace`
-- 다른 아키텍처를 증명할 때: `gdb-multiarch`, `qemu-user`
+- Docker (`sudo` 없이 `docker` 명령이 되어야 함): PoC 작성, 시험, 증명
+- `bubblewrap`, `gdb`, `strace`: 그 앞의 조사와 재현
+- 다른 아키텍처를 조사할 때: `gdb-multiarch`, `qemu-user`
 - 펌웨어 이미지를 분석할 때: `binwalk`
 - [Claude Code](https://code.claude.com/docs) (로그인된 상태)
 - OpenCode API 키 (DeepSeek 모델용)
@@ -103,6 +104,11 @@ bin/coldtrace setup
 - 바꾸지 않고 상태만 볼 때: `coldtrace setup --check`
 - API 키는 `~/.config/snitch/opencode.key`에 본인만 읽을 수 있게 저장됩니다. 환경 변수 `COLDTRACE_OPENCODE_KEY`로 줘도 됩니다. `snitch`는 이 프로젝트의 옛 이름입니다.
 - `sudo`가 필요한 설치는 명령만 알려 주고 직접 실행하지 않습니다.
+
+PoC 단계의 도구는 `infra/docker/Dockerfile`로 고정한 이미지에 들어 있습니다. 처음 필요할 때 자동으로 만들어지고, 미리 만들려면 다음을 실행합니다.
+```bash
+.venv/bin/python -m vh.sandbox.docker
+```
 
 ## 사용법
 
@@ -154,6 +160,7 @@ coldtrace report                                    # 결과 보기 (report 2: �
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
 | `graph.N_PROVE` | 3 | PoC 시도 횟수 |
+| `prove.backend` | `"docker"` | PoC 단계를 실행할 곳. `"bwrap"`이면 이 컴퓨터에 설치된 도구를 씀 |
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다.
@@ -184,7 +191,7 @@ vh/ghidra/        Ghidra 서비스와 에뮬레이션
 vh/lab/           LLM이 대상을 자유롭게 실행해 보는 실험실과 재현
 vh/sandbox/       PoC 실행과 판정
 vh/kb/            실행 사이의 기억
-infra/            설치와 목록 같은 사용자 명령, 모델 라우터, 창 설정, 패키지 받기
+infra/            설치와 목록 같은 사용자 명령, 모델 라우터, 창 설정, 패키지 받기, PoC 도구 이미지
 docs/             설계 설명과 명세
 ```
 
