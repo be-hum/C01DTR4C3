@@ -110,6 +110,11 @@ PoC 단계의 도구는 `infra/docker/Dockerfile`로 고정한 이미지에 들�
 .venv/bin/python -m vh.sandbox.docker
 ```
 
+`reason`의 실험실에 Valgrind와 gef를 넣으려면 한 번만 실행합니다(선택, 약 93MB).
+```bash
+.venv/bin/python infra/lab_fetch.py tools work/_lab_tools
+```
+
 ## 사용법
 
 ```bash
@@ -158,6 +163,7 @@ coldtrace report                                    # 결과 보기 (report 2: �
 |---|---|---|
 | `enumerate.max_paths` | 200 | 검사할 경로 수 상한 |
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
+| `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
 | `graph.N_PROVE` | 3 | PoC 시도 횟수 |
 | `prove.backend` | `"docker"` | PoC 단계를 실행할 곳. `"bwrap"`이면 이 컴퓨터에 설치된 도구를 씀 |

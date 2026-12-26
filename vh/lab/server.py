@@ -16,12 +16,15 @@ from typing import Any
 from vh import config
 from vh.graph.runner import run_config
 from vh.graph.state import Layout, active_run, find_root, load
-from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir
+from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir, tools_dir
 from vh.nodes.handoff import sandbox_path
 from vh.nodes.prove import uses_docker
 from vh.sandbox import docker
 
 AGENTS = {"reason", "poc_writer"}
+TOOLS = """ Also there, except for poc-writer in Docker: valgrind (x86 targets; reports invalid heap reads and writes, use after free and double free with
+        address and allocation, also when nothing crashes; the target runs much slower, and a `repro` must not depend on it) and
+        gef (gdb with heap commands; start it like gdb)."""
 _machine: Machine | None = None
 
 
@@ -56,7 +59,8 @@ def box_for(layout: Layout, s: dict[str, Any], kind: type[Box] = Box) -> Box:
                                   for x in t["programs"])
     pkgs = shared_dir(layout.work.resolve(), main)
     return kind(files, str(Path(root).resolve()) if root else None, sandbox_path(t, main),
-               pkgs.parent / f"{rid}-{s['current']['path_id']}", pkgs)
+               pkgs.parent / f"{rid}-{s['current']['path_id']}", pkgs,
+               tools_dir(layout.work.resolve()) if kind is Box else None)  # valgrind fits only the libc it was fetched for
 
 
 def close() -> None:
@@ -159,7 +163,6 @@ def main() -> None:
         except (NoLab, docker.DockerUnavailable) as exc:
             return json.dumps({"error": str(exc)})
 
-    @mcp.tool()
     def sh(command: str, timeout_s: int = 60, fresh: bool = False) -> str:
         """Run a bash command in the lab, an isolated machine without network that holds the target.
         $TARGET is the program, /lab your folder, /pkgs what you requested, $LAB_LIBS the library folders in it
@@ -168,6 +171,8 @@ def main() -> None:
         go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
         background."""
         return answer(do_sh, command, timeout_s, fresh)
+
+    mcp.tool(description=(sh.__doc__ or "") + (TOOLS if tools_dir(layout.work.resolve()) else ""))(sh)
 
     @mcp.tool()
     def try_poc() -> str:
