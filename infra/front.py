@@ -552,6 +552,8 @@ def _resume_select(layout: Layout, target: str | None) -> int:
             say(f"'{target}'와 일치하는 분석이 없습니다. 목록 보기: coldtrace list")
             return 1
         open_ = [r for r in matches if r["resumable"]]
+        if not open_ and matches[0]["status"] == "ask_user":  # opening it asks which program of the image to analyse
+            open_ = matches[:1]
         if not open_:
             say(f"이미 끝난 분석입니다: {matches[0]['name']}")
             say(f"결과 보기: coldtrace report {target}")
@@ -639,7 +641,10 @@ def _parse_launch(layout: Layout, argv: list[str]) -> int:
         cand = Path(first).expanduser()
         if cand.is_file():
             return _emit_parse("run", os.path.realpath(cand), *rest[1:])
-        if len(rest) == 1 and first not in GATE_WORDS and not first.startswith("-") and not any(c.isspace() for c in first):
+        # A mistyped path must not end up as a prompt for the previous run, whatever follows it. A prompt has spaces.
+        path_like = first.startswith(("/", "./", "../", "~"))
+        if path_like or (first and first not in GATE_WORDS and not first.startswith("-")
+                         and not any(c.isspace() for c in first)):
             if cand.is_dir():
                 say(f"coldtrace: 폴더가 아니라 실행 파일 경로를 입력하세요: {first}")
                 return 1
