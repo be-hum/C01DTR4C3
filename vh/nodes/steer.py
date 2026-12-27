@@ -7,6 +7,7 @@ the transitions that are open now.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -67,11 +68,21 @@ def moves(state: dict[str, Any], cfg: dict[str, Any], reproduced: bool = False) 
     return out
 
 
-def left(state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, int]:
+def _extra_left(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> int | None:
+    """New paths the whole run may still open for named places. None: a run made before there was such a limit."""
+    if "EXTRA_SHARE" not in cfg["graph"]:
+        return None
+    f = layout.run_dir(state["run_id"]) / "paths.json"
+    ranked = len(read_json(f)) if f.is_file() else 0
+    return max(0, max(cfg["graph"]["N_FOLLOW_UP"], math.ceil(cfg["graph"]["EXTRA_SHARE"] * ranked)) - state.get("extra", 0))
+
+
+def left(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, int]:
     """A follow-up path opens no further ones, so a run always ends."""
     cur, g = state["current"], cfg["graph"]
     n = 0 if cur["path"].get("focus") or cur["stage"] == "notes" else max(0, g["N_FOLLOW_UP"] - cur.get("followed", 0))
-    return {"follow_up": n, **({"returns": max(0, g["N_RETURN"] - cur.get("returned", 0))} if g.get("stages") else {})}
+    return {"follow_up": n, **({"follow_up_in_run": extra} if (extra := _extra_left(layout, state, cfg)) is not None else {}),
+            **({"returns": max(0, g["N_RETURN"] - cur.get("returned", 0))} if g.get("stages") else {})}
 
 
 def _program(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
@@ -254,7 +265,7 @@ def build(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: dict[st
                                 "hypothesis": read_json(layout.abs(kept["refs"]["reason"]))["body"]["hypothesis"]}}
            if kept and stage in ("hypothesis", "no_issue") else {}),
         "found_in_this_run": bundles.found_here(layout, state),
-        "left": left(state, cfg)})
+        "left": left(layout, state, cfg)})
 
 
 def _input(state: dict[str, Any], node: str, scope: str, k: int, out: str, task: dict[str, Any]) -> dict[str, Any]:
@@ -267,14 +278,19 @@ def build_survey(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: 
     """The end of the run: what was left out and why, next to what was found."""
     cov = read_json(layout.run_dir(state["run_id"]) / "coverage.json")
     missed = cov["missed_sinks"]
-    shown = missed[:MAX_LEFT_OUT]
+    shown = [{"site": m["sink"].split("@", 1)[-1], **m} for m in missed[:MAX_LEFT_OUT]]  # `site`: as `follow_up` wants it
     evidence = [(f"left_out:{why}", f"{n} calls: {cov['reasons'].get(why, why)}") for why, n in cov["sinks"]["missed"].items()]
+    named = state.get("unopened") or []
+    if named:
+        evidence.append(("left_out:named", f"{len(named)} places you named earlier got no path, because the run had opened as many as it may: "
+                         "see named_earlier"))
     evidence += [(f"result:{r['path_id']}", r["verdict"] + (f", {r['cause']['finding']}: {r['cause']['cause'][:300]}" if r.get("cause") else ""))
                  for r in state["results"] if r["verdict"] not in ("no_issue", "same_defect")]
     return _input(state, "survey", "_run", k, layout.rel(out), {
         "stage": "survey", "purpose": PURPOSE["survey"],
         "result": {k: cov[k] for k in ("functions", "sinks", "paths", "sources", "indirect_calls")},
         "evidence": _listed(evidence), "left_out": shown, "left_out_not_shown": len(missed) - len(shown),
+        **({"named_earlier": named} if named else {}),
         "found_in_this_run": bundles.found_here(layout, state), "left": {"follow_up": cfg["graph"]["N_SURVEY"]}})
 
 
@@ -291,7 +307,7 @@ def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: di
     program = _program(layout, state)
     now = (task["result"].get("hypothesis") or {}).get("defect_site")
     taken = {d["defect_site"]: d["path_id"] for d in task["found_in_this_run"]}
-    taken |= {p["focus"]["site"]: p["path_id"] for p in state.get("path_queue") or [] if p.get("focus")}
+    taken |= {p["focus"]["site"]: p["path_id"] for p in [*(state.get("path_queue") or []), *_set_aside(state)] if p.get("focus")}
     sites = [f["site"] for f in more]
     for site in sites:
         if function_at(program, site) is None:
@@ -333,7 +349,16 @@ def facts(layout: Layout, state: dict[str, Any], node: str, body: dict[str, Any]
           cfg: dict[str, Any]) -> dict[str, Any] | None:
     """What code makes of a valid answer; stored with the transition, so that a replay needs no files."""
     out: dict[str, Any] = {}
-    if new := (survey_paths(layout, state, body, cfg) if node == "survey" else follow_ups(layout, state, body)):
+    new = survey_paths(layout, state, body, cfg) if node == "survey" else follow_ups(layout, state, body)
+    if new and node == "steer" and (room := _extra_left(layout, state, cfg)) is not None:
+        queued = {p["path_id"] for p in state.get("path_queue") or []}
+        opened = [p for p in new if p["path_id"] not in queued]  # the others were to be looked at anyway
+        over = {p["path_id"] for p in opened[room:]}
+        out["opened"] = len(opened) - len(over)
+        if over:
+            out["unopened"] = [p["focus"] for p in new if p["path_id"] in over]
+        new = [p for p in new if p["path_id"] not in over]
+    if new:
         out["follow_up"] = new
     if body.get("finding") not in (None, "fulfilled"):
         says = {e["id"]: e["says"] for e in task["evidence"]}
@@ -368,9 +393,13 @@ def follow_ups(layout: Layout, state: dict[str, Any], body: dict[str, Any]) -> l
     return out
 
 
+def _set_aside(state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [w["current"]["path"] for w in state.get("waiting") or []]
+
+
 def _top(state: dict[str, Any]) -> int:
     """The highest path number used so far."""
-    return max((int(p["path_id"][1:]) for p in [state.get("current") or {}, *(state.get("path_queue") or []), *state["results"]]
+    return max((int(p["path_id"][1:]) for p in [state.get("current") or {}, *(state.get("path_queue") or []), *_set_aside(state), *state["results"]]
                 if p.get("path_id")), default=0)
 
 
@@ -381,6 +410,7 @@ def survey_paths(layout: Layout, state: dict[str, Any], body: dict[str, Any], cf
     program, top, out = _program(layout, state), _top(state), []
     wide = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "max_depth": WIDE_DEPTH, "up_depth": WIDE_DEPTH}}
     marks = read_json(layout.run_dir(state["run_id"]) / "marks.json")
+    named = {u["site"]: u["from_path"] for u in state.get("unopened") or []}
     wanted = {f["site"] for f in body["follow_up"]}  # only these ends: the wide search is cheap then
     by_site = {p["sink"].split("@", 1)[-1]: p for p in enumerate_paths(
         program, {**marks, "sinks": [s for s in marks["sinks"] if s["site"] in wanted]}, wide, load_rules())}
@@ -392,5 +422,5 @@ def survey_paths(layout: Layout, state: dict[str, Any], body: dict[str, Any], cf
                          "fn_hashes": [fn["fn_hash"]], "source": "unknown", "source_kind": "unknown", "sink": f"code@{f['site']}",
                          "sink_cwe": [], "pivot": None, "alternates": 0, "score": 0.0, "other_inputs": [], "inputs": 0}
         out.append({**path, "path_id": path_id(top), "shape": "follow_up",
-                    "focus": {"from_path": "_run", "site": f["site"], "what": f["what"]}})
+                    "focus": {"from_path": named.get(f["site"], "_run"), "site": f["site"], "what": f["what"]}})
     return out

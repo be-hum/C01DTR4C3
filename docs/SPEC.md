@@ -313,7 +313,7 @@ class Edge:
 | E32 | gate2 → enumerate | 사람 거절 | `discard_kb_pending`, `record_result(<최종 등급>)` — Q-02 |
 | E33 | {summarize, reason, dup_checker, poc_writer, recorder} → enumerate | `commit_failed == true` | `record_result(error)` — Q-04 (노드마다 한 행: E33a~E33e) |
 | E34 | enumerate → coverage | 큐 빔 AND `graph.coverage` | — |
-| E35 | coverage → END | 항상 | `set_coverage`, `finish(done)` |
+| E35 | coverage → END | E70, E84가 아님 | `set_coverage`, `finish(done)` |
 | E38 | prove → dup_checker | `verdict ∈ {confirmed, danger_possible}` AND `other_defect` 있음 (이때 E24는 거짓) | `set_grade_from_body`, `note_other` |
 | E39 | dup_checker → recorder | 현재 경로가 다른 버그로 증명됨 (이때 E19, E20은 거짓). 등급은 그대로 둔다 | — |
 | E40 | reason → enumerate | 이 run의 앞선 경로가 이미 다룬 버그(`defect_site`와 `cwe`가 같음; 이때 E11은 거짓) | `record_result(same_defect)` |
@@ -348,8 +348,11 @@ class Edge:
 | E65 | steer → poc_writer | `redo` AND 증명 단계 | `follow_up`, `redo` |
 | E66 | steer → gate2 | `go_on` AND 기록 단계 | `noted` |
 | E67 | steer → recorder | `redo` AND 기록 단계 | `redo` |
-| E70 | coverage → survey | 보지 못한 위험 호출이 있음 AND 처음 AND `only_sink` 없음 (이때 E35는 거짓) | `set_coverage` |
-| E71, E72 | survey → enumerate, END | 추가한 경로가 있음, 없음 | `survey` (`finish(done)`) |
+| E70 | coverage → survey | 보지 못한 위험 호출이나 한도 때문에 열지 못한 곳이 있음 AND 처음 AND `only_sink` 없음 (이때 E35는 거짓) | `set_coverage` |
+| E71, E72 | survey → enumerate, END | 추가한 경로가 있음, 없음(기다리는 후보도 없음) | `survey` (`finish(done)`) |
+| E80, E81 | gate1, gate2 → enumerate | 아직 답이 없음(`wait`, runner만 쓴다) | `set_aside` |
+| E82, E83 | enumerate → gate1, gate2 | 기다리던 후보에 사람이 답함 | `take_up` |
+| E84, E85 | coverage, survey → enumerate | 끝낼 수 있지만 답을 기다리는 후보가 있음 (이때 E35, E72는 거짓) | `set_coverage`, `survey` |
 | E33g~j | reason·poc_writer → recorder, summarize → reason, recorder → gate2 | `commit_failed == true` AND 되돌리기 전 결과가 있음 | 그 결과가 남는다 |
 
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
@@ -398,7 +401,7 @@ loop:
 출력(한 줄 JSON, stdout):
 ```json
 {"run":"r...","action":"call_agent","agent":"reason","in":"runs/.../in.json","out":"runs/.../out.json","then":"vh commit reason"}
-{"run":"r...","action":"await_gate","gate":"gate1","review":"runs/.../p0006/gate1/review.md","answer":"type `accept` or `reject` ...","human_cmd":"cd <저장소> && .venv/bin/vh gate approve gate1 --run r..."}
+{"run":"r...","action":"await_gate","gate":"gate1","review":"runs/.../p0006/gate1/review.md","answer":"type `accept` or `reject` ...","human_cmd":"cd <저장소> && .venv/bin/vh gate approve gate1 --run r... --path p0006", "waiting":[...]}
 {"run":"r...","action":"ask_user","question":"...","options":[...]}
 {"run":"r...","action":"end","summary":{"paths":42,"no_issue":30,"rejected":9,"confirmed":1,"crash_only":1,"duplicate":1}}
 {"run":"r...","action":"error","node":"prove","error":"..."}
@@ -427,12 +430,27 @@ loop:
 
 - **코드에 남는 것**: 형식, 바이너리 대조, 재현과 증명의 판정, 두 관문, 도구 접근, 한도. 탈락했고 재현되지 않은 가설을 증명으로 보내는 전이, 통과한 가설을 버리는 전이, 판정을 바꾸는 전이는 없다. 답이 끝내 형식에 맞지 않으면 `go_on`으로 본다.
 - **`fix_repro`**: reason이 `{"repro": ...}`만 내면 코드가 앞 결과의 가설과 주장을 그대로 붙인다. 대조와 에뮬레이션은 다시 돈다.
-- **한도**: 되돌리기는 경로마다 모두 합쳐 `N_RETURN`번, 그 안에서 `N_ASK`(가설과 요약), `N_FIX`, `N_PROVE`(가설 하나의 PoC 시도), `N_NOTE`. 추가 경로는 경로마다 `N_FOLLOW_UP`개, `survey`에서 `N_SURVEY`개이고, 추가된 경로는 다시 경로를 추가하지 못하며 `survey`는 run마다 한 번이다. 그래서 run은 반드시 끝난다.
+- **한도**: 되돌리기는 경로마다 모두 합쳐 `N_RETURN`번, 그 안에서 `N_ASK`(가설과 요약), `N_FIX`, `N_PROVE`(가설 하나의 PoC 시도), `N_NOTE`. 추가 경로는 경로마다 `N_FOLLOW_UP`개, run 전체에서 순위 큐의 `EXTRA_SHARE`까지, `survey`에서 `N_SURVEY`개이고, 추가된 경로는 다시 경로를 추가하지 못하며 `survey`는 run마다 한 번이다. 그래서 run은 반드시 끝난다.
 - **잃지 않기**: 다시 묻기 전 가설은 `kept`에, 판단한 증명은 `proof`에 둔다. 새 결과가 탈락, 형식 오류, 철회, 중복, 관문 거절로 끝나거나 덜 보여 주면 이전 것이 남는다. 어느 출력이 결과의 근거인지는 `current.basis`와 `results[].basis`가 가리키고, handoff, 관문, 기록, 보고서, `vh eval`은 마지막 출력이 아니라 그것을 쓴다. 증명이 없고 재현도 안 된 가설을 reason이 거둬들이면 `withdrawn`으로 끝나 보고서의 "확인할 경로"에 남는다.
-- **추가된 경로**: `path.focus {from_path, site, what}`가 붙는다. 그 호출로 끝나는 경로가 큐에 있으면 앞으로 옮긴다. `survey`가 지목한 곳은 한도 없이 경로를 다시 찾고, 없으면 그 함수만 `source: unknown`으로 넣는다. 원인이 다른 결함이 같은 호출에서 터질 수 있으므로, 추가된 경로는 자기를 부른 경로와 위치와 종류가 같아도 `same_defect`로 끝내지 않는다.
+- **추가된 경로**: `path.focus {from_path, site, what}`가 붙는다. 그 호출로 끝나는 경로가 큐에 있으면 앞으로 옮기고 한도에 넣지 않는다(어차피 볼 경로다).
+- **추가 경로와 순위 큐**: 추가 경로를 모두 앞에 놓으면 후보 30개가 120개로 늘 수 있고 순위 큐가 밀린다. 그래서 둘이 한 개씩 번갈아 나온다. run 전체의 추가 경로는 순위 큐의 `EXTRA_SHARE`(4분의 1, 최소 `N_FOLLOW_UP`개)까지다. 25%는 측정값이 아니라 비용을 묶는 값이다. 넘친 곳은 state의 `unopened`에 남아 `survey`에서 Orchestrator가 다시 보고 고르며, 그래도 남은 것은 보고서에 적힌다.
+- **`survey`의 경로**: `survey`가 지목한 곳은 한도 없이 경로를 다시 찾고, 없으면 그 함수만 `source: unknown`으로 넣는다. 원인이 다른 결함이 같은 호출에서 터질 수 있으므로, 추가된 경로는 자기를 부른 경로와 위치와 종류가 같아도 `same_defect`로 끝내지 않는다.
 - **모델**: 창 전체를 Opus 5.6으로 띄운다. 판단만 따로 떼면 판단하는 쪽이 메인이 아니라 또 하나의 서브에이전트가 된다. 판단이 틀려도 앞선 결과가 남으므로 위험은 비용이다.
 - **이전 run**: 설정에 `graph.stages`나 `graph.steer`가 없으면 그때의 규칙으로 이어지고 replay된다.
 - **확인한 것과 못 한 것**: 전이와 기록은 모델 답을 손으로 쓴 시험으로 확인했다(`tests/test_steer.py`). 실제 모델은 이전 판(가설 판단만)으로 한 번 돌았다. 단계별 판단의 품질은 아직 실제 모델로 확인하지 못했다.
+
+---
+
+### 7.7 답을 기다리는 후보 (`defer_gates`, 사용자 요청 2026-12-27)
+전에는 관문 하나가 run 전체를 멈췄다. 후보마다 두 번 멈추므로 사람이 자리를 비우면 남은 후보가 분석되지 않는다. 관문은 그 후보에 대한 결정이지 다른 후보에 대한 것이 아니므로, 답이 없는 후보만 옆에 두고 다음 경로를 분석한다.
+
+- **옆에 두기**: 관문에 도착하면 `review.md`를 쓰고, 답이 없으면 `current`와 관문 정보를 state의 `waiting`으로 옮긴다. `vh next`의 `notice`가 이것을 한 번 알린다.
+- **답하기**: 언제든 된다. `accept p0003`, `reject p0004 이유`, `accept p0003 p0005`, 또는 한 줄에 하나씩. 후보가 하나뿐이면 경로 없이 `accept`만 써도 된다. 여럿인데 경로가 없거나 하나라도 틀리면 아무것도 기록하지 않는다. 터미널에서는 `vh gate ... --path`.
+- **이어 가기**: 보던 경로가 끝나면 새 경로보다 먼저 답받은 후보를 잇는다. 관문 2가 관문 1보다 먼저다(곧 끝난다). 경로 중간에 끼어들지 않는 이유: 상태의 `current`는 하나이고, 하던 단계를 버리게 된다.
+- **멈추기와 끝내기**: 큐가 비면 coverage와 `survey`까지 마친 뒤 `await_gate`로 멈추고 후보를 모두 보여 준다. 설명은 후보마다 한 번만 전문으로 나오고, 새 창에서는 다시 나온다. `waiting`이 비지 않으면 END로 가는 전이가 없다. 상태는 파일에 있으므로 창을 닫아도 이어진다.
+- **건너뛰지 않기**: `wait`는 승인도 거절도 아니며, 관문을 지나는 전이(E21, E22, E28, E32)는 여전히 사람의 `decision.json`이 있어야 한다. 답은 보여 준 review의 sha256에 묶인다. 다르면 답을 버리고 review를 다시 써서 다시 묻는다.
+- **중복**: 기다리는 후보의 결함도 `found_in_this_run`에 들어가므로 다른 경로가 다시 내지 않는다.
+- **이전 run**: 설정에 `graph.defer_gates`가 없으면 관문마다 멈춘다.
 
 ---
 
@@ -895,7 +913,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 ### 13.3 관문
 - `vh next`가 관문에서 `runs/<id>/<path_id>/<gate>/review.md`(사람이 볼 요약)와 그 sha256을 기록한다.
 - **설명 (2026-12-24, 사용자 지시)**: review.md의 앞부분은 무엇을 찾았는지 한국어로 설명하는 글이고(`vh/graph/explain.py`), `vh next`의 `explain`에도 같은 글이 들어간다. Orchestrator는 이것을 고치지 않고 보여 준다. 코드가 저장된 결과로 만들며, 버그 설명(`hypothesis.explanation`)과 교훈 설명(recorder의 `explanation`)만 LLM이 쓴 글을 인용으로 넣는다. 맞지 않는 주장, 꾸민 부분, 버그가 아니라 정상 기능으로 만들었을 수 있는 표식은 "주의해서 볼 점"에 코드가 적는다.
-- `vh gate approve gate1 --run R [--note]`: TTY 확인 → `decision.json {decision, note, review_sha256, at, user=getpass.getuser()}` 작성.
+- `vh gate approve gate1 --run R [--path P] [--note]`: TTY 확인 → `decision.json {decision, note, review_sha256, at, user=getpass.getuser()}` 작성.
 - `vh next`는 `decision.json`의 `review_sha256`이 현재 review.md와 같을 때만 전이한다(본 것과 승인한 것이 같아야 함 — 이전 프로젝트 인사이트 9).
 - **세션 안에서 결정 (사용자 요청 2026-12-23)**: ColdTrace 세션의 입력창에 `accept` 또는 `reject`(`승인`, `거절`도 됨, 뒤에 이유를 붙일 수 있음)만 입력하면 `UserPromptSubmit` 훅이 활성 run의 대기 중인 관문에 `decision.json`을 쓴다(`vh/graph/gates.py`). 입력 전체가 그 형식일 때만 결정으로 본다. 대기 중인 관문이 없거나 이미 결정했으면 거부하고 이유를 보여 준다. 사람만 연다는 원칙은 그대로다: 이 이벤트는 백그라운드 에이전트의 완료 보고나 다른 세션의 메시지에도 발생하고 출처 칸이 없지만, 그런 글은 틀에 싸여 온다(에이전트가 `accept`라고만 답한 경우를 실측: `<task-notification>…`). 그래서 앞뒤에 아무것도 없는 입력만 인정한다. 다른 세션의 메시지는 실측하지 않았다. 메인 세션의 도구 허용 목록에는 프롬프트를 예약하거나 보내는 도구가 없다.
 - 다른 방법: 별도 터미널의 `vh gate`. Claude Code의 `!` 접두는 TTY가 없을 수 있으므로 쓰지 않는 것으로 안내.

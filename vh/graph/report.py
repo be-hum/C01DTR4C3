@@ -10,7 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from vh.graph.explain import cause_line
+from vh.graph.explain import cause_line, waiting_list
+from vh.graph.gates import decided, open_gates
 from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
 
@@ -60,7 +61,20 @@ def progress(s: dict[str, Any]) -> str:
         return "준비 단계"
     done, pid = s.get("results") or [], (s.get("current") or {}).get("path_id")
     busy = bool(pid) and not any(r["path_id"] == pid for r in done)
-    return f"경로 {len(done)}/{len(done) + len(s['path_queue']) + busy}"
+    aside = len(s.get("waiting") or [])
+    return f"경로 {len(done)}/{len(done) + len(s['path_queue']) + busy + aside}" + (f", 승인 대기 {aside}" if aside else "")
+
+
+def waiting(layout: Layout, s: dict[str, Any]) -> list[dict[str, Any]]:
+    """The claims that wait for a human's answer, oldest first, each with what it is about."""
+    out = []
+    for g in open_gates(s):
+        cur = next((w["current"] for w in s.get("waiting") or [] if w["current"]["path_id"] == g["path_id"]), s.get("current") or {})
+        ref = (cur.get("basis") or {}).get("handoff")
+        hyp = (read_json(layout.abs(ref))["body"] if ref else _body(layout, s["run_id"], g["path_id"], "handoff")).get("hypothesis") or {}
+        out.append({"path_id": g["path_id"], "gate": g["gate"], "decided": decided(layout, g), "since": g["pending"].get("since"),
+                    "grade": cur.get("final_grade") if g["gate"] == "gate2" else None, **{k: hyp.get(k) for k in ("cwe", "defect_site")}})
+    return out
 
 
 def when(run_id: str) -> str:
@@ -121,6 +135,8 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     rid, results = s["run_id"], s.get("results") or []
     out = [f"# 분석 결과: {name(s)}", "", f"- 상태: {STATUS.get(s['status'], s['status'])}, {progress(s)}",
            f"- 대상: `{s['target']['input_path']}`", f"- 분석 번호: {rid}"]
+    if s.get("waiting"):
+        out += ["", waiting_list(waiting(layout, s))]
     if s.get("end_reason") == "unsupported":
         out.append("- 지원하지 않는 형식이라 분석하지 않았습니다.")
     order = {v: i for i, v in enumerate(VERDICT)}
@@ -142,6 +158,9 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     brief = [(v, [r["path_id"] for r in results if r["verdict"] == v]) for v in BRIEF]
     if any(ids for _, ids in brief):
         out += ["", "## 나머지 경로", *(f"- {VERDICT[v][0]}(`{v}`): {', '.join(ids)}" for v, ids in brief if ids)]
+    if s.get("unopened"):
+        out += ["", "## 이름만 나오고 보지 못한 곳", "오케스트레이터가 의심한 곳이지만, 추가 경로 한도 때문에 분석하지 않았습니다.",
+                *(f"- `{u['site']}` ({u['from_path']}에서 언급): \"{_one_line(u['what'])}\"" for u in s["unopened"])]
     cov = s.get("coverage") or {}
     sinks = cov.get("sinks") or {}
     if sinks:

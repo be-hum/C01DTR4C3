@@ -167,6 +167,31 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None)
     return [*out, ""], warn
 
 
+GATE = {"gate1": "관문 1 (증명해 볼까요?)", "gate2": "관문 2 (기억에 남길까요?)"}
+
+
+def _waits(w: dict[str, Any]) -> str:
+    what = f"{w.get('cwe') or '?'}, `{w.get('defect_site') or '?'}`" + (f", 증명 결과 `{w['grade']}`" if w.get("grade") else "")
+    return f"- **{w['path_id']}** {GATE[w['gate']]}: {what}" + (" (답을 받았습니다. 지금 보는 경로가 끝나면 이어 갑니다)" if w.get("decided") else "")
+
+
+def waiting_list(waits: list[dict[str, Any]], shown: list[str] | None = None) -> str:
+    """`shown`: the claims whose explanation follows this list."""
+    out = [f"## 답을 기다리는 후보 {len(waits)}개", *map(_waits, waits), "",
+           f"한 개씩 `accept {waits[0]['path_id']}` 또는 `reject {waits[0]['path_id']} 이유`로, 여러 개는 한 줄에 하나씩 또는 "
+           "`accept p0001 p0002`처럼 답하시면 됩니다."]
+    rest = [w["path_id"] for w in waits if shown is not None and w["path_id"] not in shown]
+    if shown is None or rest:
+        out.append("설명은 터미널에서 " + ", ".join(f"`coldtrace report --path {p}`" for p in (rest or [w["path_id"] for w in waits])[:12]) + "로 볼 수 있습니다.")
+    return "\n".join(out)
+
+
+def set_aside(waits: list[dict[str, Any]], new: list[str]) -> str:
+    return "\n".join(["답이 필요한 후보가 생겼습니다. 기다리는 동안 다음 후보를 계속 분석합니다.", *(_waits(w) for w in waits if w["path_id"] in new),
+                      f"지금 답하셔도 되고 나중에 모아서 하셔도 됩니다. 답을 기다리는 후보는 모두 {len(waits)}개입니다. "
+                      f"설명: `coldtrace report --path {new[0]}`, 답: `accept {new[0]}` 또는 `reject {new[0]}`"])
+
+
 def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None]) -> str:
     """`outs`: node -> body of its latest output on this path."""
     ho = outs.get("handoff") or {}

@@ -123,6 +123,15 @@ def _note_notes(s: State) -> None:
         cur["basis"]["recorder"] = cur["noted"]
 
 
+def _take_turns(new: list[dict[str, Any]], queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Paths opened for a named place and ranked ones take turns, so that neither keeps the other from being looked at."""
+    ids = {p["path_id"] for p in new}  # one may already wait in the queue: it changes sides
+    rest = [p for p in queue if p["path_id"] not in ids]
+    named, ranked = [p for p in rest if p.get("focus")] + new, [p for p in rest if not p.get("focus")]
+    both = min(len(named), len(ranked))
+    return [p for pair in zip(named, ranked, strict=False) for p in pair] + named[both:] + ranked[both:]
+
+
 def _cur(s: State) -> dict[str, Any]:
     c = s.get("current")
     if c is None:
@@ -208,6 +217,15 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
     elif name == "survey":
         s["surveyed"] = True
         s["path_queue"] = copy.deepcopy((b.get("_vh") or {}).get("follow_up") or [])
+        if s.get("unopened"):
+            taken = {p["focus"]["site"] for p in s["path_queue"]}
+            s["unopened"] = [u for u in s["unopened"] if u["site"] not in taken]
+    elif name == "set_aside":
+        s["waiting"] = [*(s.get("waiting") or []), {"gate": src, "current": _cur(s), "pending": copy.deepcopy(b["_vh"]["pending"])}]
+        s["current"] = None
+    elif name == "take_up":
+        s["current"] = next(w["current"] for w in s["waiting"] if w["current"]["path_id"] == b["path_id"])
+        s["waiting"] = [w for w in s["waiting"] if w["current"]["path_id"] != b["path_id"]]
     elif name == "choose":
         cur, now = _cur(s), _passed(s)
         cur["cause"] = _judged(b)
@@ -220,13 +238,20 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         _go_on_with(_cur(s), _cur(s)["kept"])
         _cur(s).update(restored=args[0], refuted=None)
     elif name == "follow_up":
-        new = copy.deepcopy((b.get("_vh") or {}).get("follow_up") or [])
-        ids = {p["path_id"] for p in new}  # one may already wait in the queue: it moves to the front
-        s["path_queue"] = new + [p for p in s.get("path_queue") or [] if p["path_id"] not in ids]
+        facts = b.get("_vh") or {}
+        new, queue, unopened = copy.deepcopy(facts.get("follow_up") or []), s.get("path_queue") or [], facts.get("unopened") or []
+        if "opened" in facts:
+            s["path_queue"] = _take_turns(new, queue)
+            s["extra"] = s.get("extra", 0) + facts["opened"]
+        else:  # runs made before there was a limit for the whole run: to the front
+            ids = {p["path_id"] for p in new}
+            s["path_queue"] = new + [p for p in queue if p["path_id"] not in ids]
+        if unopened:
+            s["unopened"] = [*(s.get("unopened") or []), *copy.deepcopy(unopened)]
         if _cur(s)["stage"] == "no_issue" or _cur(s).get("refuted"):
             _cur(s)["cause"] = _judged(b)
-        if new:
-            _cur(s)["followed"] = _cur(s).get("followed", 0) + len(new)
+        if new or unopened:
+            _cur(s)["followed"] = _cur(s).get("followed", 0) + len(new) + len(unopened)
     elif name == "set_grade":
         if _cur(s).get("proof"):  # the changed hypothesis ends here; what was shown for the first one is still the result
             _restore_proof(s, args[0])

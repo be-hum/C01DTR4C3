@@ -116,7 +116,9 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
 def found_here(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
     """Defects earlier paths of this run already took as far as the web search, one entry each."""
     out = []
-    for r in state.get("results") or []:
+    aside = [{"path_id": w["current"]["path_id"], "basis": w["current"].get("basis"), "verdict": f"waits for a human at {w['gate']}"}
+             for w in state.get("waiting") or []]
+    for r in [*(state.get("results") or []), *aside]:
         pid, basis = r["path_id"], r.get("basis") or {}
         hp = layout.abs(basis["handoff"]) if "handoff" in basis else latest_out(layout, state["run_id"], pid, "handoff")
         if hp is None:

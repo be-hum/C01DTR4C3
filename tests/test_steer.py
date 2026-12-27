@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from vh.graph import report, runner
+from vh.graph.gates import answer
 from vh.graph.state import Layout, load, new_state, set_active
 from vh.hooks_policy import decide
 from vh.jsonio import read_json, write_json
@@ -29,6 +30,7 @@ GO = {"finding": "fulfilled", "choice": "go_on", "why": "근거 충분", "eviden
 SHORT = {"finding": "incomplete", "cause": "수신 데이터가 이어지는지 모름"}  # a stage that did not do what it is for
 ASK = {**SHORT, "choice": "ask", "why": "연결 미확인", "evidence": ["repro"], "question": "does recv reach srv!0x2010?"}
 OVER = {"finding": "wrong", "cause": "주장이 바이너리와 다름", "choice": "go_on", "why": "더 볼 것이 없음", "evidence": ["claim:c1"]}
+UNKNOWN = {"status": "unverifiable", "evidence": [], "queries": []}  # the web search found nothing
 POC = {"marker_type": "pc_control", "proves": "hypothesis", "explanation": "x",
        "trigger": {"channel": "tcp", "lang": "python", "code": "import os\nos.environ['SNITCH_PC']\n"},
        "benign": {"channel": "tcp", "lang": "python", "code": "pass\n"},
@@ -81,13 +83,13 @@ class Run:
         return got
 
     def approve(self) -> None:
-        d = self.layout.abs(self.at["review"]).parent
-        write_json(d / "decision.json", {"decision": "approve", "review_sha256": self.state["pending"]["review_sha256"]})
+        """What the human types, whether the run has stopped or goes on with another path."""
+        assert answer(self.layout, "accept") is not None
         self.at = self.next()
 
     def to_poc(self) -> None:
         """From the web search over gate 1 to poc_writer."""
-        self.answer({"status": "unverifiable", "evidence": [], "queries": []})
+        self.answer(UNKNOWN)
         self.approve()
 
     def record(self) -> None:
@@ -308,7 +310,7 @@ def test_places_left_out_are_looked_at_once_at_the_end(start):
     r.nodes["coverage"] = lambda _: {"sinks": cov["sinks"]}
     r.answer(NO_ISSUE)
     r.answer({**GO, "evidence": ["basis"]})
-    assert r.at["then"].startswith("vh commit survey") and r.input["task"]["left_out"][0]["sink"] == "strcpy@srv!0x3010"
+    assert r.at["then"].startswith("vh commit survey") and r.input["task"]["left_out"][0]["site"] == "srv!0x3010"
     r.answer({"why": "로그 함수는 보지 않았음", "evidence": ["left_out:cut"], "follow_up": [{"site": "srv!0x3010", "what": "unbounded"}]})
     path = r.input["task"]["path"]
     assert r.at["agent"] == "reason" and path["focus"]["site"] == "srv!0x3010" and path["path_id"] == "p0002"
@@ -318,15 +320,10 @@ def test_places_left_out_are_looked_at_once_at_the_end(start):
 
 
 def test_a_sibling_at_the_same_call_is_not_taken_for_a_repetition(start):
-    r = start(SEEN, proofs=(proof("confirmed"),))
+    r = start(SEEN)
     r.answer(hyp("first"))
     r.answer({**GO, "follow_up": [{"site": G, "what": "another cause that ends at the same copy"}]})
-    r.to_poc()
-    r.answer(POC)
-    r.answer({**GO, "evidence": ["verdict"]})
-    r.record()
-    r.answer({**GO, "evidence": ["grade"]})
-    r.approve()
+    r.answer(UNKNOWN)  # the first waits at gate 1 now
     r.answer(hyp("other cause, same call"))
     assert r.at["action"] == "decide" and r.state["current"]["path_id"] == "p0002" and replays(r)
 

@@ -29,6 +29,11 @@ DEFAULTS: dict[str, Any] = {
               # it also finds out whether each stage did what it is for, and why not, and picks the way back: another go at the
               # reproduction, the proof or the notes, or an earlier stage. N_RETURN: all ways back of one path together
               "stages": True, "N_FIX": 2, "N_NOTE": 1, "N_RETURN": 4,
+              # a claim that needs a human waits aside while the run goes on with the next path (SPEC 7.7)
+              "defer_gates": True,
+              # paths the Orchestrator opens for places it named: at most this share of the ranked queue in the whole run, taking
+              # turns with it. Places beyond that are kept and shown to it again at the end
+              "EXTRA_SHARE": 0.25,
               "N_SURVEY": 3},  # places it may add once, at the end, from those the run did not look at
     "enumerate": {
         "max_depth": 8,

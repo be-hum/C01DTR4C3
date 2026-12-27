@@ -18,7 +18,7 @@ from vh import schemas
 from vh.graph import explain, report
 from vh.graph.edges import AGENT_NAME, LLM_NODES, MAIN_NODES, NODE_KIND, GraphError
 from vh.graph.effects import step
-from vh.graph.gates import Refused, write_decision
+from vh.graph.gates import Refused, open_gates, valid_decision, write_decision
 from vh.graph.state import (
     Layout,
     StateLocked,
@@ -128,9 +128,9 @@ def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[
 
 
 # ---- gates --------------------------------------------------------------------------------------------------------
-def gate_command(layout: Layout, gate: str, run_id: str, decision: str = "approve") -> str:
+def gate_command(layout: Layout, gate: str, run_id: str, path_id: str, decision: str = "approve") -> str:
     """Works when pasted into any terminal: `vh` is on PATH only inside bin/coldtrace sessions."""
-    return f"cd {shlex.quote(str(layout.root.resolve()))} && .venv/bin/vh gate {decision} {gate} --run {run_id}"
+    return f"cd {shlex.quote(str(layout.root.resolve()))} && .venv/bin/vh gate {decision} {gate} --run {run_id} --path {path_id}"
 
 
 REVIEW_DETAILS = "\n---\n\n# 자료 원문\n"  # before it: the explanation for the human; after it: the stored outputs
@@ -155,16 +155,67 @@ def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
         p = bundles.basis_out(layout, s, node)
         if p is not None:
             parts += [f"## {node} ({layout.rel(p)})", "```json", dumps(read_json(p)["body"]).rstrip(), "```", ""]
-    parts += ["## decide", "", "In the ColdTrace session type `accept` or `reject` (a reason may follow), "
-              "or in your own terminal:", "", *(f"    {gate_command(layout, gate, s['run_id'], d)}"
+    parts += ["## decide", "", f"In the ColdTrace session type `accept {pid}` or `reject {pid}` (a reason may follow), "
+              "or in your own terminal:", "", *(f"    {gate_command(layout, gate, s['run_id'], pid, d)}"
                                                          for d in ("approve", "reject")), ""]
     return "\n".join(parts)
 
 
+def _write_review(layout: Layout, s: dict[str, Any], gate: str, d: Path) -> dict[str, Any]:
+    write_text(d / "review.md", _review_text(layout, s, gate))
+    return {"review": layout.rel(d / "review.md"), "review_sha256": sha256_file(d / "review.md")}
+
+
+def _answered(layout: Layout, s: dict[str, Any]) -> dict[str, Any] | None:
+    """The claim to take up next: one a human has answered, those at gate 2 first since they are nearly done. An answer that does
+    not belong to the review as it was shown does not count: the review is written anew and waits again."""
+    ready = []
+    for w in s["waiting"]:
+        p = w["pending"]
+        d, review = layout.abs(p["dir"]), layout.abs(p["review"])
+        if valid_decision(layout, p):
+            ready.append(w)
+        elif (d / "decision.json").is_file() or not review.is_file() or sha256_file(review) != p["review_sha256"]:
+            if (d / "decision.json").is_file():
+                (d / "decision.json").replace(d / "decision.invalid.json")
+            p.update(_write_review(layout, {**s, "current": w["current"]}, w["gate"], d), shown=False,
+                     problem="the answer did not match the review shown, or the review was changed; decide again")
+    return min(ready, key=lambda w: w["gate"] != "gate2", default=None)
+
+
+MAX_SHOWN = 15000  # characters of explanations in one answer of `vh next`: the window repeats them word for word
+
+
+def _hold(layout: Layout, s: dict[str, Any]) -> dict[str, Any]:
+    """Nothing is left but claims that wait for a human. Each is explained in full once; later stops only list it."""
+    wait = open_gates(s)
+    fresh = [g for g in wait if not g["pending"].get("shown")] or wait[:1]
+    texts: list[str] = []
+    for g in fresh:
+        text = layout.abs(g["pending"]["review"]).read_text(encoding="utf-8").split(REVIEW_DETAILS)[0].rstrip()
+        if texts and sum(map(len, texts)) + len(text) > MAX_SHOWN:
+            break
+        texts.append(text if len(wait) == 1 else f"---\n\n**{g['path_id']}, {explain.GATE[g['gate']]}**\n\n{text}")
+        g["pending"]["shown"] = True
+    first, pids = wait[0], [g["path_id"] for g in wait]
+    out = {"action": "await_gate", "gate": first["gate"], "path_id": first["path_id"], "review": first["pending"]["review"],
+           "waiting": [{"path_id": g["path_id"], "gate": g["gate"], "review": g["pending"]["review"]} for g in wait],
+           "answer": "type `accept` or `reject` in this session (a reason may follow)" if len(wait) == 1 else
+           f"type `accept {pids[0]}` or `reject {pids[0]}` in this session (a reason may follow); several at once: `accept {' '.join(pids[:2])}`, "
+           "or one decision per line",
+           "human_cmd": gate_command(layout, first["gate"], s["run_id"], first["path_id"])}
+    head = [] if len(wait) == 1 else [explain.waiting_list(report.waiting(layout, s), [g["path_id"] for g in fresh[:len(texts)]])]
+    out["explain"] = "\n\n".join(head + texts)
+    if problems := [f"{g['path_id']}: {g['pending']['problem']}" for g in wait if g["pending"].get("problem")]:
+        out["problem"] = "; ".join(problems)
+    return out
+
+
 # ---- vh next ------------------------------------------------------------------------------------------------------
 def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None = None,
-          prepare: Any = None) -> dict[str, Any]:
-    """`registry`/`prepare` are for tests; the CLI always uses the real nodes and service preparation."""
+          prepare: Any = None, seen: bool = True) -> dict[str, Any]:
+    """`registry`/`prepare` are for tests; the CLI always uses the real nodes and service preparation. `seen` false: a new window
+    opens after this call, so nothing counts as shown to the human yet."""
     if registry is None:
         registry, prepare = REGISTRY, prepare_agent
     cfg = run_config(layout, run_id)
@@ -173,8 +224,22 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
         if s["status"] == "failed":
             s["status"] = "running"  # re-run the node that failed
         out: dict[str, Any]
+        defer = cfg["graph"].get("defer_gates") is True
         while True:
             n = s["node"]
+            if n == "enumerate" and s.get("waiting"):  # between two paths: answers go first
+                if w := _answered(layout, s):
+                    k = _alloc(s, scope_of(s, n), n)
+                    f = layout.node_dir(run_id, scope_of(s, n), n, k) / "out.json"
+                    body = {"answered": w["gate"], "path_id": w["current"]["path_id"]}
+                    write_json(f, _envelope(s, n, scope_of(s, n), k, body))
+                    s, _, _ = step(s, n, body, cfg, body_ref=layout.rel(f), at=utc_now())
+                    s["pending"] = w["pending"]
+                    continue
+                if s["path_queue"] == [] and (s.get("coverage") or not cfg["graph"].get("coverage")):
+                    s["status"] = "awaiting_gate"
+                    out = _hold(layout, s)
+                    break
             if n == "END":
                 out = {"action": "end", "summary": _summary(s), "explain": report.text(layout, s, limit=20)}
                 if s["status"] == "ask_user":
@@ -239,9 +304,7 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
             if not p or p.get("kind") != "gate" or p.get("gate") != n:
                 k = _alloc(s, scope, n)
                 d = layout.node_dir(run_id, scope, n, k)
-                write_text(d / "review.md", _review_text(layout, s, n))
-                p = {"kind": "gate", "gate": n, "dir": layout.rel(d), "attempt": k,
-                     "review": layout.rel(d / "review.md"), "review_sha256": sha256_file(d / "review.md")}
+                p = {"kind": "gate", "gate": n, "dir": layout.rel(d), "attempt": k, **_write_review(layout, s, n, d)}
                 s["pending"] = p
             dec_file = layout.abs(p["dir"]) / "decision.json"
             problem = None
@@ -255,16 +318,26 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                     _run_tasks(layout, s, body, tasks)
                     continue
                 problem = "decision.json does not match the review shown; decide again"
+            elif defer:
+                body, f = {"decision": "wait"}, layout.abs(p["dir"]) / "wait.json"
+                write_json(f, _envelope(s, n, scope, p["attempt"], body))
+                s, _, _ = step(s, n, body, cfg, body_ref=layout.rel(f), facts={"pending": {**p, "since": utc_now()}}, at=utc_now())
+                continue
             s["status"] = "awaiting_gate"
             out = {"action": "await_gate", "gate": n, "path_id": s["current"]["path_id"], "review": p["review"],
                    "answer": "type `accept` or `reject` in this session (a reason may follow)",
-                   "human_cmd": gate_command(layout, n, run_id)}
+                   "human_cmd": gate_command(layout, n, run_id, s["current"]["path_id"])}
             shown = layout.abs(p["review"]).read_text(encoding="utf-8")
             if REVIEW_DETAILS in shown:  # a gate opened before this existed has none
                 out["explain"] = shown.split(REVIEW_DETAILS)[0]
             if problem:
                 out["problem"] = problem
             break
+        new = [w for w in s.get("waiting") or [] if not w["pending"].get("noticed")]
+        if new and out["action"] != "await_gate":
+            out["notice"] = explain.set_aside(report.waiting(layout, s), [w["current"]["path_id"] for w in new])
+        for w in s.get("waiting") or []:
+            w["pending"].update({"noticed": True} if seen else {"shown": False})
         t.state = s
     return {"run": run_id, **out}
 
@@ -390,6 +463,7 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
 def status(layout: Layout, run_id: str) -> dict[str, Any]:
     s = load(layout, run_id)
     return {"run": run_id, "node": s["node"], "status": s["status"], "pending": s.get("pending"),
+            "waiting": [{k: g[k] for k in ("path_id", "gate")} | {"review": g["pending"]["review"]} for g in open_gates(s)],
             "queue_len": len(s["path_queue"] or []), "results": _summary(s),
             "last_transitions": [{k: h[k] for k in ("seq", "from", "to", "edge")} for h in s["history"][-5:]]}
 
@@ -411,6 +485,9 @@ def replay(layout: Layout, run_id: str) -> dict[str, Any]:
     for key in ("node", "results", "path_queue"):
         if s[key] != stored[key]:
             return {"run": run_id, "ok": False, "error": f"replayed {key} differs from stored state"}
+    got, want = ([(w["gate"], w["current"]["path_id"]) for w in x.get("waiting") or []] for x in (s, stored))
+    if got != want:
+        return {"run": run_id, "ok": False, "error": "replayed waiting differs from stored state"}
     return {"run": run_id, "ok": True, "transitions": len(stored["history"])}
 
 

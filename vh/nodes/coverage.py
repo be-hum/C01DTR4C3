@@ -114,7 +114,8 @@ def run(ctx: Any) -> dict[str, Any]:
     first = {p["path_id"] for p in queue}
     added = {p["path_id"]: p for h in ctx.state["history"] for p in (h.get("facts") or {}).get("follow_up") or []}
     queue += [p for i, p in added.items() if i not in first]  # paths the Orchestrator added
-    res = measure(program, read_json(d / "marks.json"), queue, ctx.state["results"], ctx.cfg,
+    aside = [{"path_id": w["current"]["path_id"], "verdict": "waiting"} for w in ctx.state.get("waiting") or []]  # looked at already
+    res = measure(program, read_json(d / "marks.json"), queue, [*ctx.state["results"], *aside], ctx.cfg,
                   load_rules(), read)
     write_json(d / "coverage.json", {**res, "reasons": REASONS})
     lists = ("missed_sinks", "unread_functions", "loose_code")

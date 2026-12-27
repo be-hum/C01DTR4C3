@@ -479,13 +479,19 @@ def status(layout: Layout, given: str | None) -> int:
     cur = s.get("current") or {}
     pid = cur.get("path_id")
     extra = ""
-    if st == "awaiting_gate" and pending.get("gate"):
+    waits = report.waiting(layout, s) if s.get("waiting") else []
+    if st == "awaiting_gate" and s.get("waiting"):
+        extra = f" ({len(waits)}개)"
+    elif st == "awaiting_gate" and pending.get("gate"):
         extra = f" ({pending['gate']}" + (f", {pid}" if pid else "") + ")"
     elif st not in report.ENDED and s.get("node"):
         extra = f" ({pid + ' ' if pid else ''}{s['node']})"
     print(f"  {_paint('상태', '2', sys.stdout)}    {_paint(st_txt + extra, _status_color(st), sys.stdout)} · {report.progress(s)}")
     print(f"  {_paint('대상', '2', sys.stdout)}    {s['target']['input_path']}")
 
+    for w in waits:
+        print(f"  {_paint('승인', '2', sys.stdout)}    {w['path_id']} {w['gate']} {w.get('cwe') or ''} {w.get('defect_site') or ''}"
+              + (" (답함)" if w["decided"] else ""))
     results = s.get("results") or []
     if results:
         order = {v: i for i, v in enumerate(report.VERDICT)}
@@ -499,7 +505,7 @@ def status(layout: Layout, given: str | None) -> int:
     ref = target_name if " " not in target_name else f'"{target_name}"'
     if st == "awaiting_gate":
         hint = "coldtrace 로 열어 accept(승인) 또는 reject(거절) 입력"
-        if pid:
+        if pid := pid or (waits[0]["path_id"] if waits else None):
             hint += f"  (상세: coldtrace report --path {pid})"
     elif st == "done":
         hint = "coldtrace report 로 전체 결과 확인" if is_active else f"coldtrace report {ref} 로 전체 결과 확인"
@@ -526,7 +532,8 @@ def show(layout: Layout, given: str | None, path_id: str | None = None) -> int:
             print(report.path_detail(layout, s, path_id))
         except LookupError:
             known = sorted({r["path_id"] for r in s.get("results") or []}
-                           | ({s["current"]["path_id"]} if (s.get("current") or {}).get("path_id") else set()))
+                           | ({s["current"]["path_id"]} if (s.get("current") or {}).get("path_id") else set())
+                           | {w["current"]["path_id"] for w in s.get("waiting") or []})
             say(f"경로 '{path_id}'를 찾지 못했습니다." + (f" 있는 경로: {', '.join(known)}" if known else ""))
             return 1
         return 0
@@ -710,7 +717,7 @@ def doing(layout: Layout, rid: str) -> str:
 
 def next_(layout: Layout) -> int:
     rid, live, step_t0, last, frame = active_run(layout) or "", sys.stderr.isatty(), time.monotonic(), "", 0
-    p = subprocess.Popen([str(ROOT / ".venv" / "bin" / "vh"), "next"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([str(ROOT / ".venv" / "bin" / "vh"), "next", "--before-window"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
     while True:
         try:
             out, _ = p.communicate(timeout=0.15 if live else 1.0)

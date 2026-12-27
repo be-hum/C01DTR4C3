@@ -147,10 +147,15 @@ def _kept_seen(s: State) -> bool:
     return bool((_kept(s) or {}).get("reproduced"))
 
 
+def _waiting(s: State) -> bool:
+    """Claims set aside at a gate: the run cannot end before a human has answered them."""
+    return bool(s.get("waiting"))
+
+
 def _surveys(s: State, b: Body, c: dict) -> bool:
     """Once per run, when places were left out; never in a run that was told to look at one call only."""
     return (_stages(c) and not s.get("surveyed") and not c.get("enumerate", {}).get("only_sink")
-            and bool((b.get("sinks") or {}).get("missed")))
+            and bool((b.get("sinks") or {}).get("missed") or s.get("unopened")))
 
 
 # ---- the table ---------------------------------------------------------------------------------------------------
@@ -169,16 +174,25 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E07", "enumerate", "reason", lambda s, b, c: b.get("next") is not None and b.get("missing") == [],
      (("pop_path",),), "next path fully summarized"),
     # E08 is kept for runs created before `coverage` existed: their frozen config has no graph.coverage (vh replay)
-    ("E08", "enumerate", "END", lambda s, b, c: "next" in b and b["next"] is None and not _coverage(c),
+    ("E08", "enumerate", "END", lambda s, b, c: "next" in b and b["next"] is None and not _coverage(c) and not _waiting(s),
      (("take_queue",), ("finish", "done")), "path queue empty"),
     ("E34", "enumerate", "coverage", lambda s, b, c: "next" in b and b["next"] is None and _coverage(c),
      (("take_queue",),), "path queue empty, measure coverage"),
-    ("E35", "coverage", "END", lambda s, b, c: not _surveys(s, b, c), (("set_coverage",), ("finish", "done")), "coverage measured"),
+    ("E35", "coverage", "END", lambda s, b, c: not _surveys(s, b, c) and not _waiting(s), (("set_coverage",), ("finish", "done")), "coverage measured"),
     ("E70", "coverage", "survey", _surveys, (("set_coverage",),), "places were left out, the Orchestrator looks at which"),
     ("E71", "survey", "enumerate", lambda s, b, c: bool((b.get("_vh") or {}).get("follow_up")), (("survey",),),
      "the Orchestrator adds places"),
-    ("E72", "survey", "END", lambda s, b, c: not (b.get("_vh") or {}).get("follow_up"), (("survey",), ("finish", "done")),
+    ("E72", "survey", "END", lambda s, b, c: not (b.get("_vh") or {}).get("follow_up") and not _waiting(s), (("survey",), ("finish", "done")),
      "nothing added"),
+    # Claims set aside at a gate. Only the runner says "wait", and it takes a claim up again only with a human's decision.
+    ("E80", "gate1", "enumerate", lambda s, b, c: b.get("decision") == "wait", (("set_aside",),), "waits for a human, the run goes on"),
+    ("E81", "gate2", "enumerate", lambda s, b, c: b.get("decision") == "wait", (("set_aside",),), "waits for a human, the run goes on"),
+    ("E82", "enumerate", "gate1", lambda s, b, c: b.get("answered") == "gate1", (("take_up",),), "a human answered"),
+    ("E83", "enumerate", "gate2", lambda s, b, c: b.get("answered") == "gate2", (("take_up",),), "a human answered"),
+    ("E84", "coverage", "enumerate", lambda s, b, c: not _surveys(s, b, c) and _waiting(s), (("set_coverage",),),
+     "coverage measured, claims still wait for a human"),
+    ("E85", "survey", "enumerate", lambda s, b, c: not (b.get("_vh") or {}).get("follow_up") and _waiting(s), (("survey",),),
+     "nothing added, claims still wait for a human"),
     ("E09", "summarize", "reason", lambda s, b, c: b["_vh"]["missing"] == [],
      (("set_missing",),), "all summaries present"),
     ("E30", "summarize", "summarize", lambda s, b, c: bool(b["_vh"]["missing"]),
