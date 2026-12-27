@@ -25,7 +25,7 @@
   },
   "allOf": [
     {"if": {"properties": {"status": {"const": "not_found"}}},
-     "then": {"properties": {"queries": {"minItems": 2}}}},
+     "then": {"properties": {"queries": {"minItems": 1}}}},
     {"if": {"properties": {"status": {"enum": ["duplicate", "distinct"]}}},
      "then": {"properties": {"evidence": {"minItems": 1}}}}
   ]

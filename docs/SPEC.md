@@ -846,7 +846,8 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 
 ### 13.4 dup_checker 검색 실행 증거
 `PostToolUse` 훅이 dup_checker의 WebSearch/WebFetch 호출(질의·URL·결과 개수)을 `runs/<id>/<path_id>/dup_checker/a<k>/tool_log.jsonl`에 남긴다(훅 = vh 코드이므로 LLM 쓰기가 아님). commit 시:
-- `not_found`: `queries` ≥ 2이고 그 질의가 모두 tool_log에 있으며 각 결과 개수 기록이 있음.
+- **도구를 쓸지, 얼마나 쓸지는 에이전트가 정한다 (사용자 지시 2026-12-27)**. 코드는 답에 필요한 근거만 본다: 실제 결과를 돌려준 검색 없이 `not_found`라고 할 수 없고, 검색하지 않았으면 `unverifiable`이다(전에는 검색 2번을 요구했다).
+- `not_found`: `queries` ≥ 1이고 그 질의가 모두 tool_log에 있으며 각 결과 개수 기록이 있음.
 - `duplicate/distinct`: `evidence[].url`이 tool_log의 결과 또는 WebFetch URL에 있음.
 - 검색 질의에 사용자 이름·홈 경로·run 경로가 있으면 PreToolUse에서 차단. (M6) run ID, 파일 해시, 이메일 주소(메일링 리스트 보관소 때문에 URL 경로는 예외), WebFetch의 loopback·사설 주소·http(s) 아닌 URL도 막는다.
 - **검색 모드 `dup.search` (2026-12-23)**: 미공개 취약점의 내용이 검색어로 새지 않게 한다. 코드가 `in.json`의 `task.search`에 적고 PreToolUse 훅이 허용 목록으로 강제한다(모드를 읽지 못하면 거부).

@@ -78,9 +78,8 @@ def errors(body: dict[str, Any], log_file: Path) -> list[str]:
     errs = [f"queries: '{q}' was never searched; list only searches you ran, word for word"
             for q in body["queries"] if _q(q) not in searched]
     live = {_q(q) for q in body["queries"] if searched.get(_q(q), {}).get("live")}
-    if body["status"] == "not_found" and len(live) < 2:
-        errs.append(f"status: not_found needs 2 different searches that returned real results, got {len(live)}; "
-                    "search more, or use unverifiable if web search does not work")
+    if body["status"] == "not_found" and not live:  # how much to search is the agent's call; "nothing is public" from memory is not
+        errs.append("status: not_found needs a search that returned real results; without one the answer is unverifiable")
     errs += [f"evidence: {e['url']} was not returned by any search or fetch" for e in body["evidence"]
              if _u(e["url"]) not in seen]
     same = [e["url"] for e in body["evidence"] if e["same_defect"]]

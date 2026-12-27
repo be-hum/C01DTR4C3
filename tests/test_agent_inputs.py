@@ -144,3 +144,34 @@ def test_the_tools_are_not_offered_where_their_libc_differs(tmp_path):
     s = {"run_id": "r1", "current": {"path_id": "p0001"},
          "target": {"format": "elf", "programs": [{"id": "t", "role": "main", "path": str(exe), "sha256": "0" * 64}]}}
     assert box_for(Layout(tmp_path), s).tools and box_for(Layout(tmp_path), s, DockerBox).tools is None
+
+
+@pytest.mark.parametrize("status, searches, refused", [
+    ("not_found", 0, True), ("not_found", 1, False), ("unverifiable", 0, False)])
+def test_how_much_to_search_is_the_agents_call(tmp_path, status, searches, refused):
+    """Only "nothing is public" needs a search behind it: from memory nobody can know that."""
+    from vh import schemas
+    from vh.nodes import dup_rules
+
+    log = tmp_path / "tool_log.jsonl"
+    queries = [f"acmed overflow {i}" for i in range(searches)]
+    log.write_text("".join(json.dumps({"tool": "WebSearch", "query": q, "live": True, "urls": []}) + "\n" for q in queries))
+    body = {"status": status, "queries": queries, "evidence": []}
+    assert bool(schemas.errors("dup_checker", body) + dup_rules.errors(body, log)) is refused
+
+
+def test_a_search_answered_from_memory_does_not_count(tmp_path):
+    from vh.nodes import dup_rules
+
+    log = tmp_path / "tool_log.jsonl"
+    log.write_text(json.dumps({"tool": "WebSearch", "query": "acmed", "live": False, "urls": []}) + "\n")
+    assert dup_rules.errors({"status": "not_found", "queries": ["acmed"], "evidence": []}, log)
+
+
+def test_a_published_entry_may_settle_it_without_a_search(tmp_path):
+    from vh.nodes import dup_rules
+
+    url, log = "https://osv.dev/vulnerability/CVE-2020-1", tmp_path / "tool_log.jsonl"
+    log.write_text(json.dumps({"tool": "osv", "live": True, "urls": [url]}) + "\n")
+    same = {"url": url, "title": "t", "same_defect": True, "relevance": "same cause"}
+    assert dup_rules.errors({"status": "duplicate", "queries": [], "evidence": [same]}, log) == []
