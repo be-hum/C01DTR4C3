@@ -25,7 +25,11 @@ DEFAULTS: dict[str, Any] = {
               "coverage": True, "open_claims": True,
               # the Orchestrator judges each hypothesis and each no_issue (SPEC 7.6); the two limits, per path, stop costs:
               # how often it may ask the hypothesis stage again, and how many follow-up paths it may open
-              "steer": True, "N_ASK": 2, "N_FOLLOW_UP": 3},
+              "steer": True, "N_ASK": 2, "N_FOLLOW_UP": 3,
+              # it also finds out whether each stage did what it is for, and why not, and picks the way back: another go at the
+              # reproduction, the proof or the notes, or an earlier stage. N_RETURN: all ways back of one path together
+              "stages": True, "N_FIX": 2, "N_NOTE": 1, "N_RETURN": 4,
+              "N_SURVEY": 3},  # places it may add once, at the end, from those the run did not look at
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,

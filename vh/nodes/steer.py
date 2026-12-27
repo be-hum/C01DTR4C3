@@ -1,7 +1,8 @@
-"""What the Orchestrator judges between hypothesis and proof (SPEC 7.6), and what code makes of its answer.
+"""What the Orchestrator judges after each stage, and what code makes of its answer (SPEC 7.6).
 
-It reads records only: what reason handed in, what code found, and which functions reason never opened. Code lists that as
-`evidence` with ids, the answer has to cite them, and an answer can only pick among the moves the transition table allows.
+Did the stage do what it is for, and if not: is its result wrong, incomplete, or did the test itself not take place? It reads
+records only. Code lists what is known as `evidence` with ids, the answer has to cite them, and it can only pick among `moves`,
+the transitions that are open now.
 """
 from __future__ import annotations
 
@@ -13,17 +14,64 @@ from typing import Any
 from vh.graph.state import Layout
 from vh.ids import path_id
 from vh.jsonio import read_json
+from vh.kb import records
 from vh.nodes import bundles
+from vh.nodes.enumerate import enumerate_paths
+from vh.nodes.mark import load_rules
 
 READS = ("decompile", "disassemble")  # Ghidra tools that show a function's code
 MAX_LISTED = 40
+MAX_LEFT_OUT = 80  # places without a look, most risky first
+MAX_CODE = 8000    # characters of a script or PoC
+PROOF_ELSEWHERE = ("verdict", "conditions", "runs", "summary", "danger", "evidence_dir", "inputs", "nonce_ids", "snapshot_id")
+WIDE_DEPTH = 24    # calls, when a named place is searched for beyond the run's own limits
+
+
+PURPOSE = {
+    "hypothesis": "A defect somebody else could test: input an attacker controls reaches it with the size or value it needs, and the "
+                  "record shows that, by claims the binary confirms or by a reproduction that ran.",
+    "no_issue": "The stated basis rules out a defect on the whole path, for every input that reaches the sink.",
+    "proof": "The defect of the hypothesis, and no other cause, makes the target do what the verdict says. A failure speaks against "
+             "the defect only when the target ran and the input got to it.",
+    "notes": "The lesson agrees with the grade and with what was seen, and would help with other code.",
+    "survey": "Nothing that deserved a look was left out only because of a limit or the ranking.",
+}
+
+
+def moves(state: dict[str, Any], cfg: dict[str, Any], reproduced: bool = False) -> dict[str, str]:
+    """What `choice` may be now, and what each does. Limits only take moves away; `go_on` is always there."""
+    cur, g = state["current"], cfg["graph"]
+    stage, stages = cur["stage"], g.get("stages") is True
+    back = not stages or cur.get("returned", 0) < g["N_RETURN"]
+    earlier = ("the version from before your question goes on" if cur.get("kept")
+               else "the earlier proof of this path stands as its result" if cur.get("proof") else None)
+    if stage == "notes":
+        out = {"go_on": "the notes go to the human at gate 2"}
+        if back and cur.get("renoted", 0) < g["N_NOTE"]:
+            out["redo"] = "the notes are written again; `question` names what is wrong"
+        return out
+    if stage == "proof":
+        out = {"go_on": "no further try: the best proof of this path is recorded with the verdict code gave it"}
+        if back and cur["attempt"]["prove"] < g["N_PROVE"]:
+            out["redo"] = "another PoC for the same hypothesis; `question` names what has to change (launch, environment, input, marker)"
+    else:
+        out = {"go_on": earlier or "no_issue stands" if stage == "no_issue" else
+               earlier or "it is recorded as rejected" if cur.get("refuted") else "the hypothesis goes to the web search and gate 1"}
+        if stages and back and stage == "hypothesis" and not reproduced and cur.get("fixed", 0) < g["N_FIX"]:
+            out["fix_repro"] = ("only the reproduction script is written again, hypothesis and claims stay (cheap); `question` names what "
+                                "kept it from testing the defect")
+    if back and cur.get("asked", 0) < g["N_ASK"]:
+        out["ask"] = "back to the hypothesis stage with `question` (a whole round" + (", gate 1 included)" if stage == "proof" else ")")
+        if stages and stage != "proof":
+            out["summary"] = "the functions in `functions` are summarized again first, then a whole hypothesis round"
+    return out
 
 
 def left(state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, int]:
-    """Moves this path still has. A follow-up path opens no further ones, so a run always ends."""
+    """A follow-up path opens no further ones, so a run always ends."""
     cur, g = state["current"], cfg["graph"]
-    return {"ask": max(0, g["N_ASK"] - cur.get("asked", 0)),
-            "follow_up": 0 if cur["path"].get("focus") else max(0, g["N_FOLLOW_UP"] - cur.get("followed", 0))}
+    n = 0 if cur["path"].get("focus") or cur["stage"] == "notes" else max(0, g["N_FOLLOW_UP"] - cur.get("followed", 0))
+    return {"follow_up": n, **({"returns": max(0, g["N_RETURN"] - cur.get("returned", 0))} if g.get("stages") else {})}
 
 
 def _program(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
@@ -67,19 +115,36 @@ def looked_at(layout: Layout, state: dict[str, Any], program: dict[str, Any]) ->
             "callers": unread(callers)}
 
 
+def _tail(text: Any, limit: int) -> str:
+    text = str(text or "").strip()
+    return text if len(text) <= limit else "[...] " + text[-limit:]
+
+
+def _repro_says(rep: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The reproduction with what each run printed: the output can show why a test did not count, also when code's reason is off."""
+    if not rep:
+        return [("repro", "no reproduction was handed in")]
+    out = [("repro", "vh reproduced it on a fresh machine" if rep.get("reproduced") else f"not reproduced: {rep.get('why')}")]
+    if not rep.get("reproduced"):
+        for i, r in enumerate(rep.get("runs") or [], 1):
+            out.append((f"repro_run:{i}", f"{r['run']}: exit {'none, stopped at the time limit' if r.get('exit') is None else r['exit']}, "
+                        f"target {'started' if r.get('target_started') else 'not seen to start'}, {len(r.get('events') or [])} events; "
+                        f"printed: {_tail(r.get('output_tail'), 1200)}"))
+    return out + [(f"faked:{i}", x) for i, x in enumerate(rep.get("faked") or [], 1)]
+
+
 def _evidence(result: dict[str, Any], note: dict[str, Any], check: dict[str, Any], emu: dict[str, Any], path: dict[str, Any],
               seen: dict[str, Any]) -> list[dict[str, str]]:
     out: list[tuple[str, str]] = []
     args = {c["id"]: c.get("args") for c in result.get("claims", [])}
     for c in check.get("claims", []):
-        out.append((f"claim:{c['id']}", f"{c['result']}: {c['type']} {json.dumps(args.get(c['id']), sort_keys=True)}"
+        actual = f", actual {json.dumps(c['actual'], sort_keys=True)}" if c.get("result") == "mismatch" and "actual" in c else ""
+        out.append((f"claim:{c['id']}", f"{c['result']}: {c['type']} {json.dumps(args.get(c['id']), sort_keys=True)}{actual}"
                     + (f" ({c['why']})" if c.get("why") else "")))
     if result["verdict"] == "hypothesis":
-        rep = check.get("repro")
-        out.append(("repro", "no reproduction was handed in" if not rep else "vh reproduced it on a fresh machine"
-                    if rep.get("reproduced") else f"not reproduced: {rep.get('why')}"))
-        out += [(f"faked:{i}", x) for i, x in enumerate((rep or {}).get("faked") or [], 1)]
-        out.append(("emulation", f"{emu.get('result', 'not run')}" + (f": {emu['why']}" if emu.get("why") else "")))
+        out += _repro_says(check.get("repro"))
+        stop = f"; stopped: {json.dumps(emu['stop'], sort_keys=True)}" if emu.get("stop") else ""
+        out.append(("emulation", f"{emu.get('result', 'not run')}" + (f": {emu['why']}" if emu.get("why") else "") + stop))
     else:
         out.append(("basis", result["no_issue_basis"]))
     out += [(f"open:{i}", x) for i, x in enumerate(note.get("open_questions") or [], 1)]
@@ -92,7 +157,24 @@ def _evidence(result: dict[str, Any], note: dict[str, Any], check: dict[str, Any
     elif any(seen[k] for k in ("path", "other_inputs", "callers")):
         out.append(("unread", "the hypothesis stage did not open the code of the functions in `not_opened`. It may have seen a summary"
                     + (f" or read them in one of its {seen['scripts']} scripts" if seen["scripts"] else "")))
-    return [{"id": i, "says": text} for i, text in out]
+    return _listed(out)
+
+
+def _listed(pairs: list[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"id": i, "says": text} for i, text in pairs]
+
+
+def _proof_evidence(prove: dict[str, Any], poc_note: dict[str, Any], rep: dict[str, Any] | None) -> list[dict[str, str]]:
+    summ = prove.get("summary") or {}
+    out = [("verdict", f"{prove['verdict']}, given by code" + (f": {summ['reason']}" if summ.get("reason") else ""))]
+    for r in prove.get("runs") or []:
+        facts = {k: _tail(v, 800) if isinstance(v, str) else v for k, v in r.items() if k not in ("run", "nonce") and v not in (None, [], "")}
+        out.append((f"run:{r['run']}", _tail(json.dumps(facts, sort_keys=True, ensure_ascii=False), 3000)))
+    out += [(f"warning:{i}", str(w)) for i, w in enumerate(summ.get("warnings") or [], 1)]
+    out += [(f"danger:{i}", str(w)) for i, w in enumerate(prove.get("danger") or [], 1)]
+    out += [(f"tried:{i}", x) for i, x in enumerate(poc_note.get("rejected") or [], 1)]
+    out += [(f"open:{i}", x) for i, x in enumerate(poc_note.get("open_questions") or [], 1)]
+    return _listed(out + _repro_says(rep)[:1])
 
 
 def _round(layout: Layout, state: dict[str, Any], node: str) -> dict[str, Any]:
@@ -108,50 +190,104 @@ def _round(layout: Layout, state: dict[str, Any], node: str) -> dict[str, Any]:
 
 
 def decisions(layout: Layout, run_id: str, pid: str) -> list[dict[str, Any]]:
-    """The Orchestrator's valid answers on this path, oldest first."""
+    """The Orchestrator's valid answers on this path, oldest first, each with the `stage` it was about."""
     found = [p for p in (layout.run_dir(run_id) / pid / "steer").glob("a*/out.json") if not (p.parent / "commit_failed.json").is_file()]
-    return [read_json(p)["body"] for p in sorted(found, key=lambda p: int(p.parent.name[1:]))]
+    return [{**read_json(p)["body"], "stage": read_json(p.parent / "in.json")["task"]["stage"]}
+            for p in sorted(found, key=lambda p: int(p.parent.name[1:]))]
+
+
+def _latest(layout: Layout, state: dict[str, Any], node: str) -> dict[str, Any]:
+    p = bundles.latest_out(layout, state["run_id"], state["current"]["path_id"], node)
+    return read_json(p) if p else {}
+
+
+def _hypothesis_task(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    path = state["current"]["path"]
+    reason = _round(layout, state, "reason")
+    result, note = reason["body"], reason.get("note") or {}
+    check, emu = (_round(layout, state, n).get("body") or {} for n in ("check", "emulate"))
+    seen = looked_at(layout, state, _program(layout, state))
+    rep = check.get("repro") or {}
+    return {"moves": moves(state, cfg, rep.get("reproduced") is True),
+            "result": {x: result[x] for x in ("verdict", "hypothesis", "no_issue_basis") if x in result},
+            "note": note,
+            "evidence": _evidence(result, note, check, emu, path, seen),
+            **({"repro_script": result["repro"]["script"][:MAX_CODE]} if result.get("repro") and not rep.get("reproduced") else {}),
+            **({"not_opened": {x: seen[x] for x in ("path", "other_inputs", "callers")}} if seen["recorded"] else {})}
+
+
+def _proof_task(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    ho, poc = _latest(layout, state, "handoff")["body"], _latest(layout, state, "poc_writer")
+    prove, best = _latest(layout, state, "prove")["body"], state["current"].get("proof")
+    return {"moves": moves(state, cfg),
+            "result": {"verdict": prove["verdict"], "hypothesis": {k: v for k, v in ho["hypothesis"].items() if k != "explanation"},
+                       "proof": {k: v for k, v in prove.items() if k not in PROOF_ELSEWHERE},
+                       "poc": {k: {**v, "code": v["code"][:MAX_CODE]} if k in ("trigger", "benign") else v for k, v in poc["body"].items()}},
+            "note": poc.get("note") or {},
+            "evidence": _proof_evidence(prove, poc.get("note") or {}, ho.get("repro")),
+            **({"best_so_far": best["verdict"]} if best else {})}
+
+
+def _notes_task(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    rec, facts = _latest(layout, state, "recorder"), records.recorder_task(layout, state)
+    p = bundles.basis_out(layout, state, "reason")
+    hyp = (read_json(p)["body"].get("hypothesis") or {}) if p else {}
+    seen = [("grade", str(facts["final_grade"])), ("ended", str(facts["ended"])), ("hypothesis", str(hyp.get("summary", "")))]
+    if cause := state["current"].get("cause"):
+        seen.append(("cause", f"{cause['finding']}: {cause['cause']}"))
+    if p := bundles.basis_out(layout, state, "prove"):
+        seen += [(e["id"], e["says"]) for e in _proof_evidence(read_json(p)["body"], {}, None) if e["id"] != "repro"]
+    return {"moves": moves(state, cfg), "result": rec["body"], "note": rec.get("note") or {}, "evidence": _listed(seen)}
 
 
 def build(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: dict[str, Any]) -> dict[str, Any]:
     cur = state["current"]
-    path, program = cur["path"], _program(layout, state)
-    reason = _round(layout, state, "reason")
-    result, note = reason["body"], reason.get("note") or {}
-    check, emu = (_round(layout, state, n).get("body") or {} for n in ("check", "emulate"))
-    seen = looked_at(layout, state, program)
-    kept = cur.get("kept")
-    return {
-        "schema": bundles.IN_SCHEMA, "out": layout.rel(out),
-        "task": {
-            "stage": cur["stage"],
-            "path": {x: path[x] for x in ("nodes", "names", "source", "sink", "other_inputs", "guessed", "focus") if path.get(x)},
-            "result": {x: result[x] for x in ("verdict", "hypothesis", "no_issue_basis") if x in result},
-            "note": note,
-            "evidence": _evidence(result, note, check, emu, path, seen),
-            **({"not_opened": {x: seen[x] for x in ("path", "other_inputs", "callers")}} if seen["recorded"] else {}),
-            "asked_before": [{x: d[x] for x in ("question", "why")} for d in decisions(layout, state["run_id"], cur["path_id"])
-                             if d["choice"] == "ask"],
-            "earlier_version": {"reproduced": kept["reproduced"],
-                                "hypothesis": read_json(layout.abs(kept["refs"]["reason"]))["body"]["hypothesis"]} if kept else None,
-            "found_in_this_run": bundles.found_here(layout, state),
-            "left": left(state, cfg)},
-        "retry_errors": [],
-        "envelope": {"schema": "snitch/steer/v1", "node": "steer", "run_id": state["run_id"], "path_id": cur["path_id"],
-                     "attempt": k, "inputs": []},
-    }
+    path, stage, kept = cur["path"], cur["stage"], cur.get("kept")
+    of_stage = {"proof": _proof_task, "notes": _notes_task}.get(stage, _hypothesis_task)(layout, state, cfg)
+    return _input(state, "steer", cur["path_id"], k, layout.rel(out), {
+        "stage": stage, "purpose": PURPOSE[stage],
+        "path": {x: path[x] for x in ("nodes", "names", "source", "sink", "other_inputs", "guessed", "focus") if path.get(x)},
+        **of_stage,
+        "judged_before": [{x: d[x] for x in ("stage", "finding", "cause", "choice", "question", "why") if x in d}
+                          for d in decisions(layout, state["run_id"], cur["path_id"])],
+        **({"earlier_version": {"reproduced": kept["reproduced"],
+                                "hypothesis": read_json(layout.abs(kept["refs"]["reason"]))["body"]["hypothesis"]}}
+           if kept and stage in ("hypothesis", "no_issue") else {}),
+        "found_in_this_run": bundles.found_here(layout, state),
+        "left": left(state, cfg)})
 
 
-def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: dict[str, Any]) -> list[str]:
+def _input(state: dict[str, Any], node: str, scope: str, k: int, out: str, task: dict[str, Any]) -> dict[str, Any]:
+    return {"schema": bundles.IN_SCHEMA, "out": out, "task": task, "retry_errors": [],
+            "envelope": {"schema": f"snitch/{node}/v1", "node": node, "run_id": state["run_id"], "path_id": scope,
+                         "attempt": k, "inputs": []}}
+
+
+def build_survey(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The end of the run: what was left out and why, next to what was found."""
+    cov = read_json(layout.run_dir(state["run_id"]) / "coverage.json")
+    missed = cov["missed_sinks"]
+    shown = missed[:MAX_LEFT_OUT]
+    evidence = [(f"left_out:{why}", f"{n} calls: {cov['reasons'].get(why, why)}") for why, n in cov["sinks"]["missed"].items()]
+    evidence += [(f"result:{r['path_id']}", r["verdict"] + (f", {r['cause']['finding']}: {r['cause']['cause'][:300]}" if r.get("cause") else ""))
+                 for r in state["results"] if r["verdict"] not in ("no_issue", "same_defect")]
+    return _input(state, "survey", "_run", k, layout.rel(out), {
+        "stage": "survey", "purpose": PURPOSE["survey"],
+        "result": {k: cov[k] for k in ("functions", "sinks", "paths", "sources", "indirect_calls")},
+        "evidence": _listed(evidence), "left_out": shown, "left_out_not_shown": len(missed) - len(shown),
+        "found_in_this_run": bundles.found_here(layout, state), "left": {"follow_up": cfg["graph"]["N_SURVEY"]}})
+
+
+def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
     errs = []
     have = {e["id"] for e in task["evidence"]}
     if unknown := sorted(set(body["evidence"]) - have):
         errs.append(f"evidence: not in task.evidence: {unknown}; use its ids")
-    if body["choice"] == "ask" and not task["left"]["ask"]:
-        errs.append("choice: no question is left on this path (task.left.ask); choose go_on, `why` can name the doubt")
+    if "moves" in task:  # not the survey
+        errs += _move_errors(state, body, task, cfg)
     more = body.get("follow_up") or []
     if len(more) > task["left"]["follow_up"]:
-        errs.append(f"follow_up: {len(more)} given, {task['left']['follow_up']} left on this path (task.left.follow_up)")
+        errs.append(f"follow_up: {len(more)} given, {task['left']['follow_up']} left (task.left.follow_up)")
     program = _program(layout, state)
     now = (task["result"].get("hypothesis") or {}).get("defect_site")
     taken = {d["defect_site"]: d["path_id"] for d in task["found_in_this_run"]}
@@ -169,10 +305,48 @@ def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: di
     return list(dict.fromkeys(errs))
 
 
+def _move_errors(state: dict[str, Any], body: dict[str, Any], task: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
+    errs, choice, finding = [], body["choice"], body.get("finding")
+    if choice not in task["moves"]:
+        errs.append(f"choice: {choice} is not open now (limits, or another stage); task.moves: {sorted(task['moves'])}. "
+                    "With go_on, `cause` and `why` can name the doubt")
+    if choice == "summary":
+        known = {f["fn"] for f in state["current"]["path"].get("fns") or []}
+        if unknown := sorted(set(body["functions"]) - known):
+            errs.append(f"functions: not on this path: {unknown}; use ids from task.path.nodes")
+        if len(body["functions"]) > cfg["graph"]["summarize_batch"]:
+            errs.append(f"functions: at most {cfg['graph']['summarize_batch']}")
+    if cfg["graph"].get("stages") is not True:
+        return errs
+    if finding is None:
+        return [*errs, "finding: is required"]
+    failed = (state["current"].get("refuted") if task["stage"] == "hypothesis" else
+              task["result"]["verdict"] in ("failed", "launch_error", "not_runnable") if task["stage"] == "proof" else False)
+    if finding == "fulfilled" and failed:
+        errs.append("finding: code did not confirm this result, so the stage did not do what it is for: wrong, incomplete or not_tested")
+    if finding == "fulfilled" and choice != "go_on":
+        errs.append("finding: a stage that did what it is for is not repeated: choose go_on, or say in `finding` and `cause` what is missing")
+    return errs
+
+
+def facts(layout: Layout, state: dict[str, Any], node: str, body: dict[str, Any], task: dict[str, Any],
+          cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """What code makes of a valid answer; stored with the transition, so that a replay needs no files."""
+    out: dict[str, Any] = {}
+    if new := (survey_paths(layout, state, body, cfg) if node == "survey" else follow_ups(layout, state, body)):
+        out["follow_up"] = new
+    if body.get("finding") not in (None, "fulfilled"):
+        says = {e["id"]: e["says"] for e in task["evidence"]}
+        out["evidence"] = [{"id": i, "says": says[i][:400]} for i in body["evidence"][:8]]
+    if body.get("choice") == "summary":
+        out["resummarize"] = [f for f in state["current"]["path"]["fns"] if f["fn"] in body["functions"]]
+    return out or None
+
+
 def follow_ups(layout: Layout, state: dict[str, Any], body: dict[str, Any]) -> list[dict[str, Any]]:
     """Queue entries for the places it named. A path that waits in the queue and ends there is taken instead of a new one."""
     cur, program, queue = state["current"], _program(layout, state), state.get("path_queue") or []
-    top = max(int(p["path_id"][1:]) for p in [cur, *queue, *state["results"]])
+    top = _top(state)
     calls = {e["site"]: e["callee_name"] for e in program["callgraph"]}
     out = []
     for f in body.get("follow_up") or []:
@@ -191,4 +365,32 @@ def follow_ups(layout: Layout, state: dict[str, Any], body: dict[str, Any]) -> l
             new["fn_hashes"].append(fn["fn_hash"])
         out.append({**path, **new, "path_id": path_id(top), "sink": f"{calls.get(f['site']) or 'code'}@{f['site']}", "sink_cwe": [],
                     "shape": "follow_up", "other_inputs": [], "inputs": 1, "focus": focus})
+    return out
+
+
+def _top(state: dict[str, Any]) -> int:
+    """The highest path number used so far."""
+    return max((int(p["path_id"][1:]) for p in [state.get("current") or {}, *(state.get("path_queue") or []), *state["results"]]
+                if p.get("path_id")), default=0)
+
+
+def survey_paths(layout: Layout, state: dict[str, Any], body: dict[str, Any], cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Queue entries for places that were left out: the path code finds without its limits, or else the function alone."""
+    if not body.get("follow_up"):
+        return []
+    program, top, out = _program(layout, state), _top(state), []
+    wide = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "max_depth": WIDE_DEPTH, "up_depth": WIDE_DEPTH}}
+    marks = read_json(layout.run_dir(state["run_id"]) / "marks.json")
+    wanted = {f["site"] for f in body["follow_up"]}  # only these ends: the wide search is cheap then
+    by_site = {p["sink"].split("@", 1)[-1]: p for p in enumerate_paths(
+        program, {**marks, "sinks": [s for s in marks["sinks"] if s["site"] in wanted]}, wide, load_rules())}
+    for f in body["follow_up"]:
+        top += 1
+        fn, found = function_at(program, f["site"]), by_site.get(f["site"])
+        assert fn is not None  # errors() refused it otherwise
+        path = found or {"nodes": [fn["id"]], "names": [fn["name"]], "fns": [{"fn": fn["id"], "fn_hash": fn["fn_hash"]}],
+                         "fn_hashes": [fn["fn_hash"]], "source": "unknown", "source_kind": "unknown", "sink": f"code@{f['site']}",
+                         "sink_cwe": [], "pivot": None, "alternates": 0, "score": 0.0, "other_inputs": [], "inputs": 0}
+        out.append({**path, "path_id": path_id(top), "shape": "follow_up",
+                    "focus": {"from_path": "_run", "site": f["site"], "what": f["what"]}})
     return out

@@ -139,19 +139,20 @@ REVIEW_DETAILS = "\n---\n\n# 자료 원문\n"  # before it: the explanation for 
 def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
     cur = s["current"]
     pid = cur["path_id"]
-    outs = {n: read_json(p)["body"] if (p := bundles.latest_out(layout, s["run_id"], pid, n)) else None
+    outs = {n: read_json(p)["body"] if (p := bundles.basis_out(layout, s, n)) else None
             for n in ("handoff", "dup_checker", "poc_writer", "prove", "recorder")}
     outs["steer"] = {"decisions": steer.decisions(layout, s["run_id"], pid)}
-    if cur.get("restored") == "withdrawn" and (p := bundles.latest_out(layout, s["run_id"], pid, "reason")):
+    if cur.get("restored") and (p := bundles.latest_out(layout, s["run_id"], pid, "reason")) \
+            and not (p.parent / "commit_failed.json").is_file():
         outs["steer"]["withdrawal"] = read_json(p)["body"].get("no_issue_basis")
     parts = [explain.text(gate, cur, outs), REVIEW_DETAILS, f"# {gate} — run {s['run_id']} / {pid}", "",
              f"- path: {' -> '.join(cur['path'].get('nodes', []))}",
              *[f"- GUESSED call through a function pointer, not proven: {g['caller']} -> {g['callee']} ({g['via']} at "
                f"{g['site']})" for g in cur["path"].get("guessed") or []],
              f"- final grade so far: {cur.get('final_grade')}", f"- grade hint: {cur.get('grade_hint')}", ""]
-    show = ("handoff", "steer", "dup_checker") if gate == "gate1" else ("handoff", "poc_writer", "prove", "recorder")
+    show = ("handoff", "steer", "dup_checker") if gate == "gate1" else ("handoff", "poc_writer", "prove", "steer", "recorder")
     for node in show:
-        p = bundles.latest_out(layout, s["run_id"], pid, node)
+        p = bundles.basis_out(layout, s, node)
         if p is not None:
             parts += [f"## {node} ({layout.rel(p)})", "```json", dumps(read_json(p)["body"]).rstrip(), "```", ""]
     parts += ["## decide", "", "In the ColdTrace session type `accept` or `reject` (a reason may follow), "
@@ -224,7 +225,8 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                 if not p or p.get("kind") != "main" or p.get("agent") != n:
                     k = _alloc(s, scope, n)
                     d = layout.node_dir(run_id, scope, n, k)
-                    write_json(d / "in.json", steer.build(layout, s, k, d / "out.json", cfg))
+                    build = steer.build_survey if n == "survey" else steer.build
+                    write_json(d / "in.json", build(layout, s, k, d / "out.json", cfg))
                     p = {"kind": "main", "agent": n, "in": layout.rel(d / "in.json"), "out": layout.rel(d / "out.json"),
                          "dir": layout.rel(d), "attempt": k, "commit_tries": 0}
                     s["pending"] = p
@@ -268,7 +270,7 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
 
 
 # ---- vh commit ----------------------------------------------------------------------------------------------------
-def _validate(layout: Layout, s: dict[str, Any], node: str, p: dict[str, Any]) -> tuple[list[str], dict | None]:
+def _validate(layout: Layout, s: dict[str, Any], node: str, p: dict[str, Any], cfg: dict[str, Any]) -> tuple[list[str], dict | None]:
     out_path = layout.abs(p["out"])
     if not out_path.is_file():
         return [f"{p['out']}: missing"], None
@@ -281,6 +283,8 @@ def _validate(layout: Layout, s: dict[str, Any], node: str, p: dict[str, Any]) -
         return ["<root>: must be an object with `body` (and optionally `note`)"], None
     # The agent answers with body and note; everything around them is known here and nothing it could get wrong.
     note = env.get("note") if isinstance(env.get("note"), dict) else {"reasoning": str(env.get("note") or "")}
+    if inj["task"].get("only") == "repro" and set(env["body"]) == {"repro"}:  # the rest of the result stays as it was
+        env["body"] = {**read_json(layout.abs(inj["task"]["previous"]))["body"], **env["body"]}
     env = {**inj["envelope"], "body": env["body"], "note": {"reasoning": "", "rejected": [], "open_questions": [], **note}}
     errs = schemas.errors("envelope", env)
     if errs:  # report both at once: tries are few
@@ -291,11 +295,12 @@ def _validate(layout: Layout, s: dict[str, Any], node: str, p: dict[str, Any]) -
             errs.append(f"inputs: {ref['path']} changed since in.json was built")
     errs += [f"body/{e}" for e in schemas.errors(node, env["body"])]
     if not errs:
-        errs += _semantic(layout, s, node, env["body"], inj)
+        errs += _semantic(layout, s, node, env["body"], inj, cfg)
     return errs, env
 
 
-def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any], inj: dict[str, Any]) -> list[str]:
+def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any], inj: dict[str, Any],
+              cfg: dict[str, Any]) -> list[str]:
     errs = []
     if node == "summarize":
         got = {x["addr"]: x["fn_hash"] for x in body["summaries"]}
@@ -316,14 +321,14 @@ def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any]
             if body["kb_proposal"][k] != want:
                 errs.append(f"kb_proposal/{k}: must be copied from in.json task.kb_key ({want!r}), "
                             f"got {body['kb_proposal'][k]!r}")
-    elif node == "steer":
-        errs += steer.errors(layout, s, body, inj["task"])
+    elif node in MAIN_NODES:
+        errs += steer.errors(layout, s, body, inj["task"], cfg)
     elif node == "dup_checker":
         errs += dup_rules.errors(body, layout.abs(s["pending"]["dir"]) / "tool_log.jsonl")
     return errs
 
 
-def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, Any]) -> dict[str, Any] | None:
+def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any] | None:
     cur = s.get("current") or {}
     if node == "summarize":
         prov = {"run_id": s["run_id"], "path_id": cur.get("path_id"), "attempt": env["attempt"]}
@@ -333,9 +338,8 @@ def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, A
     if node == "reason" and env["body"].get("hypothesis"):
         same = bundles.same_as(layout, s, env["body"]["hypothesis"])
         return {"same_as": same} if same else None
-    if node == "steer":
-        new = steer.follow_ups(layout, s, env["body"])
-        return {"follow_up": new} if new else None
+    if node in MAIN_NODES:
+        return steer.facts(layout, s, node, env["body"], read_json(layout.abs(s["pending"]["in"]))["task"], cfg)
     if node == "recorder":
         store.write_pending(layout, s["run_id"], cur["path_id"], env["body"]["kb_proposal"],
                             source=f"{s['run_id']}/{cur['path_id']}/recorder/a{env['attempt']}")
@@ -353,13 +357,13 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
         if p.get("kind") != NODE_KIND_PENDING[NODE_KIND[node]] or p.get("agent") != node:
             t.abort = True
             raise Refused(f"vh is not waiting for {node} (pending: {p.get('agent') or p.get('gate')})")
-        errs, env = _validate(layout, s, node, p)
+        errs, env = _validate(layout, s, node, p, cfg)
         if errs:
             p["commit_tries"] += 1
             if p["commit_tries"] > cfg["graph"]["commit_retries"]:
                 body = {"commit_failed": True, "errors": errs[:20]}
                 fail = layout.abs(p["dir"]) / "commit_failed.json"
-                write_json(fail, _envelope(s, node, s["current"]["path_id"], p["attempt"], body))
+                write_json(fail, _envelope(s, node, scope_of(s, node), p["attempt"], body))
                 s, edge, tasks = step(s, node, body, cfg, body_ref=layout.rel(fail), at=utc_now())
                 _run_tasks(layout, s, body, tasks)
                 t.state = s
@@ -375,7 +379,7 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
                     else f"write {p['out']} again with `errors` fixed, then run the same commit"}
         assert env is not None
         write_json(layout.abs(p["out"]), env)
-        facts = _commit_facts(layout, s, node, env)
+        facts = _commit_facts(layout, s, node, env, cfg)
         s, edge, tasks = step(s, node, env["body"], cfg, body_ref=p["out"], facts=facts, at=utc_now())
         _run_tasks(layout, s, env["body"], tasks)
         t.state = s

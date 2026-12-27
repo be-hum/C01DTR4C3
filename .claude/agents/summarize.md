@@ -35,6 +35,7 @@ Then write ONE file at in.json `out`:
 - Facts from the code only: no vulnerability judgement, no guesses about other functions. Unsure: `"confidence": "low"`.
 - `note.open_questions`: places where the decompiler output is doubtful or ambiguous, with the address; the next agent
   reads them. Leave `note` empty if there are none.
+- `feedback` (if any): a later stage found these summaries lacking; `items.question` says what they have to make clear. Still facts only.
 - If in.json has `retry_errors`, fix exactly those.
 
 Reply with the out path only.

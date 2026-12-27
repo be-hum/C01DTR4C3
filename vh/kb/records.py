@@ -73,6 +73,7 @@ def recorder_task(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
                 "kb_key": {"vendor": t.get("vendor"), "platform": t.get("platform"), "cwe": other["cwe"], "sink": None,
                            "outcome": OUTCOME.get(str(grade), "failure")}}
     return {"final_grade": grade, "ended": _why(str(grade), "gate2", get, {})[:1000],
+            **({"cause": cur["cause"]} if cur.get("cause") else {}),  # why the stage before fell short, as the Orchestrator judged
             "kb_key": {"vendor": t.get("vendor"), "platform": t.get("platform"),
                        "cwe": (get("reason").get("hypothesis") or {}).get("cwe") or (cwes[0] if cwes else None),
                        "sink": sink_name(path.get("sink")), "outcome": OUTCOME.get(str(grade), "failure")}}

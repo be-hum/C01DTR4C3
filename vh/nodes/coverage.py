@@ -110,7 +110,11 @@ def run(ctx: Any) -> dict[str, Any]:
     d = ctx.layout.run_dir(ctx.run_id)
     program = read_json(d / "program.json")
     read = {f["fn_hash"] for f in program["functions"] if store.has_summary(ctx.layout, f["fn_hash"])}
-    res = measure(program, read_json(d / "marks.json"), read_json(d / "paths.json"), ctx.state["results"], ctx.cfg,
+    queue = read_json(d / "paths.json")
+    first = {p["path_id"] for p in queue}
+    added = {p["path_id"]: p for h in ctx.state["history"] for p in (h.get("facts") or {}).get("follow_up") or []}
+    queue += [p for i, p in added.items() if i not in first]  # paths the Orchestrator added
+    res = measure(program, read_json(d / "marks.json"), queue, ctx.state["results"], ctx.cfg,
                   load_rules(), read)
     write_json(d / "coverage.json", {**res, "reasons": REASONS})
     lists = ("missed_sinks", "unread_functions", "loose_code")

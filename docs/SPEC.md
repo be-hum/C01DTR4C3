@@ -330,6 +330,28 @@ class Edge:
 | E51 | steer → enumerate | 다시 묻지 않음 AND `no_issue` AND `kept`가 재현 안 됨 | `follow_up`, `record_result(withdrawn)` |
 | E33f | reason → handoff | `commit_failed == true` AND `kept` 있음 (이때 E33b는 거짓) | `restore` |
 
+`graph.stages`가 켜지면(7.6) 아래 행이 더해지고, 횟수로 정하던 E13, E14, E16, E17, E24, E25, E26, E27, E31, E44, E46은 거짓이 된다. `증명 있음`은 `current.proof`가 있다는 뜻이다(증명을 판단한 뒤 되돌린 경로).
+
+| ID | from → to | guard | effect |
+|---|---|---|---|
+| E52 | check → steer | E36의 앞 조건 AND 재현 안 됨 | `note_check`, `refuted(check)`, `stage` |
+| E53 | emulate → steer | `no_trigger` AND 재현 안 됨 | `refuted(emulate)`, `stage` |
+| E54 | prove → steer | `other_defect`로 증명된 것이 아님 | `stage(proof)` |
+| E55 | recorder → steer | 항상 | `stage(notes)` |
+| E57 | reason → recorder | E40의 조건 AND `kept` 없음 AND 증명 있음 (이때 E40은 거짓) | `restore_proof` |
+| E47 | steer → reason | `choice ∈ {ask, fix_repro}` | `follow_up`, `ask` |
+| E60 | steer → handoff | `go_on` AND 탈락한 가설 AND `kept` 있음 | `follow_up`, `restore` |
+| E61 | steer → enumerate | `go_on` AND 탈락한 가설 AND `kept`도 증명도 없음 | `follow_up`, `record_result(rejected)` |
+| E62 | steer → recorder | `go_on` AND 증명 있음 AND 새 가설이 탈락했거나 거둬들여짐 | `follow_up`, `restore_proof` |
+| E63 | steer → summarize | `choice == summary` | `follow_up`, `ask` |
+| E64 | steer → recorder | `go_on` AND 증명 단계 | `follow_up`, `settle` |
+| E65 | steer → poc_writer | `redo` AND 증명 단계 | `follow_up`, `redo` |
+| E66 | steer → gate2 | `go_on` AND 기록 단계 | `noted` |
+| E67 | steer → recorder | `redo` AND 기록 단계 | `redo` |
+| E70 | coverage → survey | 보지 못한 위험 호출이 있음 AND 처음 AND `only_sink` 없음 (이때 E35는 거짓) | `set_coverage` |
+| E71, E72 | survey → enumerate, END | 추가한 경로가 있음, 없음 | `survey` (`finish(done)`) |
+| E33g~j | reason·poc_writer → recorder, summarize → reason, recorder → gate2 | `commit_failed == true` AND 되돌리기 전 결과가 있음 | 그 결과가 남는다 |
+
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
 - poc_writer는 `proves`(`hypothesis` | `other`)를 반드시 적고, `other`면 `other_defect {cwe, defect_site, summary, explanation}`를 적는다. LLM의 신고이므로 거짓이거나 빠뜨리면 코드가 알 수 없다. 관문 2가 PoC 설명을 보여 준다.
 - **변경 (2026-12-26, 사용자 요청)**: poc_writer는 handoff의 결함만 트리거한다. `proves`는 `hypothesis`만 받고 `other_defect`가 있으면 commit이 거부한다. 다른 결함을 보게 되면 `note.open_questions`에만 적는다. 스키마의 `other`와 E38·E39는 이전 run을 읽기 위해 남긴다.
@@ -386,18 +408,31 @@ loop:
 - 각 노드의 저장된 봉투(`runs/<id>/<path_id>/<node>/a<k>/out.json`)를 history 순서대로 다시 먹이며 **전이 표만** 다시 평가한다. 노드를 재실행하지 않는다.
 - 재생한 `(from, to, edge)` 수열이 저장된 history와 같으면 `ok`, 다르면 첫 불일치 지점을 출력한다. 시각 필드는 비교에서 뺀다.
 
-### 7.6 Orchestrator의 판단 (`steer`, 사용자 요청 2026-12-27)
-사용자: "가설이 불분명하다 같은 판단을 오케스트레이터가 해주어야 존재의의가 생긴다". check와 emulate는 **틀린** 가설만 거른다. 근거가 모자란 가설은 통과했고, `no_issue`는 의문이 남아도 바로 끝났고, `open_questions`에 적힌 다른 결함은 차례를 받지 못했다.
+### 7.6 Orchestrator의 판단 (`steer`, `survey`, 사용자 요청 2026-12-27)
+사용자: "가설이 불분명하다 같은 판단을 오케스트레이터가 해주어야 존재의의가 생긴다", "코드 규칙에 맞추는 것보단 Orchestrator가 각 단계별 목적에 맞는 결과 값을 받았는지 못받았는지에 따라 단계를 이전시키는 방안은 어때", "각 단계가 실패하지 않았는지 실패한 이유가 무엇인지 파악하는걸 오케스트레이터가 해주는 방식".
 
-- **언제**: 가설이 check·emulate를 지났을 때와 `no_issue`가 나왔을 때. `vh next`가 `decide`를 내고, Orchestrator가 `in.json`을 읽어 `out.json`을 쓰고 `vh commit steer`를 부른다. 서브에이전트가 아니라 창이 직접 한다.
-- **보는 것** (`vh/nodes/steer.py`): 기록뿐이다. Ghidra와 실험실은 쓰지 않는다. 코드가 주장별 대조 결과, 재현, 꾸민 부분, 에뮬레이션, 남은 의문에 ID를 붙여 `evidence`로 준다. 시도 폴더에 `ghidra_log.jsonl`이 있으면 reason이 코드를 열지 않은 함수를 `not_opened`로 준다. 가설 모델이 알아채지 못한 것은 기록에 없으므로, 보지 않은 곳이 유일한 단서다. 기록이 없으면 모른다고 적는다.
-- **고를 수 있는 것**: `go_on`, `ask`(질문 필수), 어느 쪽이든 `follow_up`(다른 결함의 주소). 근거는 `evidence`의 ID로 대야 하고, 없는 ID, 모르는 주소, 한도 초과는 commit이 거부한다. 가설 폐기, 판정 변경, 검증·관문 생략에 해당하는 전이는 없다. 답이 끝내 형식에 맞지 않으면 `go_on`으로 본다.
-- **한도**: 경로마다 `N_ASK`번, `N_FOLLOW_UP`개. 추가된 경로는 다시 경로를 추가하지 못한다. 그래서 run은 반드시 끝난다. 다시 물으면 check·emu 카운터는 0부터다(경로당 최대 `(N_ASK + 1)`배).
-- **잃지 않기**: 다시 묻기 전 가설을 `kept`에 둔다. 새 답이 탈락하거나, 형식 오류이거나, 재현됐던 것이 재현되지 않으면 이전 가설로 간다(`restore`, `choose`). reason이 스스로 `no_issue`로 거둬들이면, vh가 재현한 가설은 그래도 진행하고 재현되지 않은 가설은 `withdrawn`으로 끝난다. `withdrawn`은 보고서의 "확인할 경로"에 이유와 함께 남는다. handoff와 기록은 "마지막 출력"이 아니라 `current.basis`가 가리키는 출력을 쓴다.
-- **추가된 경로**: `path.focus {from_path, site, what}`가 붙어 큐 맨 앞에 선다. 그 호출로 끝나는 경로가 이미 큐에 있으면 새로 만들지 않고 앞으로 옮긴다.
-- **모델**: 창 전체를 Opus 5.6으로 띄운다. 판단만 따로 떼면 전달하는 차례의 비용은 줄지만, 판단하는 쪽이 메인이 아니라 또 하나의 서브에이전트가 된다. 판단이 틀려도 가설은 사라지지 않으므로 위험은 비용이고, 잘못된 되묻기 한 번이 가설 단계 한 번이다.
-- **이전 run**: 설정에 `graph.steer`가 없어 예전 길로 이어지고 replay된다.
-- 확인하지 못한 것: 실제 모델의 판단 품질. 시험은 모델 답을 손으로 쓴 것이다(`tests/test_steer.py`).
+전에는 코드가 실패 여부만 보고 정해진 횟수만큼 같은 단계를 되풀이했다. 원인이 그 단계 밖에 있으면 되풀이해도 같은 실패가 나온다(pppd는 설정 파일이 없어 시작하지 못하는 PoC에 38분을 썼다). 그래서 코드는 **무슨 일이 있었는지**를 정하고, Orchestrator는 **왜 그랬는지와 어디로 돌아갈지**를 정한다.
+
+- **언제**: 가설(통과, 탈락, `no_issue`), 증명, 기록이 나올 때마다. 요약은 따로 판단하지 않는다. 요약의 부족함은 가설에 써 봐야 드러나므로 가설과 함께 본다. 코드 분석은 같은 입력에 같은 결과를 내므로 다시 하지 않고, 실행이 끝날 때 한 번(`survey`) 보지 못한 위험 호출 가운데 볼 곳을 추가한다.
+- **판단의 내용**: `finding`(`fulfilled` 목적을 이룸 | `wrong` 결과가 틀림 | `incomplete` 모자람 | `not_tested` 시험이 성립하지 않음), `cause`, 근거 ID. `not_tested`를 따로 둔 이유: 대상이 시작되지 않은 시험은 결함이 있다는 증거도 없다는 증거도 아니다. 원인은 `results[].cause`와 `kb/records`에 근거 글과 함께 남고, 관문, 보고서, recorder가 본다. 코드가 탈락시킨 가설과 실패한 증명에는 `fulfilled`를 쓸 수 없다.
+- **보는 것** (`vh/nodes/steer.py`): 기록뿐이다. 주장별 대조와 실제 값, 재현 스크립트와 **각 실행이 출력한 글**, 에뮬레이션이 멈춘 곳, 증명의 실행별 사실, 메모의 의문에 ID를 붙여 `evidence`로 준다. 출력까지 주는 이유: 2026-12-27 재시험에서 코드는 "대상이 시작되지 않았다"고 했지만 출력에는 대상이 죽은 기록이 있었고, 판단하는 쪽은 그 출력을 받지 못해 원인을 짚을 수 없었다. `ghidra_log.jsonl`이 있으면 reason이 열지 않은 함수를 `not_opened`로 준다.
+- **고를 수 있는 것**: 그때 가능한 이동만 `task.moves`에 결과와 함께 적어 준다.
+
+| 단계 | `go_on` | 되돌리기 |
+|---|---|---|
+| 가설 | 통과했으면 관문 1 쪽으로, 탈락했으면 `rejected` | `fix_repro` 재현 스크립트만, `ask` 가설부터, `summary` 지목한 함수의 요약부터 |
+| `no_issue` | 확정 | `ask`, `summary` |
+| 증명 | 가장 많은 것을 보인 증명으로 확정 | `redo` PoC만, `ask` 가설부터(대조, 관문 1을 다시 지난다) |
+| 기록 | 관문 2 | `redo` 기록만 |
+
+- **코드에 남는 것**: 형식, 바이너리 대조, 재현과 증명의 판정, 두 관문, 도구 접근, 한도. 탈락했고 재현되지 않은 가설을 증명으로 보내는 전이, 통과한 가설을 버리는 전이, 판정을 바꾸는 전이는 없다. 답이 끝내 형식에 맞지 않으면 `go_on`으로 본다.
+- **`fix_repro`**: reason이 `{"repro": ...}`만 내면 코드가 앞 결과의 가설과 주장을 그대로 붙인다. 대조와 에뮬레이션은 다시 돈다.
+- **한도**: 되돌리기는 경로마다 모두 합쳐 `N_RETURN`번, 그 안에서 `N_ASK`(가설과 요약), `N_FIX`, `N_PROVE`(가설 하나의 PoC 시도), `N_NOTE`. 추가 경로는 경로마다 `N_FOLLOW_UP`개, `survey`에서 `N_SURVEY`개이고, 추가된 경로는 다시 경로를 추가하지 못하며 `survey`는 run마다 한 번이다. 그래서 run은 반드시 끝난다.
+- **잃지 않기**: 다시 묻기 전 가설은 `kept`에, 판단한 증명은 `proof`에 둔다. 새 결과가 탈락, 형식 오류, 철회, 중복, 관문 거절로 끝나거나 덜 보여 주면 이전 것이 남는다. 어느 출력이 결과의 근거인지는 `current.basis`와 `results[].basis`가 가리키고, handoff, 관문, 기록, 보고서, `vh eval`은 마지막 출력이 아니라 그것을 쓴다. 증명이 없고 재현도 안 된 가설을 reason이 거둬들이면 `withdrawn`으로 끝나 보고서의 "확인할 경로"에 남는다.
+- **추가된 경로**: `path.focus {from_path, site, what}`가 붙는다. 그 호출로 끝나는 경로가 큐에 있으면 앞으로 옮긴다. `survey`가 지목한 곳은 한도 없이 경로를 다시 찾고, 없으면 그 함수만 `source: unknown`으로 넣는다. 원인이 다른 결함이 같은 호출에서 터질 수 있으므로, 추가된 경로는 자기를 부른 경로와 위치와 종류가 같아도 `same_defect`로 끝내지 않는다.
+- **모델**: 창 전체를 Opus 5.6으로 띄운다. 판단만 따로 떼면 판단하는 쪽이 메인이 아니라 또 하나의 서브에이전트가 된다. 판단이 틀려도 앞선 결과가 남으므로 위험은 비용이다.
+- **이전 run**: 설정에 `graph.stages`나 `graph.steer`가 없으면 그때의 규칙으로 이어지고 replay된다.
+- **확인한 것과 못 한 것**: 전이와 기록은 모델 답을 손으로 쓴 시험으로 확인했다(`tests/test_steer.py`). 실제 모델은 이전 판(가설 판단만)으로 한 번 돌았다. 단계별 판단의 품질은 아직 실제 모델로 확인하지 못했다.
 
 ---
 
@@ -789,7 +824,7 @@ else:                                                -> failed
 - **poc_writer의 호출 상한**: 시도마다 `sh`와 `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
 - **기본 도구 `/tools`** (2026-12-24): valgrind(크래시가 없어도 힙 오류를 보고)와 gef. 컴퓨터마다 한 번 `infra/lab_fetch.py tools work/_lab_tools`로 받는다. 있을 때만 `sh` 설명에 나온다. Docker에서 도는 poc_writer의 실험실에는 없다: valgrind는 함께 받은 libc 기호와 맞는 libc에서만 돌고, 이미지의 libc는 날짜가 고정되어 다르다. 쓸지는 LLM이 정하고, 판정은 읽지 않는다.
-- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
+- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. strace는 짧은 프로세스 번호를 빈칸으로 다섯 자리까지 채우므로 그 빈칸을 모두 건너뛰고 읽는다(2026-12-27까지는 하나만 건너뛰어, 번호가 작은 컴퓨터에서는 대상이 시작되지 않았다고 잘못 보았다). 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
 - **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
 - 실험실에서 그냥 본 것은 어떤 전이, 검증기, 판정도 읽지 않는다. 기록: 시도 폴더의 `lab_log.jsonl`.
 - **prove에 붙는 라이브러리** (`vh/lab/attach.py`): 대상의 DT_NEEDED를 따라가며, 시스템에 없고 배포판 공식 패키지(`pkgs/debs`)에 있으며 아키텍처가 같은 것만 코드가 고른다. handoff의 `runner.attached_libs`에 이름·경로·sha256을 적어 관문 1에서 보이고, prove가 해시를 다시 확인해 `/target/.attached`에 넣고 `LD_LIBRARY_PATH`에 더한다. 그 뒤 poc_writer가 받은 것도 같은 기준으로 고르고 prove 요약에 이름을 남긴다. LLM이 만들었거나 다른 곳에서 받은 파일은 들어가지 못하므로 조건 4가 유지된다. 펌웨어는 자기 라이브러리를 쓰므로 해당 없다. prove의 샌드박스에도 같은 기본 `/etc`가 읽기 전용으로 있다.
@@ -927,8 +962,13 @@ N_CHECK = 2
 N_EMU = 2
 N_PROVE = 3
 steer = true
+stages = true
+N_RETURN = 4
 N_ASK = 2
+N_FIX = 2
+N_NOTE = 1
 N_FOLLOW_UP = 3
+N_SURVEY = 3
 commit_retries = 2
 
 [enumerate]

@@ -23,8 +23,21 @@ NO_ISSUE = {"verdict": "no_issue", "no_issue_basis": "length checked at srv!0x20
 OK = {"claims": [{"id": "c1", "type": "path_reachable", "result": "verified"}], "all_verified": True}
 SEEN = {**OK, "repro": {"reproduced": True, "faked": [], "runs": []}}
 WRONG = {"claims": [{"id": "c1", "type": "path_reachable", "result": "mismatch"}], "all_verified": False}
-GO, ASK = {"choice": "go_on", "why": "근거 충분", "evidence": ["repro"]}, {"choice": "ask", "why": "연결 미확인", "evidence": ["repro"],
-                                                                      "question": "does recv reach srv!0x2010?"}
+UNRUN = {**OK, "repro": {"reproduced": False, "why": "the trigger run never started the target", "faked": [], "runs": [
+    {"run": "trigger", "exit": 127, "events": [], "target_started": False, "output_tail": "libx.so: cannot open shared object file"}]}}
+GO = {"finding": "fulfilled", "choice": "go_on", "why": "근거 충분", "evidence": ["repro"]}
+SHORT = {"finding": "incomplete", "cause": "수신 데이터가 이어지는지 모름"}  # a stage that did not do what it is for
+ASK = {**SHORT, "choice": "ask", "why": "연결 미확인", "evidence": ["repro"], "question": "does recv reach srv!0x2010?"}
+OVER = {"finding": "wrong", "cause": "주장이 바이너리와 다름", "choice": "go_on", "why": "더 볼 것이 없음", "evidence": ["claim:c1"]}
+POC = {"marker_type": "pc_control", "proves": "hypothesis", "explanation": "x",
+       "trigger": {"channel": "tcp", "lang": "python", "code": "import os\nos.environ['SNITCH_PC']\n"},
+       "benign": {"channel": "tcp", "lang": "python", "code": "pass\n"},
+       "launch": {"argv": ["/target/srv"], "env": {}, "port": 8080, "ready": "port", "why": "x"}}
+
+
+def proof(verdict: str, **run: Any) -> dict[str, Any]:
+    runs = [{"run": 1, "kind": "trigger", "nonce": "n", "signal": None, **run}]
+    return {"verdict": verdict, "conditions": {}, "runs": runs, "summary": {"verdict": verdict, "runs": runs}}
 
 
 def hyp(name: str) -> dict[str, Any]:
@@ -36,7 +49,9 @@ def hyp(name: str) -> dict[str, Any]:
 class Run:
     """`checks`: what the check node finds, one result per call; the last one repeats."""
 
-    def __init__(self, root: Path, cfg: dict[str, Any], checks: list[dict[str, Any]], queue: list[dict[str, Any]]):
+    def __init__(self, root: Path, cfg: dict[str, Any], checks: list[dict[str, Any]], queue: list[dict[str, Any]],
+                 proofs: tuple[dict[str, Any], ...] = ()):
+        self.proofs = list(proofs)
         self.layout, self.checks = Layout(root), list(checks)
         d = self.layout.run_dir(RID)
         target = {"input_path": "/t/srv", "arch": "x86_64", "format": "elf", "programs": [
@@ -50,7 +65,8 @@ class Run:
             write_json(d / f"{name}.json", body)
         set_active(self.layout, RID)
         self.nodes = {"check": lambda _: self.checks.pop(0) if len(self.checks) > 1 else self.checks[0],
-                      "emulate": lambda _: {"result": "not_emulatable"}, "handoff": handoff.run,
+                      "emulate": lambda _: {"result": "not_emulatable"}, "handoff": handoff.run, "prove": lambda _: self.proofs.pop(0),
+                      "coverage": lambda _: {"sinks": {"missed": {}}},
                       "enumerate": lambda ctx: {"next": (ctx.state["path_queue"] or [None])[0], "missing": []}}
         self.at = self.next()
 
@@ -58,11 +74,25 @@ class Run:
         return runner.next_(self.layout, RID, self.nodes)
 
     def answer(self, body: dict[str, Any], note: dict[str, Any] | None = None) -> dict[str, Any]:
-        node = "steer" if self.at["action"] == "decide" else self.at["agent"]
+        node = self.at["then"].split()[2] if self.at["action"] == "decide" else self.at["agent"]
         write_json(self.layout.abs(self.at["out"]), {"body": body, **({"note": note} if note else {})})
         got = runner.commit(self.layout, RID, node)
         self.at = self.next()
         return got
+
+    def approve(self) -> None:
+        d = self.layout.abs(self.at["review"]).parent
+        write_json(d / "decision.json", {"decision": "approve", "review_sha256": self.state["pending"]["review_sha256"]})
+        self.at = self.next()
+
+    def to_poc(self) -> None:
+        """From the web search over gate 1 to poc_writer."""
+        self.answer({"status": "unverifiable", "evidence": [], "queries": []})
+        self.approve()
+
+    def record(self) -> None:
+        key = self.input["task"]["kb_key"]
+        self.answer({"record": {"environment": "e", "cause": "c", "repro_steps": []}, "kb_proposal": {**key, "why": "lesson"}})
 
     @property
     def input(self) -> dict[str, Any]:
@@ -80,7 +110,9 @@ class Run:
 def start(tmp_path, cfg, monkeypatch):
     monkeypatch.setattr(handoff.attach, "libraries", lambda *_: [])
     cfg["dup"]["osv"] = False
-    return lambda *checks, queue=(): Run(tmp_path, cfg, list(checks), list(queue))
+    monkeypatch.setattr(runner.dup_rules, "errors", lambda *_: [])
+    monkeypatch.setattr(runner.poc_rules, "errors", lambda *_: [])  # what a PoC has to look like is not the subject here
+    return lambda *checks, queue=(), proofs=(): Run(tmp_path, cfg, list(checks), list(queue), proofs)
 
 
 def replays(r: Run) -> bool:
@@ -99,20 +131,22 @@ def test_a_question_reaches_reason_and_the_better_answer_goes_on(start):
     r = start(OK, SEEN)
     r.answer(hyp("first"))
     r.answer(ASK)
-    assert r.at["agent"] == "reason" and r.input["feedback"] == {"from": "orchestrator", "items": {k: ASK[k] for k in ("question", "why")}}
+    assert r.at["agent"] == "reason" and r.input["feedback"] == {
+        "from": "orchestrator", "items": {k: ASK[k] for k in ("question", "why", "finding", "cause")}}
     r.answer(hyp("second"))
-    assert r.input["task"]["asked_before"][0]["question"] == ASK["question"] and r.input["task"]["left"]["ask"] == 1
+    assert r.input["task"]["judged_before"][0]["cause"] == ASK["cause"] and r.input["task"]["left"]["returns"] == 3
     r.answer(GO)
     assert r.handed_on() == "second" and replays(r)
 
 
 def test_a_worse_second_version_does_not_replace_the_first(start):
-    r = start(OK, WRONG)  # refuted twice: attempts exhausted
+    r = start(OK, WRONG)
     r.answer(hyp("first"))
     r.answer(ASK)
     r.answer(hyp("second"))
-    r.answer(hyp("third"))
-    assert r.at["agent"] == "dup-checker" and r.handed_on() == "first" and r.state["current"]["restored"] == "check" and replays(r)
+    assert "earlier" not in r.input["task"]["moves"] and "before your question" in r.input["task"]["moves"]["go_on"]
+    r.answer(OVER)
+    assert r.at["agent"] == "dup-checker" and r.handed_on() == "first" and r.state["current"]["restored"] == "refuted" and replays(r)
 
 
 def test_a_reproduced_version_is_not_given_up_for_one_that_was_not(start):
@@ -127,7 +161,6 @@ def test_a_reproduced_version_is_not_given_up_for_one_that_was_not(start):
 @pytest.mark.parametrize("check, node, verdicts", [(SEEN, "dup_checker", []), (OK, "END", ["withdrawn"])], ids=["reproduced", "not"])
 def test_a_withdrawal(start, check, node, verdicts):
     r = start(check)
-    r.nodes["coverage"] = lambda _: {}
     r.answer(hyp("first"))
     r.answer(ASK)
     r.answer(NO_ISSUE)
@@ -140,6 +173,162 @@ def test_a_withdrawal(start, check, node, verdicts):
         assert "first" in text and NO_ISSUE["no_issue_basis"] in text
         rec = next((r.layout.kb / "records").rglob("*.json"))
         assert read_json(rec)["cwe"] == "CWE-121"
+
+
+def test_a_refuted_hypothesis_is_judged_and_ends_with_its_cause(start):
+    r = start(WRONG)
+    r.answer(hyp("first"))
+    assert "rejected" in r.input["task"]["moves"]["go_on"]
+    assert "did not confirm" in r.answer({**GO, "evidence": ["claim:c1"]})["errors"][0]
+    r.answer(OVER)
+    s = r.state
+    assert (s["node"], s["results"][0]["verdict"], s["results"][0]["stage"]) == ("END", "rejected", "check")
+    assert s["results"][0]["cause"]["cause"] == OVER["cause"] and s["results"][0]["cause"]["evidence"][0]["id"] == "claim:c1"
+    assert OVER["cause"] in report.text(r.layout, s) and replays(r)
+
+
+def test_only_the_reproduction_is_written_again_when_the_test_did_not_take_place(start):
+    r = start(UNRUN, SEEN)
+    r.answer({**hyp("first"), "repro": {"script": "bad", "faked": []}})
+    task = r.input["task"]
+    assert "libx.so" in str(task["evidence"]) and task["repro_script"] == "bad" and "fix_repro" in task["moves"]
+    r.answer({"finding": "not_tested", "cause": "라이브러리가 없어 대상이 시작되지 않음", "choice": "fix_repro", "why": "w",
+              "evidence": ["repro_run:1"], "question": "put libx.so on the library path"})
+    assert r.at["agent"] == "reason" and r.input["task"]["only"] == "repro"
+    assert r.answer({"repro": {"script": "good", "faked": []}})["ok"]
+    body = read_json(r.layout.run_dir(RID) / "p0001/reason/a2/out.json")["body"]
+    assert body["repro"]["script"] == "good" and body["hypothesis"]["summary"] == "first" and body["claims"] == [CLAIM]
+    assert "fix_repro" not in r.input["task"]["moves"]
+    r.answer(GO)
+    assert r.at["agent"] == "dup-checker" and r.state["current"]["reproduced"] and replays(r)
+
+
+def test_functions_are_summarized_again(start):
+    r = start(OK, queue=[{**OTHER, "fns": [{"fn": F, "fn_hash": "read_req" * 8}], "nodes": [F, G]}])
+    r.answer(NO_ISSUE)
+    r.answer({**GO, "evidence": ["basis"]})
+    r.answer(NO_ISSUE)
+    again = {**ASK, "evidence": ["basis"], "choice": "summary", "functions": [H]}
+    assert "not on this path" in r.answer(again)["errors"][0]
+    r.answer({**again, "functions": [F]})
+    assert r.at["agent"] == "summarize" and [f["fn"] for f in r.input["task"]["functions"]] == [F] and r.input["feedback"]["items"]["question"]
+    for _ in range(3):  # it stays invalid: the old summary is used
+        r.answer({"summaries": []})
+    assert r.at["agent"] == "reason" and replays(r)
+
+
+def test_a_failed_proof_is_judged_and_the_next_one_is_told_why(start):
+    r = start(SEEN, proofs=(proof("launch_error", launch_error={"reason": "exited"}, stderr_tail=["no /etc/srv.conf"]), proof("confirmed")))
+    r.answer(hyp("first"))
+    r.answer(GO)
+    r.to_poc()
+    r.answer(POC)
+    task = r.input["task"]
+    assert task["stage"] == "proof" and "/etc/srv.conf" in str(task["evidence"]) and set(task["moves"]) == {"go_on", "redo", "ask"}
+    assert "did not confirm" in r.answer({**GO, "evidence": ["verdict"]})["errors"][0]
+    r.answer({"finding": "not_tested", "cause": "설정 파일이 없어 시작하지 못함", "choice": "redo", "why": "w", "evidence": ["run:1"],
+              "question": "start it without the config file"})
+    assert r.at["agent"] == "poc-writer" and r.input["feedback"]["items"]["cause"] and r.input["feedback"]["result"]["verdict"] == "launch_error"
+    r.answer(POC)
+    r.answer({**GO, "evidence": ["verdict"]})
+    assert r.at["agent"] == "recorder" and r.state["current"]["final_grade"] == "confirmed" and r.state["current"]["cause"] is None
+    r.record()
+    assert r.input["task"]["stage"] == "notes" and set(r.input["task"]["moves"]) == {"go_on", "redo"}
+    r.answer({**SHORT, "choice": "redo", "why": "w", "evidence": ["grade"], "question": "say what made it possible"})
+    assert r.at["agent"] == "recorder" and r.input["feedback"]["items"]["question"]
+    r.record()
+    assert list(r.input["task"]["moves"]) == ["go_on"]
+    r.answer({**GO, "evidence": ["grade"]})
+    assert r.at["gate"] == "gate2" and "설정 파일이 없어" in r.at["explain"]
+    r.approve()
+    assert r.state["results"][0]["verdict"] == "confirmed" and replays(r)
+
+
+def test_a_weaker_second_proof_does_not_replace_the_first(start):
+    r = start(SEEN, proofs=(proof("crash_only"), proof("failed")))
+    r.answer(hyp("first"))
+    r.answer(GO)
+    r.to_poc()
+    r.answer(POC)
+    r.answer({**ASK, "evidence": ["verdict"], "choice": "redo"})
+    r.answer(POC)
+    r.answer({**SHORT, "choice": "go_on", "why": "w", "evidence": ["verdict"]})
+    cur = r.state["current"]
+    assert (cur["final_grade"], cur["restored"]) == ("crash_only", "proof_weaker") and "/a1/" in cur["basis"]["prove"]
+    assert not any("/prove/a2/" in x["path"] for x in r.input["envelope"]["inputs"]) and replays(r)
+
+
+@pytest.mark.parametrize("second", ["better", "withdrawn", "refuted", "invalid"])
+def test_back_to_the_hypothesis_after_a_proof(start, second):
+    r = start(SEEN, WRONG if second == "refuted" else SEEN, proofs=(proof("crash_only"), proof("confirmed")))
+    r.answer(hyp("first"))
+    r.answer(GO)
+    r.to_poc()
+    r.answer(POC)
+    r.answer({**ASK, "evidence": ["verdict"]})
+    assert r.at["agent"] == "reason" and r.input["feedback"]["result"]["verdict"] == "crash_only"
+    if second == "invalid":
+        for _ in range(3):
+            r.answer({"verdict": "?"})
+    else:
+        r.answer(NO_ISSUE if second == "withdrawn" else hyp("second"))
+        r.answer({**GO, "evidence": ["basis"]} if second == "withdrawn" else OVER if second == "refuted" else GO)
+    if second == "better":  # the changed hypothesis is asked about again, at gate 1 too
+        r.answer({"status": "unverifiable", "evidence": [], "queries": []})
+        assert r.at["gate"] == "gate1" and "다시 왔습니다" in r.at["explain"] and "second" in r.at["explain"]
+        r.approve()
+        assert "previous" not in r.input["task"]
+        r.answer(POC)
+        r.answer({**GO, "evidence": ["verdict"]})
+    assert r.at["agent"] == "recorder"
+    want = ("confirmed", "/handoff/a2/") if second == "better" else ("crash_only", "/handoff/a1/")
+    assert r.state["current"]["final_grade"] == want[0] and want[1] in r.state["current"]["basis"]["handoff"]
+    r.record()
+    r.answer({**GO, "evidence": ["grade"]})
+    r.approve()
+    assert r.state["results"][0]["verdict"] == want[0] and replays(r)
+    assert ("first" if want[0] == "crash_only" else "second") in report.text(r.layout, r.state)
+
+
+def test_ways_back_run_out(start, cfg):
+    cfg["graph"]["N_RETURN"] = 1
+    r = start(UNRUN)
+    r.answer(hyp("first"))
+    r.answer(ASK)
+    r.answer(hyp("second"))
+    assert list(r.input["task"]["moves"]) == ["go_on"] and "not open now" in r.answer(ASK)["errors"][0]
+
+
+def test_places_left_out_are_looked_at_once_at_the_end(start):
+    r = start(OK)
+    write_json(r.layout.run_dir(RID) / "marks.json", {"checks": [], "sources": [], "sinks": []})
+    cov = {"sinks": {"missed": {"cut": 1}}, "functions": {}, "paths": {}, "sources": 1, "indirect_calls": 0, "reasons": {"cut": "below the cap"},
+           "missed_sinks": [{"sink": "strcpy@srv!0x3010", "fn": H, "name": "log", "risk": 1.0, "why": "cut"}]}
+    write_json(r.layout.run_dir(RID) / "coverage.json", cov)
+    r.nodes["coverage"] = lambda _: {"sinks": cov["sinks"]}
+    r.answer(NO_ISSUE)
+    r.answer({**GO, "evidence": ["basis"]})
+    assert r.at["then"].startswith("vh commit survey") and r.input["task"]["left_out"][0]["sink"] == "strcpy@srv!0x3010"
+    r.answer({"why": "로그 함수는 보지 않았음", "evidence": ["left_out:cut"], "follow_up": [{"site": "srv!0x3010", "what": "unbounded"}]})
+    path = r.input["task"]["path"]
+    assert r.at["agent"] == "reason" and path["focus"]["site"] == "srv!0x3010" and path["path_id"] == "p0002"
+    r.answer(NO_ISSUE)
+    r.answer({**GO, "evidence": ["basis"]})
+    assert r.state["status"] == "done" and replays(r)
+
+
+def test_a_sibling_at_the_same_call_is_not_taken_for_a_repetition(start):
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.answer(hyp("first"))
+    r.answer({**GO, "follow_up": [{"site": G, "what": "another cause that ends at the same copy"}]})
+    r.to_poc()
+    r.answer(POC)
+    r.answer({**GO, "evidence": ["verdict"]})
+    r.record()
+    r.answer({**GO, "evidence": ["grade"]})
+    r.approve()
+    r.answer(hyp("other cause, same call"))
+    assert r.at["action"] == "decide" and r.state["current"]["path_id"] == "p0002" and replays(r)
 
 
 def test_no_issue_is_judged_and_a_named_defect_gets_its_own_path(start):
@@ -165,7 +354,8 @@ def test_a_follow_up_that_waits_in_the_queue_is_moved_not_doubled(start):
 
 
 @pytest.mark.parametrize("bad, says", [
-    ({**GO, "evidence": ["claim:c9"]}, "claim:c9"), ({**GO, "choice": "drop"}, "drop"), ({**GO, "question": "?"}, ""),
+    ({**GO, "evidence": ["claim:c9"]}, "claim:c9"), ({**GO, "choice": "drop"}, "drop"), ({**GO, "question": "?"}, ""), ({**GO, "finding": "wrong"}, "cause"), ({**ASK, "finding": "fulfilled"}, ""),
+    ({k: v for k, v in GO.items() if k != "finding"}, "finding"), ({**ASK, "choice": "redo"}, "not open now"),
     ({k: v for k, v in ASK.items() if k != "question"}, "question"),
     ({**GO, "follow_up": [{"site": "srv!0x9000", "what": "w"}]}, "no known function"),
     ({**GO, "follow_up": [{"site": "srv!0x2010", "what": "w"}]}, "this path itself"),
@@ -185,7 +375,7 @@ def test_questions_run_out(start, cfg):
         r.answer(hyp(str(i)))
         assert r.answer(ASK)["ok"]
     r.answer(hyp("last"))
-    assert "no question is left" in r.answer(ASK)["errors"][0]
+    assert "not open now" in r.answer(ASK)["errors"][0]
 
 
 def test_unopened_functions_are_named_when_the_questions_were_logged(start):
@@ -226,6 +416,17 @@ def test_the_window_may_write_only_the_answer_that_is_waited_for(start):
     for path in (r.at["in"], f"runs/{RID}/state.json", f"runs/{RID}/p0001/gate1/a1/decision.json", "AGENTS.md"):
         assert refused(path)
     assert refused(r.at["out"], agent_type="reason")
+
+
+def test_a_run_made_before_every_stage_was_judged_keeps_its_rules(start, cfg):
+    del cfg["graph"]["stages"]
+    r = start(WRONG, OK)
+    r.answer(hyp("first"))
+    assert r.at["agent"] == "reason"  # code counts the tries
+    r.answer(hyp("second"))
+    assert set(r.input["task"]["moves"]) == {"go_on", "ask"}
+    r.answer({k: v for k, v in GO.items() if k != "finding"})
+    assert r.at["agent"] == "dup-checker" and replays(r)
 
 
 def test_a_run_made_before_the_judgment_existed_goes_on_without_it(start, cfg):

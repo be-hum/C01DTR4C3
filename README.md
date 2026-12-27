@@ -12,21 +12,25 @@
 flowchart TD
     A["경로 뽑기<br/>입력 → 위험한 함수"] --> B["summarize<br/>함수 요약"]
     B --> C["reason<br/>실험실에서 조사, 가설"]
-    C -->|문제 없음| A
+    C -->|문제 없음| S["Orchestrator의 판단"]
     C -->|가설| D["check<br/>주장 대조, 재현"]
-    D -->|틀린 주장| C
+    D -->|틀린 주장, 재현됨| S
     D -->|틀린 주장 없음| E["emulate<br/>함수 단위 실행"]
-    D -->|재현됨| F["dup-checker<br/>공개 여부 검색"]
-    E -->|안 터짐| C
-    E -->|터짐, 판정 불가, 재현됨| F
+    E --> S
+    S -->|원인이 있는 곳부터 다시| C
+    S -->|문제 없음, 탈락 확정| A
+    S -->|진행| F["dup-checker<br/>공개 여부 검색"]
     F -->|새로운 결함 후보| G{{"관문 1: 사람"}}
     F -->|이미 공개됨| J["recorder<br/>기록"]
     G -->|accept| H["poc-writer<br/>PoC 작성과 시험"]
     G -->|reject| J
     H --> I["prove<br/>샌드박스 증명"]
-    I -->|실패| H
-    I -->|증명 또는 시도 소진| J
-    J --> K{{"관문 2: 사람"}}
+    I --> T["Orchestrator의 판단"]
+    T -->|PoC 다시| H
+    T -->|가설 다시| C
+    T -->|결과 확정, 기록 다시| J
+    J --> T
+    T -->|기록 확정| K{{"관문 2: 사람"}}
     K -->|다음 경로| A
 
     classDef llm fill:#fde7d3,stroke:#c2703d,color:#222
@@ -37,7 +41,7 @@ flowchart TD
     class G,K human
 ```
 
-주황은 LLM, 파랑은 코드, 초록은 사람입니다. 일부 재시도와 예외 전이는 생략했습니다.
+주황은 LLM, 파랑은 코드, 초록은 사람입니다. 색이 없는 칸은 창(Orchestrator)이 하는 판단입니다. 예외 전이는 생략했습니다.
 
 1. **경로 뽑기:** 외부 입력이 들어오는 곳에서 위험한 함수까지의 호출 경로를 뽑아 순위를 매깁니다.
 2. **조사:** LLM이 네트워크가 끊긴 실험실에서 대상을 자유롭게 실행해 보고 가설을 냅니다. 경로 근처에서 더 나은 결함을 찾으면 그것을 내도 됩니다.
@@ -57,7 +61,7 @@ flowchart TD
 | `poc-writer` | PoC와 비교용 정상 입력 작성 | DeepSeek v4.1 flash |
 | `recorder` | 결과와 교훈 기록 | DeepSeek v4.1 flash |
 
-사용자가 보는 창(Orchestrator)은 Claude Opus 5.6으로 동작합니다. 에이전트를 부르고 결과를 제출하는 일 외에, 가설과 "문제없음"의 근거가 충분한지 판단합니다. 근거가 모자라면 질문을 붙여 `reason`에 되돌리고, 기록에 언급된 다른 결함은 새 경로로 추가합니다. 가설을 버리거나 검증과 관문을 건너뛸 수는 없습니다. 판단과 이유는 관문 1에 나옵니다.
+사용자가 보는 창(Orchestrator)은 Claude Opus 5.6으로 동작합니다. 에이전트를 부르고 결과를 제출하는 일 외에, 가설, PoC, 기록 단계가 끝날 때마다 그 단계가 목적을 이뤘는지, 못 이뤘다면 왜인지 찾습니다. 결과가 틀렸는지, 모자란지, 시험 자체가 성립하지 않았는지를 구분해 근거와 함께 남기고, 원인이 있는 단계로 되돌립니다. 기록에 언급된 다른 결함과 끝까지 보지 못한 곳은 새 경로로 추가합니다. 판정을 바꾸거나, 탈락하지 않은 가설을 버리거나, 검증과 관문을 건너뛸 수는 없습니다. 판단과 이유는 관문과 보고서에 나옵니다.
 
 ## 현재 상태
 
@@ -168,9 +172,13 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
-| `graph.N_PROVE` | 3 | PoC 시도 횟수 |
-| `graph.steer` | `true` | Orchestrator가 가설과 "문제없음"을 판단할지. `false`면 코드 규칙만으로 진행 |
-| `graph.N_ASK` | 2 | 경로마다 `reason`에 다시 물을 수 있는 횟수 |
+| `graph.N_PROVE` | 3 | 가설 하나에 PoC를 시도하는 횟수 |
+| `graph.steer` | `true` | Orchestrator가 판단할지. `false`면 코드 규칙만으로 진행 |
+| `graph.stages` | `true` | 탈락한 가설, PoC, 기록까지 단계마다 판단할지. `false`면 통과한 가설과 "문제없음"만 판단하고 재시도는 횟수로 정함 |
+| `graph.N_RETURN` | 4 | 경로마다 되돌릴 수 있는 횟수의 합 |
+| `graph.N_ASK` | 2 | 그중 `reason`부터 다시 하는 횟수(요약부터 다시 하는 것 포함) |
+| `graph.N_FIX` | 2 | 그중 재현 스크립트만 다시 만드는 횟수 |
+| `graph.N_SURVEY` | 3 | 실행이 끝날 때 보지 못한 곳에서 추가할 수 있는 경로 수 |
 | `graph.N_FOLLOW_UP` | 3 | 경로마다 새로 추가할 수 있는 경로 수 |
 | `prove.backend` | `"docker"` | PoC 단계를 실행할 곳. `"bwrap"`이면 이 컴퓨터에 설치된 도구를 씀 |
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |

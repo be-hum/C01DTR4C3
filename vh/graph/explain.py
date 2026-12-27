@@ -94,17 +94,40 @@ RESTORED = {"withdrawn": "다시 묻자 가설 단계가 거둬들였지만, vh�
             "emulate": "다시 물은 뒤의 가설은 실행에서 터지지 않아, 대조를 통과했던 이전 가설로 진행했습니다.",
             "known": "다시 묻자 이미 다룬 버그를 내서, 이전 가설로 진행했습니다.",
             "error": "다시 물은 뒤의 답이 형식에 맞지 않아, 이전 가설로 진행했습니다.",
+            "refuted": "다시 물은 뒤의 가설은 코드 확인에서 탈락해, 통과했던 이전 가설로 진행했습니다.",
+            "proof_weaker": "마지막 PoC보다 앞선 PoC가 더 많은 것을 보여서, 앞선 PoC의 결과를 씁니다.",
+            "proof_no_better": "증명 뒤 가설 단계로 돌아갔지만 더 나은 가설이 나오지 않아, 처음 증명의 결과를 씁니다.",
+            "proof_known": "증명 뒤 가설 단계로 돌아갔더니 이미 다룬 버그가 나와서, 처음 증명의 결과를 씁니다.",
+            "proof_error": "증명 뒤 다시 한 단계의 답이 형식에 맞지 않아, 앞선 증명의 결과를 씁니다.",
+            "proof_duplicate": "증명 뒤 바뀐 가설은 이미 공개된 버그라서, 처음 증명의 결과를 씁니다.",
+            "proof_gate1_rejected": "증명 뒤 바뀐 가설은 관문 1에서 거절하셔서, 처음 증명의 결과를 씁니다.",
             "not_reproduced": "다시 물은 뒤의 가설은 재현되지 않아, 재현됐던 이전 가설로 진행했습니다."}
 
 
-def _judged(steer: dict[str, Any] | None, cur: dict[str, Any]) -> tuple[list[str], list[str]]:
+STAGE = {"hypothesis": "가설", "no_issue": "문제 없음이라는 결론", "proof": "PoC", "notes": "남길 교훈"}
+FINDING = {"fulfilled": "목적을 이뤘음", "wrong": "결과가 틀렸음", "incomplete": "결과가 모자람",
+           "not_tested": "시험이 성립하지 않아 버그가 있는지 없는지 말해 주지 않음"}
+MOVE = {"go_on": "이 단계를 마침", "ask": "가설 단계에 다시 물음", "fix_repro": "재현 스크립트만 다시 만듦",
+        "summary": "함수 요약부터 다시 함", "redo": "이 단계를 다시 함"}
+
+
+def cause_line(cause: dict[str, Any], limit: int = 800) -> str:
+    return f"{FINDING.get(cause['finding'], cause['finding'])}. 원인: {_line(cause['cause'], limit)}"
+
+
+def _judged(steer: dict[str, Any] | None, cur: dict[str, Any], gate: str) -> tuple[list[str], list[str]]:
     ds = (steer or {}).get("decisions") or []
+    if gate == "gate2":  # the human has seen the earlier ones at gate 1
+        first = next((i for i, d in enumerate(ds) if d["stage"] == "proof"), None)
+        ds = ds[first:] if first is not None else [d for d in ds if d["stage"] == "notes"]
     if not ds:
         return [], []
     out = ["## 오케스트레이터의 판단"]
     for d in ds:
-        out.append("- **다음 단계로 보냄:** " + _line(d["why"], 800) if d["choice"] == "go_on"
-                   else f"- **가설 단계에 다시 물음:** {_line(d['question'], 800)} (이유: {_line(d['why'], 500)})")
+        out.append(f"- **{STAGE[d['stage']]} → {MOVE[d['choice']]}:** {_line(d.get('question') or d['why'], 800)}"
+                   + (f" (이유: {_line(d['why'], 500)})" if d.get("question") else ""))
+        if d.get("cause"):
+            out.append(f"  - {cause_line(d)} (근거: {', '.join(d['evidence'][:8])})")
         out += [f"- **새 경로로 추가:** `{f['site']}` {_line(f['what'], 300)}" for f in d.get("follow_up") or []]
     warn = [RESTORED[cur["restored"]]] if cur.get("restored") else []
     if (steer or {}).get("withdrawal"):
@@ -150,8 +173,10 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     hyp = ho.get("hypothesis") or {}
     found = _found(hyp, cur)
     sure, warn = _sure(ho)
-    judged, doubts = _judged(outs.get("steer"), cur)
+    judged, doubts = _judged(outs.get("steer"), cur, gate)
     warn = doubts + warn
+    if gate == "gate1" and cur.get("proof"):
+        warn.insert(0, f"이 경로는 관문 1에 다시 왔습니다. 앞선 증명이 `{cur['proof']['verdict']}`로 끝난 뒤 가설이 바뀌어 다시 여쭙니다.")
     if gate == "gate1":
         head = "# 관문 1: 이 버그를 증명해 볼까요?"
         body = [*sure, *judged, *_known(outs.get("dup_checker"))]
@@ -168,7 +193,7 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
                  *([*_quote(rec["explanation"]), "", "저장되는 원문:"] if rec.get("explanation") else []),
                  *_quote(kb.get("why") or "(없음)"), ""]
         known = _known(outs.get("dup_checker")) if other or cur.get("final_grade") == "duplicate" else []
-        body = [*proof, *known, *sure, *saved]
+        body = [*proof, *judged, *known, *sure, *saved]
         if other:
             sure[0] = "## 처음 가설에 대해 코드가 확인한 것"
             found = ["## 무엇을 찾았나", "**처음 가설과 다른 버그로 증명했습니다.** 아래 판정은 이 버그에 대한 것입니다.", "",

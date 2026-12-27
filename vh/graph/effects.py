@@ -8,11 +8,14 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from vh.graph.edges import COUNTER, Edge, GraphError, select
+from vh.graph.edges import COUNTER, PROVED, Edge, GraphError, select
 
 State = dict[str, Any]
 Body = dict[str, Any]
 Task = dict[str, Any]
+
+VERDICT_ORDER = ("not_runnable", "launch_error", "failed", "crash_only", *reversed(PROVED))  # which of two proofs shows more
+HYPOTHESIS_NODES, PROOF_NODES = ("reason", "check", "emulate"), ("handoff", "poc_writer", "prove")
 
 
 def _fresh_current(path: dict[str, Any], missing: list) -> dict[str, Any]:
@@ -34,13 +37,17 @@ def _take_queue(s: State, b: Body) -> None:
 
 def _record(s: State, src: str, verdict: str) -> Task:
     cur = _cur(s)
-    result = {"path_id": cur["path_id"], "verdict": verdict, "stage": src}
+    result = {"path_id": cur["path_id"], "verdict": verdict, "stage": cur.get("refuted") or src if verdict == "rejected" else src}
     if cur.get("grade_hint"):
         result["grade_hint"] = cur["grade_hint"]
     s["results"].append(result)
     cur["final_grade"] = verdict
     if verdict == "withdrawn":  # its latest output is the withdrawal; this is what it had claimed
         result["hypothesis_ref"] = cur["kept"]["refs"]["reason"]
+    if cur.get("cause") and verdict not in ("same_defect", "error"):  # why the stage did not do what it is for, as the Orchestrator judged it
+        result["cause"] = cur["cause"]
+    if (cur.get("basis") or {}).get("prove"):  # with several proofs on one path: the outputs this verdict is about
+        result["basis"] = cur["basis"]
     t = s["target"]
     return {"op": "record", "run_id": s["run_id"], "vendor": t.get("vendor"), "platform": t.get("platform"),
             "product": t.get("product"), "version": t.get("version"), **result}
@@ -55,6 +62,35 @@ def _feedback_items(kind: str, b: Body) -> Any:
     if kind == "prove":
         return b.get("summary", {k: b.get(k) for k in ("verdict", "conditions")})
     raise GraphError(f"unknown feedback kind {kind}")
+
+
+def _last_refs(s: State, nodes: tuple[str, ...]) -> dict[str, str]:
+    return {h["from"]: h["body_ref"] for h in s["history"] if h["path_id"] == _cur(s)["path_id"] and h["from"] in nodes}
+
+
+def _judged(b: Body) -> dict[str, Any] | None:
+    """The cause it gave for a stage that did not do what it is for, with the evidence it named."""
+    if b.get("finding") in (None, "fulfilled"):
+        return None
+    return {"finding": b["finding"], "cause": b["cause"], "evidence": (b.get("_vh") or {}).get("evidence") or b["evidence"]}
+
+
+def _note_proof(s: State, b: Body) -> None:
+    """Keep the proof just judged, unless an earlier one of this path showed more."""
+    cur, old = _cur(s), _cur(s).get("proof")
+    if old and VERDICT_ORDER.index(old["verdict"]) > VERDICT_ORDER.index(cur["verdict"]):
+        return
+    refs = {**(cur.get("basis") or {}), **_last_refs(s, PROOF_NODES)}
+    cur["proof"] = {"refs": refs, "verdict": cur["verdict"], "cause": _judged(b),
+                    **{k: cur.get(k) for k in ("open_claims", "reproduced", "grade_hint")}}
+
+
+def _restore_proof(s: State, why: str | None) -> None:
+    cur, p = _cur(s), _cur(s)["proof"]
+    _go_on_with(cur, p)
+    cur.update(final_grade=p["verdict"], cause=p["cause"], refuted=None)
+    if why:
+        cur["restored"] = f"proof_{why}"
 
 
 def _passed(s: State) -> dict[str, Any]:
@@ -74,8 +110,17 @@ def _better(kept: dict[str, Any] | None, now: dict[str, Any]) -> bool:
 
 
 def _go_on_with(cur: dict[str, Any], version: dict[str, Any]) -> None:
-    cur["basis"] = version["refs"]
+    cur["basis"] = dict(version["refs"])
+    cur["feedback"] = None  # it was for the stage that was asked again
     cur.update({k: version[k] for k in ("open_claims", "reproduced", "grade_hint")})
+
+
+def _note_notes(s: State) -> None:
+    """The notes just judged; if a new try stays invalid, they are the ones that count."""
+    cur = _cur(s)
+    cur["noted"] = _last_refs(s, ("recorder",))["recorder"]
+    if cur.get("basis") is not None:
+        cur["basis"]["recorder"] = cur["noted"]
 
 
 def _cur(s: State) -> dict[str, Any]:
@@ -120,17 +165,52 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         cur = _cur(s)
         cur["open_claims"] = any(c.get("result") != "verified" for c in b.get("claims", [])) or not b.get("claims")
         cur["reproduced"] = (b.get("repro") or {}).get("reproduced") is True
+        cur["refuted"] = None
+    elif name == "refuted":
+        _cur(s)["refuted"] = args[0]
     elif name == "stage":
-        _cur(s)["stage"] = args[0]
-    elif name == "ask":
         cur = _cur(s)
-        if cur["stage"] == "hypothesis" and not _better(cur.get("kept"), now := _passed(s)):
+        cur["stage"] = args[0]
+        cur["code_saw"] = (_feedback_items("prove", b) if args[0] == "proof" else
+                           _feedback_items(cur["refuted"], b) if cur.get("refuted") and args[0] == "hypothesis" else None)
+        if args[0] == "proof":
+            cur["verdict"] = b["verdict"]
+        if args[0] == "no_issue":
+            cur["refuted"] = None
+    elif name in ("ask", "redo"):
+        cur, choice = _cur(s), b["choice"]
+        if cur["stage"] == "proof":
+            _note_proof(s, b)
+            if name == "ask":  # a version from before that proof has had its turn
+                cur["kept"] = None
+        elif cur["stage"] == "hypothesis" and not cur.get("refuted") and not _better(cur.get("kept"), now := _passed(s)):
             cur["kept"] = now
-        cur["asked"] = cur.get("asked", 0) + 1
-        cur["attempt"].update(check=0, emu=0)  # a new question, not another try at the old one
-        cur["feedback"] = {"from": "orchestrator", "items": {k: b[k] for k in ("question", "why")}}
+        cur["returned"] = cur.get("returned", 0) + 1
+        count = {"fix_repro": "fixed", "redo": "renoted" if cur["stage"] == "notes" else "retried"}.get(choice, "asked")
+        cur[count] = cur.get(count, 0) + 1
+        if name == "ask":
+            cur["attempt"].update(check=0, emu=0, prove=0)  # a new question, not another try at the old one
+            cur["only"] = "repro" if choice == "fix_repro" else None
+            if choice == "summary":
+                cur["missing_summaries"], cur["resummarize"] = copy.deepcopy(b["_vh"]["resummarize"]), True
+        elif cur["stage"] == "notes":
+            _note_notes(s)
+        cur["feedback"] = {"from": "orchestrator", "items": {k: b[k] for k in ("question", "why", "finding", "cause") if k in b},
+                           **({"result": cur["code_saw"]} if cur.get("code_saw") else {})}
+    elif name == "settle":
+        _note_proof(s, b)
+        latest = _cur(s)["proof"]["refs"]["prove"] == _last_refs(s, ("prove",))["prove"]
+        _restore_proof(s, None if latest else "weaker")
+    elif name == "restore_proof":
+        _restore_proof(s, args[0])
+    elif name == "noted":
+        _note_notes(s)
+    elif name == "survey":
+        s["surveyed"] = True
+        s["path_queue"] = copy.deepcopy((b.get("_vh") or {}).get("follow_up") or [])
     elif name == "choose":
         cur, now = _cur(s), _passed(s)
+        cur["cause"] = _judged(b)
         if _better(cur.get("kept"), now):
             _go_on_with(cur, cur["kept"])
             cur["restored"] = "not_reproduced"
@@ -138,15 +218,20 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
             _go_on_with(cur, now)
     elif name == "restore":
         _go_on_with(_cur(s), _cur(s)["kept"])
-        _cur(s)["restored"] = args[0]
+        _cur(s).update(restored=args[0], refuted=None)
     elif name == "follow_up":
         new = copy.deepcopy((b.get("_vh") or {}).get("follow_up") or [])
         ids = {p["path_id"] for p in new}  # one may already wait in the queue: it moves to the front
         s["path_queue"] = new + [p for p in s.get("path_queue") or [] if p["path_id"] not in ids]
+        if _cur(s)["stage"] == "no_issue" or _cur(s).get("refuted"):
+            _cur(s)["cause"] = _judged(b)
         if new:
             _cur(s)["followed"] = _cur(s).get("followed", 0) + len(new)
     elif name == "set_grade":
-        _cur(s)["final_grade"] = args[0]
+        if _cur(s).get("proof"):  # the changed hypothesis ends here; what was shown for the first one is still the result
+            _restore_proof(s, args[0])
+        else:
+            _cur(s)["final_grade"] = args[0]
     elif name == "set_grade_from_body":
         _cur(s)["final_grade"] = b["verdict"]
     elif name == "note_other":

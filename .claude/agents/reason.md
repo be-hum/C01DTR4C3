@@ -35,6 +35,7 @@ Read the in.json given in the prompt:
   source that you mean.
 - `task.path.focus` (if any): this path was opened for one place, `site`, that an earlier path named (`what`; its notes are in
   `prior_notes`). Settle that place. The other functions are how the earlier path got near it, no proof that input arrives there.
+  A `source` of `unknown` means code found no input that gets there: find out first whether one does.
 - `task.path.guessed` (if any): calls on this path that go through a function pointer and were only guessed from an
   address in a table or register. First read both ends and decide whether that call can really happen with this input;
   if it cannot, answer `no_issue` and say why. Never claim `path_reachable` across such a call. When it does happen, say
@@ -48,9 +49,13 @@ Read the in.json given in the prompt:
   yourself what you rely on.
 - `feedback` (if any): why the previous attempt failed (`check`: claims that did not verify, with the actual value;
   `emulate`: where emulation stopped). Fix the hypothesis or the claims; do not repeat a refuted claim.
-  From `orchestrator`: nothing was refuted, but `question` is still open. Answer it from the code or the lab, and hand in the whole
-  result again, changed where the answer changes it. If it shows there is no defect, `no_issue` is right; do not give up a
-  defect only because you were asked.
+  From `orchestrator`: `items.cause` is why your last result fell short and `items.question` what to settle; `result` (if any) is what
+  code saw: claims that did not verify, where emulation stopped, or what each run of the PoC did. Settle it from the code or the
+  lab, and hand in the whole result again, changed where the answer changes it. If it shows there is no defect, `no_issue` is
+  right; do not give up a defect only because you were asked.
+- `task.only` = `repro` (if any): only the reproduction has to be made again. `question` says what kept it from testing the defect; your
+  last result is in the file `task.previous`, and code's run of the script with its output in the `check` file of `envelope.inputs`.
+  Hand in just `{"body": {"repro": {...}}, "note": {...}}`; vh keeps the rest. If the hypothesis itself turns out wrong, hand in a whole result.
 
 Read the code with the Ghidra tools (`fn`/`site` ids look like `prog!0x401234`). `run_script` runs read-only
 Ghidra Python for anything the tools miss; its output is for you only and never proves a claim.

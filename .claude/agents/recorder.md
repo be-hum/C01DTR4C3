@@ -41,6 +41,9 @@ Write ONE file at in.json `out`, with `body` and `note`:
 - Grade `duplicate`: the web search of `dup_checker` found this defect already published. That is neither a failure nor
   something the knowledge base said. `why` names the public id (CVE) if there is one and the defect itself.
 - An emulation or proof that did not work is a separate fact with its own stop reason; never explain it by the grade.
+- `task.cause` (if any): why the last stage did not do what it is for, as the Orchestrator judged it. A test that did not take place
+  (`not_tested`) is no evidence against the defect: `why` must not say so.
+- `feedback` (if any): your last notes (the `recorder` file in `envelope.inputs`) fell short; `items.question` says what to change.
 - If in.json has `retry_errors`, fix exactly those.
 
 Reply with the out path only.

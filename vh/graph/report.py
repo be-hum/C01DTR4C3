@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from vh.graph.explain import cause_line
 from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
 
@@ -91,7 +92,8 @@ def _one_line(text: Any, limit: int = 300) -> str:
 def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
     pid, verdict = r["path_id"], r["verdict"]
     label, meaning = VERDICT.get(verdict, (verdict, ""))
-    hyp = (_body(layout, run_id, pid, "handoff") or _body(layout, run_id, pid, "reason")).get("hypothesis") or {}
+    ref = (r.get("basis") or {}).get("handoff")
+    hyp = (read_json(layout.abs(ref))["body"] if ref else _body(layout, run_id, pid, "handoff") or _body(layout, run_id, pid, "reason")).get("hypothesis") or {}
     if r.get("hypothesis_ref"):
         hyp = read_json(layout.abs(r["hypothesis_ref"]))["body"]["hypothesis"]
     other = _body(layout, run_id, pid, "prove").get("other_defect") if verdict in ("confirmed", "danger_possible", "duplicate") else None
@@ -103,6 +105,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
         out.append("- 처음 가설과 다른 버그로 확인됐습니다.")
+    if r.get("cause"):
+        out.append(f"- 오케스트레이터의 판단: {cause_line(r['cause'], 300)}")
     if verdict == "withdrawn":
         out.append(f"- 철회한 이유: \"{_one_line(_body(layout, run_id, pid, 'reason').get('no_issue_basis'))}\"")
     if f := review_file(layout, run_id, pid):
