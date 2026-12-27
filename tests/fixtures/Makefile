@@ -20,3 +20,4 @@ bin/switch_table: src/switch_table.c  # optimized for a jump table, stripped so 
 bin/%: src/%.c src/net.h
 	$(CC) $(CFLAGS) -o $@ $<
 .PHONY: all
+all: bin/fields

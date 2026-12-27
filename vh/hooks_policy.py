@@ -22,7 +22,7 @@ from vh.nodes import dup_rules
 MCP = "mcp__ghidra__"
 LAB = "mcp__lab__"
 READ_TOOLS = ("decompile", "xrefs", "func_info", "callsite_args", "frame_layout", "slice_back", "search_symbols",
-              "search_strings")
+              "search_strings", "disassemble", "calls", "field_uses")
 # Build prompt 6.4. Same table as the agents' frontmatter `tools:` (a test compares the two).
 AGENT_TOOLS: dict[str, frozenset[str]] = {
     "summarize": frozenset({"Read", "Write", *(MCP + t for t in ("decompile", "xrefs", "func_info"))}),

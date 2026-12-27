@@ -524,11 +524,15 @@ loop:
 | `slice_back` | `site, arg_index` 또는 `addr, varnode` | `{nodes:[...], reaches:[{kind, at}], complete: bool, depth_used}` | HighFunction SSA 역방향, 파라미터를 만나면 호출자들의 해당 인자로 넘어감(깊이 `slice_depth`), 메모리 LOAD는 같은 함수 안 STORE까지만. 상한에 걸리면 `complete:false` |
 | `emulate` | `fn, init, stubs, limits` | 9.6 | M3 |
 | `search_symbols` / `search_strings` | `query, limit` | 목록 | MCP 전용 |
+| `disassemble` | `addr, count, before` | `{fn, name, code, next}` | MCP 전용(`lookups.py`). 함수 안에서만 읽고, 남으면 `next`가 이어 읽을 주소 |
+| `calls` | `fn, direction: callers|callees` | `[{site, fn, name, kind}]` | MCP 전용. `callgraph`에 함수 포인터 추정(`pointers`)을 `guessed`로 더한다. 추정은 호출을 본 것이 아니다 |
+| `field_uses` | `offset, access, fn?` | `[{at, fn, name, access, code}]` | MCP 전용. `레지스터 + offset` 메모리를 쓰는 명령 전부(스택 포인터 제외). 처음 물을 때 한 번 훑어 색인한다. 레지스터가 어떤 구조체를 가리키는지는 모르므로 오프셋이 같은 다른 구조체도 섞인다 |
 
 ### 8.5 MCP 서버
 - **D-10 (잠정, M1 스파이크로 확정)**: pyghidra-mcp는 자체적으로 PyGhidra·프로젝트를 띄우는 구조여서 "같은 프로세스에 커스텀 도구 추가" 조건을 만족하기 어렵다고 예상한다. 스파이크에서 (a) pyghidra-mcp를 라이브러리로 import해 우리 프로세스의 FastMCP에 그 검색 함수만 붙일 수 있는지, (b) 라이선스와 의존성 충돌을 확인한다. 불가능하면 `search_symbols`/`search_strings`도 ops.py에 직접 구현한다(각 수십 줄 수준).
 - 도구 = ops 함수의 얇은 래퍼. 같은 구현을 공유한다(지§6.1). 도구 이름은 `mcp__ghidra__<op>`로 노출된다.
-- 출력은 LLM 문맥을 위해 길이 상한(`mcp_max_chars`)을 두고, 잘리면 `truncated:true`와 이어 읽는 방법(`offset`)을 알려 준다.
+- 출력은 LLM 문맥을 위해 길이 상한(`mcp_max_chars`)을 둔다. `decompile`은 줄 끝에서, 목록(`xrefs`, `calls`, `field_uses`)은 항목 끝에서 나누고 이어 읽을 위치(`next_offset`)를 준다(2026-12-27: 전에는 완성된 JSON의 뒤를 잘라 `next_offset`까지 사라졌다. 서버 프로그램 하나와 그 라이브러리의 함수 1,121개 중 21개가 이렇게 잘렸다).
+- **조회 기록**: 에이전트가 물은 것마다 시도 폴더의 `ghidra_log.jsonl`에 한 줄(도구, 인자, 성공 여부, 답이 완전했는지, 걸린 시간). 어떤 전이, 검증기, 판정도 읽지 않는다. `run_script`의 코드는 전처럼 `kb/scripts_log`에 있고 여기에는 그 경로가 남는다.
 
 ### 8.6 run_script (지§6.3)
 - MCP 도구 `run_script(code: str, purpose: str)`. reason만 frontmatter에 갖고, 훅이 한 번 더 막는다.
@@ -693,7 +697,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 ---
 name: reason
 description: ColdTrace reason node. Called only by the orchestrator when `vh next` says so.
-tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
+tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__disassemble, mcp__ghidra__calls, mcp__ghidra__field_uses, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
 model: claude-opus-5-6   # 10.4 표. 모델 이름은 frontmatter에만 있고 vh 코드에는 없다
 effort: high               # reason만. frontmatter 지원 여부는 M2 프로브 (10.4)
 ---
@@ -1007,7 +1011,8 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 
 ### 13.4 dup_checker 검색 실행 증거
 `PostToolUse` 훅이 dup_checker의 WebSearch/WebFetch 호출(질의·URL·결과 개수)을 `runs/<id>/<path_id>/dup_checker/a<k>/tool_log.jsonl`에 남긴다(훅 = vh 코드이므로 LLM 쓰기가 아님). commit 시:
-- `not_found`: `queries` ≥ 2이고 그 질의가 모두 tool_log에 있으며 각 결과 개수 기록이 있음.
+- **도구를 쓸지, 얼마나 쓸지는 에이전트가 정한다 (사용자 지시 2026-12-27)**. 코드는 답에 필요한 근거만 본다: 실제 결과를 돌려준 검색 없이 `not_found`라고 할 수 없고, 검색하지 않았으면 `unverifiable`이다(전에는 검색 2번을 요구했다).
+- `not_found`: `queries` ≥ 1이고 그 질의가 모두 tool_log에 있으며 각 결과 개수 기록이 있음.
 - `duplicate/distinct`: `evidence[].url`이 tool_log의 결과 또는 WebFetch URL에 있음.
 - 검색 질의에 사용자 이름·홈 경로·run 경로가 있으면 PreToolUse에서 차단. (M6) run ID, 파일 해시, 이메일 주소(메일링 리스트 보관소 때문에 URL 경로는 예외), WebFetch의 loopback·사설 주소·http(s) 아닌 URL도 막는다.
 - **검색 모드 `dup.search` (2026-12-23)**: 미공개 취약점의 내용이 검색어로 새지 않게 한다. 코드가 `in.json`의 `task.search`에 적고 PreToolUse 훅이 허용 목록으로 강제한다(모드를 읽지 못하면 거부).

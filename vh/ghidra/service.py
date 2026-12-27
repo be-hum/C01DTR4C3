@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from vh import config
-from vh.ghidra import ops, recover
+from vh.ghidra import lookups, ops, recover
 from vh.ghidra import run_script as _rs  # noqa: F401 - imported before pyghidra.start
 from vh.jsonio import read_json, sha256_file, write_json
 
@@ -192,31 +192,58 @@ def make_rpc(sock: Path, worker: Worker, svc: Service, on_shutdown: Callable[[],
     return srv
 
 
+def log_query(root: Path, **rec: Any) -> None:
+    """One line per question an agent asked, in its attempt's `ghidra_log.jsonl`: what was looked at stays visible later.
+    Nothing reads it to decide, and a failure to write it never costs the agent its answer."""
+    from vh.graph.state import Layout, active_run, load
+
+    try:
+        layout = Layout(root)
+        rid = active_run(layout)
+        p = (load(layout, rid).get("pending") or {}) if rid else {}
+        if p.get("kind") == "agent":
+            with open(layout.abs(p["dir"]) / "ghidra_log.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+    except Exception as exc:  # noqa: BLE001
+        print(f"ghidra_log: {type(exc).__name__}: {exc}", flush=True)
+
+
 # ---- MCP -------------------------------------------------------------------------------------------------------------
 def make_mcp_app(worker: Worker, svc: Service, token: str, max_chars: int, root: Path | None = None,
                  rs_limits: dict[str, Any] | None = None):
     from mcp.server.fastmcp import FastMCP
 
     mcp = FastMCP("ghidra", stateless_http=True)
+    room = max_chars - 600  # for the fields around a page
 
-    def call(name: str, **args: Any) -> str:
+    def call(name: str, page: int | None = None, **args: Any) -> str:
+        """`page`: the result is a list; answer with the whole entries from there on that fit."""
+        t0 = time.monotonic()
         r = worker.run(svc.op, name, args)
-        text = json.dumps(r.get("result") if r.get("ok") else {"error": r.get("error"), "detail": r.get("detail")},
-                          ensure_ascii=False)
-        if len(text) > max_chars:
-            text = text[:max_chars] + f'... [truncated at {max_chars} chars; narrow the query or use offset]'
+        res = r.get("result") if r.get("ok") else {"error": r.get("error"), "detail": r.get("detail")}
+        if r.get("ok") and page is not None:
+            res = lookups.fit(res, max(0, page), room)
+        text = json.dumps(res, ensure_ascii=False)
+        cut = len(text) > max_chars
+        if cut:
+            text = text[:max_chars] + f'... [truncated at {max_chars} chars; narrow the query]'
+        more = cut or isinstance(res, dict) and (res.get("next_offset") or res.get("next")) is not None
+        if root is not None:
+            log_query(root, tool=name, args={**args, **({"from_entry": page} if page else {})}, ok=bool(r.get("ok")), chars=len(text),
+                      complete=not more, seconds=round(time.monotonic() - t0, 2), **({} if r.get("ok") else {"error": r.get("detail")}))
         return text
 
     @mcp.tool()
     def decompile(fn: str, offset: int = 0) -> str:
         """Decompiled C of the function containing `fn` (<program>!0x<hex>), with line numbers.
         Long output is paged: pass the returned next_offset to continue."""
-        return call("decompile", fn=fn, offset=offset)
+        return call("decompile", fn=fn, offset=offset, max_json=room)
 
     @mcp.tool()
-    def xrefs(addr: str, direction: str = "to") -> str:
-        """References to (direction='to') or from ('from') an address or function."""
-        return call("xrefs", addr=addr, direction=direction)
+    def xrefs(addr: str, direction: str = "to", offset: int = 0) -> str:
+        """References to (direction='to') or from ('from') an address or function.
+        A long list is paged: pass the returned next_offset to continue."""
+        return call("xrefs", page=offset, addr=addr, direction=direction)
 
     @mcp.tool()
     def func_info(fn: str) -> str:
@@ -249,6 +276,30 @@ def make_mcp_app(worker: Worker, svc: Service, token: str, max_chars: int, root:
         """Defined strings containing `query`, with the addresses that reference them."""
         return call("search_strings", query=query, limit=limit)
 
+    @mcp.tool()
+    def disassemble(addr: str, count: int = 60, before: int = 0) -> str:
+        """Assembly from `addr` (<program>!0x<hex>; a function or any instruction in it): `count` instructions, and `before` ahead
+        of it. Stays inside the function; pass the returned `next` as `addr` to continue."""
+        return call("disassemble", addr=addr, count=count, before=before, max_chars=room)
+
+    @mcp.tool()
+    def calls(fn: str, direction: str = "callers", offset: int = 0) -> str:
+        """Who calls `fn` (direction='callers') or what it calls ('callees'), one entry per call site, across the target's
+        libraries. kind: direct, external, cross_binary, indirect (target unknown), or guessed (function pointer: the address is
+        taken there or in a table used there, the call itself was not seen). Paged with next_offset."""
+        return call("calls", page=offset, fn=fn, direction=direction)
+
+    @mcp.tool()
+    def field_uses(field_offset: str, access: str = "any", fn: str = "", offset: int = 0) -> str:
+        """Every instruction in the program that uses memory at register + `field_offset` ("0x1d0"), to follow a value through
+        a structure: who writes, reads or compares this field. access: any, read, write, address. `fn` limits it to one function.
+        Other structures with a field at the same offset are listed too; the stack pointer is not. Paged with next_offset."""
+        try:
+            n = int(field_offset, 0)
+        except ValueError:
+            return json.dumps({"error": "field_offset must be a number such as 0x1d0"})
+        return call("field_uses", page=offset, offset=n, access=access, fn=fn)
+
     rs_limits = rs_limits or {"timeout_s": 30, "max_out": 8000}
 
     @mcp.tool()
@@ -276,7 +327,9 @@ def make_mcp_app(worker: Worker, svc: Service, token: str, max_chars: int, root:
                 print("run_script hard timeout: exiting so vh restarts a clean service", flush=True)
                 os._exit(3)
         if root is not None:
-            rs.log(root, code, purpose, res)
+            kept = rs.log(root, code, purpose, res)
+            log_query(root, tool="run_script", args={"purpose": purpose}, ok=bool(res.get("ok")), script=str(kept.relative_to(root)),
+                      complete=not res.get("truncated"), seconds=res.get("elapsed_s"))
         text = json.dumps(res, ensure_ascii=False)
         return text if len(text) <= max_chars else text[:max_chars] + "... [truncated]"
 
