@@ -1,7 +1,7 @@
 ---
 name: reason
 description: ColdTrace reason node. Call only when `vh next` names this agent, with the in.json path it gives.
-tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
+tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__disassemble, mcp__ghidra__calls, mcp__ghidra__field_uses, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
 model: claude-opus-5-6
 effort: high
 maxTurns: 100
@@ -47,8 +47,15 @@ Read the in.json given in the prompt:
 - `feedback` (if any): why the previous attempt failed (`check`: claims that did not verify, with the actual value;
   `emulate`: where emulation stopped). Fix the hypothesis or the claims; do not repeat a refuted claim.
 
-Read the code with the Ghidra tools (`fn`/`site` ids look like `prog!0x401234`). `run_script` runs read-only
-Ghidra Python for anything the tools miss; its output is for you only and never proves a claim.
+Read the code with the Ghidra tools (`fn`/`site` ids look like `prog!0x401234`): each runs a fixed query and returns what is
+in the program; what it means is yours to work out. Ask for whatever the question at hand needs, also far from the path:
+- how a function is reached, or what it calls: `calls`. Entries of kind `guessed` were not seen as a call.
+- a value that comes out of a structure (where `slice_back` ends in a `load`): `field_uses` with the field's offset shows who
+  writes it and who compares it, in the whole program.
+- where the decompiled C is unclear (sign, width, order of a check): `disassemble`. Its addresses are the ids used here;
+  those of `objdump` in the lab can differ by the load address.
+- an answer with `next_offset` or `next` is not complete: go on from there before you conclude that something is missing.
+`run_script` runs read-only Ghidra Python for anything the tools miss; its output is for you only and never proves a claim.
 
 You also have a lab, a machine of your own without network that holds the target: `mcp__lab__sh` runs any command there
 and `mcp__lab__request` has things fetched from outside (libraries, tools, sources, Python packages). Use it as you like.

@@ -19,6 +19,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `test_agent_inputs.py` | 공개 취약점 조회, 형식 규칙, 거절된 출력의 재사용 | 없음. valgrind와 gef 확인만 `work/_lab_tools`와 샌드박스 |
 | `test_cases.py` | 평가 사례의 형식 | 없음 |
 | `test_ghidra.py` | 실제 바이너리의 경로, 주장, 에뮬레이션 | Ghidra |
+| `test_lookups.py` | `reason`이 Ghidra에 묻는 조회, 이어 읽기, 조회 기록 | 일부는 Ghidra |
 | `test_prove.py` | 직접 쓴 PoC의 샌드박스 판정 | bubblewrap 0.11, gdb, root가 아닌 사용자. 같은 사례를 Docker로도 돌리며, 이때는 Docker와 PoC 이미지 |
 
 ## 예제 프로그램
