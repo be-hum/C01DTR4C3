@@ -432,7 +432,7 @@ loop:
 ### 8.5 MCP 서버
 - **D-10 (잠정, M1 스파이크로 확정)**: pyghidra-mcp는 자체적으로 PyGhidra·프로젝트를 띄우는 구조여서 "같은 프로세스에 커스텀 도구 추가" 조건을 만족하기 어렵다고 예상한다. 스파이크에서 (a) pyghidra-mcp를 라이브러리로 import해 우리 프로세스의 FastMCP에 그 검색 함수만 붙일 수 있는지, (b) 라이선스와 의존성 충돌을 확인한다. 불가능하면 `search_symbols`/`search_strings`도 ops.py에 직접 구현한다(각 수십 줄 수준).
 - 도구 = ops 함수의 얇은 래퍼. 같은 구현을 공유한다(지§6.1). 도구 이름은 `mcp__ghidra__<op>`로 노출된다.
-- 출력은 LLM 문맥을 위해 길이 상한(`mcp_max_chars`)을 둔다. `decompile`은 줄 끝에서, 목록(`xrefs`, `calls`, `field_uses`)은 항목 끝에서 나누고 이어 읽을 위치(`next_offset`)를 준다(2026-12-27: 전에는 완성된 JSON의 뒤를 잘라 `next_offset`까지 사라졌다. memcached 1.6.47과 libevent의 함수 1,121개 중 21개가 이렇게 잘렸다).
+- 출력은 LLM 문맥을 위해 길이 상한(`mcp_max_chars`)을 둔다. `decompile`은 줄 끝에서, 목록(`xrefs`, `calls`, `field_uses`)은 항목 끝에서 나누고 이어 읽을 위치(`next_offset`)를 준다(2026-12-27: 전에는 완성된 JSON의 뒤를 잘라 `next_offset`까지 사라졌다. 서버 프로그램 하나와 그 라이브러리의 함수 1,121개 중 21개가 이렇게 잘렸다).
 - **조회 기록**: 에이전트가 물은 것마다 시도 폴더의 `ghidra_log.jsonl`에 한 줄(도구, 인자, 성공 여부, 답이 완전했는지, 걸린 시간). 어떤 전이, 검증기, 판정도 읽지 않는다. `run_script`의 코드는 전처럼 `kb/scripts_log`에 있고 여기에는 그 경로가 남는다.
 
 ### 8.6 run_script (지§6.3)
