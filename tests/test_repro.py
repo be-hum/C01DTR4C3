@@ -39,3 +39,12 @@ def test_target_never_started():
 def test_preload_is_seen():
     log = f'10 execve("{T}", ["{T}"], ["LD_PRELOAD=/tmp/x.so"]) = 0\n'
     assert observe(log, T, MARK)["preload"] is True
+
+
+def test_low_process_numbers_are_padded():
+    """strace fills process numbers below 10000 up to five columns: soon after a boot nothing was recognised."""
+    log = START.replace("10 ", "10    ").replace("11 execve", "11    execve")
+    assert "\n11    execve" in log
+    log += "11    --- SIGSEGV {si_signo=SIGSEGV, si_code=SEGV_MAPERR, si_addr=0x41} ---\n11    +++ killed by SIGSEGV +++\n"
+    seen = observe(log, T, MARK)
+    assert seen["target_started"] and [e["event"] for e in seen["events"]] == ["crash"]
