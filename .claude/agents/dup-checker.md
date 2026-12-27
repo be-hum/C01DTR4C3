@@ -31,7 +31,8 @@ target's vendor, product, version and program names, and `search`, the rule for 
 evidence like search results. The list can be incomplete, also when empty.
 
 Whether to search, for what, how often and which pages to open is up to you; your answer has to rest on what you saw.
-The details of the defect belong in your comparison, not in a query. If you could not settle whether a CVE that fits is this defect, say so in `note.open_questions`.
+The details of the defect belong in your comparison, not in a query. If you could not settle whether a CVE that fits is
+this defect, say so in `note.open_questions`.
 Write ONE file at in.json `out`, with `body` and `note`:
 
 ```json
