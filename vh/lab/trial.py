@@ -70,7 +70,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
     ok = not any(r.get(k) for k in ("launch_error", "env_error", "crash")) and ("port" not in launch or bool(r.get("still_running")))
     if ok:
         write_json(d / "scene.json", sc)
-    return {"ok": ok, **out, "next": "the environment is set; write the PoC for it and call try_poc" if ok else
+    return {"ok": ok, **out, "next": "the environment is set; write the PoC for it" if ok else
             "the target does not run normally in this environment; it was not kept"}
 
 

@@ -96,8 +96,8 @@ def _calls_left(cfg: dict[str, Any], d: Path) -> int | None:
 
 def _need_call(cfg: dict[str, Any], d: Path) -> None:
     if _calls_left(cfg, d) == 0:
-        raise NoLab(f"all {cfg['poc_calls']} lab calls of this attempt are used. Stop here: leave your best version in the "
-                    "out file, with what you learned in note, and reply")
+        raise NoLab(f"all {cfg['poc_calls']} lab calls in this attempt's budget are used. What is in the out file is what "
+                    "counts now: write your best version there, with what you learned in note, and reply")
 
 
 def _left(cfg: dict[str, Any], d: Path) -> dict[str, int]:

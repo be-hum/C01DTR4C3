@@ -18,18 +18,25 @@ A defect has been found and checked, and a human approved proving it. You hand i
 human must be able to see it. If the defect gives away a key, show that the key opens what it protects.
 Everything stays in vh's sandbox with values that vh makes up: no shell payload, nothing that persists or spreads.
 
-Take the finding as given. Do not analyse the program again and do not look for other defects.
+The finding is given: it has been checked, and the PoC has to show this defect, not another one.
 
 1. Read the in.json given in the prompt. It holds all you need; the files in `envelope.inputs` are the same in full.
 2. Decide the end of the attack (table below) and set the environment with `mcp__lab__set_scene`. Build it from `task.finding`:
    `hypothesis.explanation` says who attacks and how, `reach_condition` what has to be in place, `repro.script` a launch and an
-   input that already worked. On a retry `task.environment` still holds; set another one only if it was the reason for failing.
-3. Write the PoC to `out` right away. If `out` already exists (you were called again), Read it and go on from it.
-4. Call `mcp__lab__try_poc`. It runs that file exactly as the proof step will and says what happened.
-5. `confirmed`, or `crash_only` with `effect_shown`: reply, you are done. Otherwise change what the result points at in the PoC,
-   write the file again, go to 4. From the first try_poc on the environment is fixed.
+   input that already worked. On a retry `task.environment` still holds unless you set another one.
+3. Write the PoC to `out`. If `out` already exists (you were called again), Read it and go on from it.
+4. Reply when `out` holds your best version. vh then runs the proof on it.
 
-`calls_left` in the results is what remains for this attempt. Always leave your best version in `out`.
+The scene has to be set, because the proof runs in it. Whether, when, how and for what you use the other tools is your decision:
+- `mcp__lab__try_poc` runs `out` exactly as the proof will and says what happened. Without it, the proof is the first run of your
+  PoC, and a proof that fails uses up one of the few attempts this finding has. After `confirmed`, or `crash_only` with
+  `effect_shown`, another run cannot improve the result. From the first try_poc on the environment is fixed.
+- `mcp__lab__sh` runs any command on a machine of your own without network that holds the target (gdb, strace, python3; /lab
+  still holds what the previous agent left).
+- `mcp__lab__request` fetches a library or tool that the lab or the target lacks.
+
+The budget: set_scene, try_poc and sh share a number of calls per attempt; `calls_left` in the results is what remains. Every turn
+also takes time. What is in `out` when you reply is what is handed in, also after the budget is used up.
 
 Which end:
 
@@ -117,16 +124,12 @@ What in.json holds:
 
 Reading a result:
 - `launch_error`: `victim_failed` and `peer_port_not_open` are about your own code (`around` has its output).
-- a crash with the wrong `pc` or `sp_word`: that value is made of your bytes. Send a pattern without repeats once, and it
-  tells you the offset.
+- a crash with the wrong `pc` or `sp_word`: that value is made of your bytes. A pattern without repeats
+  would give the offset.
 - no crash: the input did not reach the defect. Compare it with the reach conditions, lengths and terminators.
 - `not_runnable`: read `reason` or `env_error`. If your marker type or launch causes it, change that; otherwise reply, no input can fix it.
 - `errors`: the format is wrong; fix exactly those.
 - `danger_possible`: real damage, but not the end yet. `secret_leaked` means that you have SECRET: now use it.
-
-`mcp__lab__sh` runs any command on a machine of your own without network that holds the target (gdb, strace, python3; /lab
-still holds what the previous agent left). Use it only to answer one concrete question that a result left open, such as why
-this input stops before the defect. `mcp__lab__request` fetches a library the target cannot start without.
 
 Write ONE file at in.json `out`, with `body` and `note`:
 
@@ -149,6 +152,6 @@ Write ONE file at in.json `out`, with `body` and `note`:
 - In the scene `launch.ready` is `port` for tcp, `delay` otherwise (then omit `port`).
 - `note.rejected`: approaches you ruled out and why, for your next attempt. No status or format remarks.
 - If in.json has `retry_errors`, vh refused your output for its form and never ran it. Read the file in `rejected_out`,
-  correct exactly those points and write it again. Do not redesign or re-measure what already worked.
+  correct those points and write it again.
 
 Reply with the out path only.
