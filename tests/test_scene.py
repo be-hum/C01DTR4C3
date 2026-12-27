@@ -575,7 +575,8 @@ def test_what_stopped_it_is_on_record(tmp_path):
     ("run_as", local(text=ACCOUNT + "RUN cp /bin/bash /bin/rootsh && chmod 4755 /bin/rootsh\n"), "rights", OWN_SHELL, RUN_IT, "failed"),
     ("tidy", nightly(), "change", OVER_THE_LINK, PLAIN_NOTE, "confirmed"),
     ("tidy_fixed", nightly("tidy_fixed"), "change", OVER_THE_LINK, PLAIN_NOTE, "failed"),
-], ids=["root", "root_fixed", "root_only_file", "the_system_gives_it_away", "link", "link_fixed"])
+    ("leak_read", notes(dockerfile=ACCOUNT, local={"user": "mallory", "start": "service"}), "goal", LOGIN, NORMAL, "confirmed"),
+], ids=["root", "root_fixed", "root_only_file", "the_system_gives_it_away", "link", "link_fixed", "service"])
 def test_more_rights(tmp_path, cfg, name, sc, kind, attack, benign, verdict):
     case = Case(tmp_path, cfg, name)
     got = case.set(sc)
