@@ -1,6 +1,6 @@
 [project]
 name = "coldtrace"
-version = "0.0.1"
+version = "0.1.0"
 description = "Graph-driven vulnerability hunting agent for native binaries"
 requires-python = "==3.13.*"
 dependencies = [
