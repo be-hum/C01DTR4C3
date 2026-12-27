@@ -157,7 +157,7 @@ def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
     pid = cur["path_id"]
     outs = {n: read_json(p)["body"] if (p := bundles.basis_out(layout, s, n)) else None
             for n in ("handoff", "dup_checker", "poc_writer", "prove", "recorder")}
-    if p := bundles.latest_out(layout, s["run_id"], pid, "poc_writer"):
+    if p := bundles.basis_out(layout, s, "poc_writer"):
         outs["poc_note"] = read_json(p).get("note")
     outs["steer"] = {"decisions": steer.decisions(layout, s["run_id"], pid)}
     if cur.get("restored") and (p := bundles.latest_out(layout, s["run_id"], pid, "reason")) \
