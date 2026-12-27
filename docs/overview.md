@@ -64,8 +64,8 @@ flowchart TD
     L --> T
     T -->|기록 확정| M{{"gate2: 사람"}}
     M --> B
-    B -->|처음 한 번| O["order<br/>먼저 볼 경로 고르기"]
-    O --> B
+    B -->|처음 한 번| W["order<br/>먼저 볼 경로 고르기"]
+    W --> B
     B -->|남은 경로 없음| N["coverage<br/>검사 범위 정리"]
     N -->|한 번만| U["survey<br/>보지 못한 곳 판단"]
     U -->|경로 추가| B
