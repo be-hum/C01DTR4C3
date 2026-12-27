@@ -216,7 +216,7 @@ def match_runs(layout: Layout, given: str) -> list[dict[str, Any]]:
     q = given.strip()
     if not q:
         return []
-    if q.isdigit():
+    if q.isdecimal():  # isdigit() also accepts "²", which int() refuses
         idx = int(q)
         return [all_[idx - 1]] if 1 <= idx <= len(all_) else []
     if exact_id := [r for r in all_ if r["run"] == q]:

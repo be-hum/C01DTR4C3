@@ -74,9 +74,18 @@ def test_parse_typo_suggests_command_and_missing_file_reports_error(tmp_path: Pa
     assert "폴더가 아니라" in err
 
 
+def test_parse_mistyped_path_is_never_a_prompt(tmp_path: Path, capsys):
+    layout = Layout(tmp_path)
+    for argv in (["./does_not_exist", "look again"], ["uftpdd", "extra"], ["./no such file"], ["/no/such/file", "--continue"]):
+        code, fields, err = _run_parse(layout, argv, capsys)
+        assert code == 1 and fields == [], argv
+        assert "파일을 찾을 수 없습니다" in err
+
+
 def test_parse_claude_passthrough_and_gate_words(tmp_path: Path, capsys):
     layout = Layout(tmp_path)
-    for argv in ([], ["accept"], ["승인"], ["--continue"], ["지금 상태 알려줘"]):
+    for argv in ([], ["accept"], ["승인"], ["--continue"], ["지금 상태 알려줘"], ["accept", "이유"],
+                 ["--model", "opus", "안녕"], ["지금 상태 알려줘", "--continue"]):
         code, fields, err = _run_parse(layout, argv, capsys)
         assert code == 0 and err == ""
         assert fields == ["open", *argv]
@@ -100,6 +109,34 @@ def test_resume_by_target_name_number_and_rejects_done(tmp_path: Path, capsys):
     code, fields, err = _run_parse(layout, ["resume", "oldbin"], capsys)
     assert code == 1 and fields == []
     assert "이미 끝난 분석입니다" in err and "coldtrace report oldbin" in err
+
+
+def test_resume_opens_a_run_that_waits_for_a_target_choice(tmp_path: Path, capsys):
+    layout = Layout(tmp_path)
+    _make_run(layout, "r20261226100000-aaaaaa", product="router-fw", version="", status="ask_user", node="classify",
+              current_pid=None)
+    _make_run(layout, "r20261226120000-bbbbbb", product="curl", version="7.88", status="running", node="reason")
+    set_active(layout, "r20261226120000-bbbbbb")
+
+    # `status` names this command, so it has to work
+    assert front.status(layout, "router-fw") == 0
+    assert "coldtrace resume router-fw" in capsys.readouterr().out
+    code, fields, err = _run_parse(layout, ["resume", "router-fw"], capsys)
+    assert code == 0 and fields == ["resume"] and err == ""
+    assert (layout.runs / "ACTIVE").read_text().strip() == "r20261226100000-aaaaaa"
+
+    # Once the chosen program has been analysed, the old question is not opened again
+    _make_run(layout, "r20261226130000-cccccc", product="router-fw", version="", status="done", node="END",
+              current_pid=None)
+    code, fields, err = _run_parse(layout, ["resume", "router-fw"], capsys)
+    assert code == 1 and "이미 끝난 분석입니다" in err
+
+
+def test_report_number_that_is_not_decimal(tmp_path: Path, capsys):
+    layout = Layout(tmp_path)
+    _make_run(layout, "r20261226100000-aaaaaa")
+    assert front.show(layout, "²") == 1
+    assert "일치하는 분석이 없습니다" in capsys.readouterr().err
 
 
 def test_list_grouped_by_target_and_filterable(tmp_path: Path, capsys):
