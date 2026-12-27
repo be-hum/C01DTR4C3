@@ -312,7 +312,7 @@ def build_order(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: d
     return _input(state, "order", "_run", k, layout.rel(out), {
         "stage": "order", "purpose": PURPOSE["order"],
         "program": {"file": Path(t["input_path"]).name, **{x: t[x] for x in ("product", "version") if t.get(x)},
-                    "runs_with_owner_rights": bool(mode & 0o6000), **bundles.program_hints(layout, state)},
+                    "runs_with_owner_rights": bool(mode & 0o6000), **bundles._program_hints(layout, state)},
         "queue": [{**{x: p[x] for x in ("path_id", "source", "sink", "sink_cwe", "view") if p.get(x)}, "functions": p["names"],
                    **({"inputs": p["inputs"]} if p.get("inputs", 0) > 1 else {}), **({"guessed": True} if p.get("guessed") else {})}
                   for p in state["path_queue"]],

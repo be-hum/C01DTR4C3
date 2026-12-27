@@ -197,7 +197,7 @@ def published(layout: Layout, state: dict[str, Any], target: dict[str, Any], out
     return r
 
 
-def program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
+def _program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
     """Strings and imports that hint at arguments and ports (SPEC 10.2). Only strings the code refers to."""
     p = layout.run_dir(state["run_id"]) / "program.json"
     if not p.is_file():
@@ -242,7 +242,7 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
         if mode != "open":
             return task
         return {**task, "functions": path.get("names", []), "sink": select.sink_name(path.get("sink")),
-                "strings": [x for x in program_hints(layout, state)["strings"] if "/home/" not in x][:60]}
+                "strings": [x for x in _program_hints(layout, state)["strings"] if "/home/" not in x][:60]}
     if node == "poc_writer":
         ho = latest_out(layout, state["run_id"], cur["path_id"], "handoff")
         found = read_json(ho)["body"] if ho else {}
@@ -252,7 +252,7 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
         return {"finding": _finding(found), **({"previous": read_json(prev)["body"]} if prev else {}),
                 "runner": {**{k: t.get(k) for k in ("arch", "endian", "bits")}, **runner},
                 "found_in_this_run": found_here(layout, state),
-                "channel_rules": channel_rules(cfg["prove"]), "program_hints": program_hints(layout, state),
+                "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state),
                 **({"launch_note": f"launch is pinned by a human ({fixed}); yours is ignored"} if fixed else {})}
     if node == "recorder":
         return records.recorder_task(layout, state)
