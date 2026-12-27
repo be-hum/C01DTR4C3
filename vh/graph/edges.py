@@ -17,6 +17,7 @@ Guard = Callable[[State, Body, dict], bool]
 # ---- node catalogue ---------------------------------------------------------------------------------------------
 NODE_KIND: dict[str, str] = {
     "classify": "code", "ingest": "code", "mark": "code", "enumerate": "code", "coverage": "code", "survey": "main",
+    "order": "main",
     "summarize": "llm", "reason": "llm",
     "check": "code", "emulate": "code", "steer": "main", "handoff": "code",
     "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm",
@@ -25,7 +26,7 @@ NODE_KIND: dict[str, str] = {
 LLM_NODES = tuple(n for n, k in NODE_KIND.items() if k == "llm")
 MAIN_NODES = tuple(n for n, k in NODE_KIND.items() if k == "main")  # the Orchestrator itself answers, no subagent
 GATES = tuple(n for n, k in NODE_KIND.items() if k == "gate")
-RUN_SCOPE_NODES = ("classify", "ingest", "mark", "enumerate", "coverage", "survey")
+RUN_SCOPE_NODES = ("classify", "ingest", "mark", "enumerate", "coverage", "survey", "order")
 # node -> current.attempt key, incremented each time the node finishes (SPEC 7.2 "카운터")
 COUNTER = {"check": "check", "emulate": "emu", "prove": "prove"}
 AGENT_NAME = {n: n.replace("_", "-") for n in LLM_NODES}  # .claude/agents/<name>.md
@@ -126,6 +127,11 @@ def _chose(b: Body, choice: str) -> bool:
     return b.get("commit_failed") is not True and b.get("choice") == choice
 
 
+def _deeper(s: State, b: Body, stage: str) -> bool:
+    """An effect was shown, and the same path goes on to find out what can be done with it."""
+    return _chose(b, "deeper") and _at(s, stage)
+
+
 def _goes(b: Body) -> bool:
     return b.get("commit_failed") is True or b.get("choice") == "go_on"
 
@@ -158,6 +164,12 @@ def _surveys(s: State, b: Body, c: dict) -> bool:
             and bool((b.get("sinks") or {}).get("missed") or s.get("unopened")))
 
 
+def _orders(s: State, b: Body, c: dict) -> bool:
+    """Once per run, when the queue has just been made: only that output of enumerate carries `queue`."""
+    return (_stages(c) and c["graph"].get("N_FIRST", 0) > 0 and not c.get("enumerate", {}).get("only_sink")
+            and len(b.get("queue") or []) > 1)
+
+
 # ---- the table ---------------------------------------------------------------------------------------------------
 _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E01", "START", "classify", _always, (), "start"),
@@ -169,10 +181,12 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
      (("finish", "ask_user"),), "target executable ambiguous"),
     ("E04", "ingest", "mark", _always, (), "ingested"),
     ("E05", "mark", "enumerate", _always, (), "marked"),
-    ("E06", "enumerate", "summarize", lambda s, b, c: b.get("next") is not None and bool(b.get("missing")),
+    ("E06", "enumerate", "summarize", lambda s, b, c: b.get("next") is not None and bool(b.get("missing")) and not _orders(s, b, c),
      (("pop_path",),), "next path has unsummarized functions"),
-    ("E07", "enumerate", "reason", lambda s, b, c: b.get("next") is not None and b.get("missing") == [],
+    ("E07", "enumerate", "reason", lambda s, b, c: b.get("next") is not None and b.get("missing") == [] and not _orders(s, b, c),
      (("pop_path",),), "next path fully summarized"),
+    ("E86", "enumerate", "order", _orders, (("take_queue",),), "queue made, the Orchestrator looks at what comes first"),
+    ("E87", "order", "enumerate", _always, (("order",),), "order of the queue settled"),
     # E08 is kept for runs created before `coverage` existed: their frozen config has no graph.coverage (vh replay)
     ("E08", "enumerate", "END", lambda s, b, c: "next" in b and b["next"] is None and not _coverage(c) and not _waiting(s),
      (("take_queue",), ("finish", "done")), "path queue empty"),
@@ -247,7 +261,7 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     # The Orchestrator's judgment. "Go on" means: this stage is over, with what code found. No row lets it drop a hypothesis that
     # was not refuted, send a refuted one to the proof, change a verdict or skip check, emulate or a gate; an answer that stays
     # invalid counts as "go on". A version kept from before a question, or a proof, stands when nothing better came.
-    ("E47", "steer", "reason", lambda s, b, c: _asks(b), (("follow_up",), ("ask",)), "the Orchestrator asks the hypothesis stage again"),
+    ("E47", "steer", "reason", lambda s, b, c: _asks(b) or _deeper(s, b, "hypothesis"), (("follow_up",), ("ask",)), "the Orchestrator asks the hypothesis stage again"),
     ("E48", "steer", "handoff", lambda s, b, c: _goes(b) and _at(s, "hypothesis") and not _out(s), (("follow_up",), ("choose",)),
      "the Orchestrator lets it go on"),
     ("E49", "steer", "enumerate", lambda s, b, c: _goes(b) and _withdrawn(s) and not _kept(s) and not _proof(s),
@@ -267,7 +281,7 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E63", "steer", "summarize", lambda s, b, c: _chose(b, "summary"), (("follow_up",), ("ask",)),
      "the Orchestrator has functions summarized again, then the hypothesis stage starts over"),
     ("E64", "steer", "recorder", lambda s, b, c: _goes(b) and _at(s, "proof"), (("follow_up",), ("settle",)), "the best proof stands"),
-    ("E65", "steer", "poc_writer", lambda s, b, c: _chose(b, "redo") and _at(s, "proof"), (("follow_up",), ("redo",)),
+    ("E65", "steer", "poc_writer", lambda s, b, c: _chose(b, "redo") and _at(s, "proof") or _deeper(s, b, "proof"), (("follow_up",), ("redo",)),
      "the Orchestrator names what the next proof has to change"),
     ("E66", "steer", "gate2", lambda s, b, c: _goes(b) and _at(s, "notes"), (("noted",),), "the notes stand"),
     ("E67", "steer", "recorder", lambda s, b, c: _chose(b, "redo") and _at(s, "notes"), (("redo",),),

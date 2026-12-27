@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from vh.graph import gain
+
 CHANNEL = {"tcp": "네트워크(TCP)로 보낸 데이터", "file": "파일", "argv": "실행 인자", "env": "환경 변수", "stdin": "표준 입력"}
 EMULATION = {"local_trigger": "이 함수만 실행했을 때 실제로 터졌습니다.",
              "no_trigger": "이 함수만 실행했을 때는 터지지 않았습니다.",
@@ -108,7 +110,8 @@ STAGE = {"hypothesis": "가설", "no_issue": "문제 없음이라는 결론", "p
 FINDING = {"fulfilled": "목적을 이뤘음", "wrong": "결과가 틀렸음", "incomplete": "결과가 모자람",
            "not_tested": "시험이 성립하지 않아 버그가 있는지 없는지 말해 주지 않음"}
 MOVE = {"go_on": "이 단계를 마침", "ask": "가설 단계에 다시 물음", "fix_repro": "재현 스크립트만 다시 만듦",
-        "summary": "함수 요약부터 다시 함", "redo": "이 단계를 다시 함"}
+        "summary": "함수 요약부터 다시 함", "redo": "이 단계를 다시 함",
+        "deeper": "보인 효과로 무엇까지 할 수 있는지 더 파고듦"}
 
 
 def cause_line(cause: dict[str, Any], limit: int = 800) -> str:
@@ -167,17 +170,31 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None)
     return [*out, ""], warn
 
 
+def reach(rated: dict[str, Any] | None, limit: int = 600) -> list[str]:
+    """What the attacker ends up with, how far that was shown and what stopped it: the Orchestrator's words, except the cost stop."""
+    if not rated:
+        return [f"- {gain.label(None)}"]
+    stop = rated["stop"]
+    end = {"end": "끝까지 확인함", "obstacle": "막는 것", "not_yet": "더 해 볼 것"}[stop["by"]]
+    return [f"- **공격자가 얻는 것:** {gain.label(rated)}. {_line(rated['what'], limit)}", f"- **필요한 조건:** {_line(rated['conditions'], limit)}",
+            f"- **지금까지 보인 것:** {_line(rated['reached'], limit)}", f"- **{end}:** {_line(stop['what'], limit)}",
+            *(["- **비용 한도 때문에 여기서 멈췄습니다.** 여기까지가 피해의 끝이라는 뜻이 아닙니다."] if rated.get("cost_stop") else [])]
+
+
 GATE = {"gate1": "관문 1 (증명해 볼까요?)", "gate2": "관문 2 (기억에 남길까요?)"}
+
+
+SEEN = {True: "vh가 재현함", False: "vh의 재현 없음"}
 
 
 def _waits(w: dict[str, Any]) -> str:
     what = f"{w.get('cwe') or '?'}, `{w.get('defect_site') or '?'}`" + (f", 증명 결과 `{w['grade']}`" if w.get("grade") else "")
-    return f"- **{w['path_id']}** {GATE[w['gate']]}: {what}" + (" (답을 받았습니다. 지금 보는 경로가 끝나면 이어 갑니다)" if w.get("decided") else "")
+    return f"- **{w['path_id']}** {GATE[w['gate']]}: {gain.label(w.get('attacker'))}. {what}, {SEEN[bool(w.get('reproduced'))]}" + (" (답을 받았습니다. 지금 보는 경로가 끝나면 이어 갑니다)" if w.get("decided") else "")
 
 
 def waiting_list(waits: list[dict[str, Any]], shown: list[str] | None = None) -> str:
     """`shown`: the claims whose explanation follows this list."""
-    out = [f"## 답을 기다리는 후보 {len(waits)}개", *map(_waits, waits), "",
+    out = [f"## 답을 기다리는 후보 {len(waits)}개", "공격자가 얻는 결과가 큰 것부터입니다. 결과는 오케스트레이터의 판단이고, 재현이 없다는 이유로 뒤로 밀지 않습니다.", *map(_waits, waits), "",
            f"한 개씩 `accept {waits[0]['path_id']}` 또는 `reject {waits[0]['path_id']} 이유`로, 여러 개는 한 줄에 하나씩 또는 "
            "`accept p0001 p0002`처럼 답하시면 됩니다."]
     rest = [w["path_id"] for w in waits if shown is not None and w["path_id"] not in shown]
@@ -186,10 +203,10 @@ def waiting_list(waits: list[dict[str, Any]], shown: list[str] | None = None) ->
     return "\n".join(out)
 
 
-def set_aside(waits: list[dict[str, Any]], new: list[str]) -> str:
+def set_aside(waits: list[dict[str, Any]], new: list[str], explained: bool = False) -> str:
     return "\n".join(["답이 필요한 후보가 생겼습니다. 기다리는 동안 다음 후보를 계속 분석합니다.", *(_waits(w) for w in waits if w["path_id"] in new),
                       f"지금 답하셔도 되고 나중에 모아서 하셔도 됩니다. 답을 기다리는 후보는 모두 {len(waits)}개입니다. "
-                      f"설명: `coldtrace report --path {new[0]}`, 답: `accept {new[0]}` 또는 `reject {new[0]}`"])
+                      + ("위협이 큰 후보라 설명을 바로 아래에 둡니다. " if explained else f"설명: `coldtrace report --path {new[0]}`, ") + f"답: `accept {new[0]}` 또는 `reject {new[0]}`"])
 
 
 def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None]) -> str:
@@ -230,4 +247,5 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     for g in (cur.get("path") or {}).get("guessed") or []:
         warn.append(f"경로 중 `{g['caller']}` → `{g['callee']}` 호출은 함수 포인터로 추정한 것입니다.")
     caution = ["## 주의해서 볼 점", *(f"- {w}" for w in warn), ""] if warn else []
-    return "\n".join([head, "", *found, *caution, *body, "## 선택", *choice, "", "`승인`이나 `거절`이라고 입력해도 되고, 뒤에 이유를 덧붙여도 됩니다."])
+    result = ["## 공격자가 얻는 결과 (오케스트레이터의 판단)", *reach(cur.get("attacker")), ""]
+    return "\n".join([head, "", *result, *found, *caution, *body, "## 선택", *choice, "", "`승인`이나 `거절`이라고 입력해도 되고, 뒤에 이유를 덧붙여도 됩니다."])

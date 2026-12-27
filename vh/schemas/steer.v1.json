@@ -7,7 +7,29 @@
   "properties": {
     "finding": {"enum": ["fulfilled", "wrong", "incomplete", "not_tested"]},
     "cause": {"type": "string", "minLength": 1, "maxLength": 20000},
-    "choice": {"enum": ["go_on", "ask", "fix_repro", "summary", "redo"]},
+    "choice": {"enum": ["go_on", "deeper", "ask", "fix_repro", "summary", "redo"]},
+    "attacker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gains", "what", "needs", "conditions", "firm", "reached", "stop"],
+      "properties": {
+        "gains": {"enum": ["code", "rights", "change", "read", "unclear", "stop", "none"]},
+        "what": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "needs": {"enum": ["usual", "special"]},
+        "conditions": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "firm": {"enum": ["shown", "inferred", "open"]},
+        "reached": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "stop": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["by", "what"],
+          "properties": {
+            "by": {"enum": ["end", "obstacle", "not_yet"]},
+            "what": {"type": "string", "minLength": 1, "maxLength": 20000}
+          }
+        }
+      }
+    },
     "why": {"type": "string", "minLength": 1, "maxLength": 20000},
     "evidence": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "maxLength": 200}},
     "question": {"type": "string", "minLength": 1, "maxLength": 20000},

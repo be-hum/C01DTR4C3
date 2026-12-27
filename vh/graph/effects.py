@@ -46,6 +46,8 @@ def _record(s: State, src: str, verdict: str) -> Task:
         result["hypothesis_ref"] = cur["kept"]["refs"]["reason"]
     if cur.get("cause") and verdict not in ("same_defect", "error"):  # why the stage did not do what it is for, as the Orchestrator judged it
         result["cause"] = cur["cause"]
+    if verdict not in ("no_issue", "same_defect", "error"):
+        result.update(_rated(cur["kept"] if verdict == "withdrawn" else cur))
     if (cur.get("basis") or {}).get("prove"):  # with several proofs on one path: the outputs this verdict is about
         result["basis"] = cur["basis"]
     t = s["target"]
@@ -81,8 +83,23 @@ def _note_proof(s: State, b: Body) -> None:
     if old and VERDICT_ORDER.index(old["verdict"]) > VERDICT_ORDER.index(cur["verdict"]):
         return
     refs = {**(cur.get("basis") or {}), **_last_refs(s, PROOF_NODES)}
-    cur["proof"] = {"refs": refs, "verdict": cur["verdict"], "cause": _judged(b),
+    cur["proof"] = {"refs": refs, "verdict": cur["verdict"], "cause": _judged(b), **_rated(cur),
                     **{k: cur.get(k) for k in ("open_claims", "reproduced", "grade_hint")}}
+
+
+def _rated(version: dict[str, Any]) -> dict[str, Any]:
+    """What the attacker ends up with belongs to one version of the hypothesis or proof and moves with it (SPEC 7.8)."""
+    return {"attacker": version["attacker"]} if version.get("attacker") else {}
+
+
+def _rate(s: State, b: Body) -> None:
+    """Take up the Orchestrator's statement; without one, that of another version does not stay."""
+    cur = _cur(s)
+    if cur["stage"] in ("hypothesis", "proof") or cur["stage"] == "notes" and cur.get("other_defect"):
+        cur.pop("attacker", None)
+        cur.update(copy.deepcopy(_rated(b)))
+        if cur["stage"] == "proof" and b.get("choice") == "go_on" and cur.get("attacker", {}).get("stop", {}).get("by") == "not_yet":
+            cur["attacker"]["cost_stop"] = True  # `deeper` was not open any more: this says nothing about how harmless it is
 
 
 def _restore_proof(s: State, why: str | None) -> None:
@@ -101,7 +118,7 @@ def _passed(s: State) -> dict[str, Any]:
             if h["from"] == "reason":
                 refs = {}
             refs[h["from"]] = h["body_ref"]
-    return {"refs": refs, **{k: cur.get(k) for k in ("open_claims", "reproduced", "grade_hint")}}
+    return {"refs": refs, **_rated(cur), **{k: cur.get(k) for k in ("open_claims", "reproduced", "grade_hint")}}
 
 
 def _better(kept: dict[str, Any] | None, now: dict[str, Any]) -> bool:
@@ -113,6 +130,8 @@ def _go_on_with(cur: dict[str, Any], version: dict[str, Any]) -> None:
     cur["basis"] = dict(version["refs"])
     cur["feedback"] = None  # it was for the stage that was asked again
     cur.update({k: version[k] for k in ("open_claims", "reproduced", "grade_hint")})
+    cur.pop("attacker", None)
+    cur.update(_rated(version))
 
 
 def _note_notes(s: State) -> None:
@@ -195,7 +214,7 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         elif cur["stage"] == "hypothesis" and not cur.get("refuted") and not _better(cur.get("kept"), now := _passed(s)):
             cur["kept"] = now
         cur["returned"] = cur.get("returned", 0) + 1
-        count = {"fix_repro": "fixed", "redo": "renoted" if cur["stage"] == "notes" else "retried"}.get(choice, "asked")
+        count = {"fix_repro": "fixed"}.get(choice, "asked") if name == "ask" else "renoted" if cur["stage"] == "notes" else "retried"
         cur[count] = cur.get(count, 0) + 1
         if name == "ask":
             cur["attempt"].update(check=0, emu=0, prove=0)  # a new question, not another try at the old one
@@ -209,10 +228,13 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
     elif name == "settle":
         _note_proof(s, b)
         latest = _cur(s)["proof"]["refs"]["prove"] == _last_refs(s, ("prove",))["prove"]
+        said = _rated(_cur(s))  # the last statement is about the whole path, also when an earlier proof showed more
         _restore_proof(s, None if latest else "weaker")
+        _cur(s).update(said)
     elif name == "restore_proof":
         _restore_proof(s, args[0])
     elif name == "noted":
+        _rate(s, b)
         _note_notes(s)
     elif name == "survey":
         s["surveyed"] = True
@@ -220,6 +242,9 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         if s.get("unopened"):
             taken = {p["focus"]["site"] for p in s["path_queue"]}
             s["unopened"] = [u for u in s["unopened"] if u["site"] not in taken]
+    elif name == "order":
+        first, queue = b.get("first") or [], s["path_queue"]
+        s["path_queue"] = sorted(queue, key=lambda p: first.index(p["path_id"]) if p["path_id"] in first else len(first))
     elif name == "set_aside":
         s["waiting"] = [*(s.get("waiting") or []), {"gate": src, "current": _cur(s), "pending": copy.deepcopy(b["_vh"]["pending"])}]
         s["current"] = None
@@ -238,6 +263,7 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         _go_on_with(_cur(s), _cur(s)["kept"])
         _cur(s).update(restored=args[0], refuted=None)
     elif name == "follow_up":
+        _rate(s, b)
         facts = b.get("_vh") or {}
         new, queue, unopened = copy.deepcopy(facts.get("follow_up") or []), s.get("path_queue") or [], facts.get("unopened") or []
         if "opened" in facts:
@@ -264,6 +290,7 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         cur["other_defect"] = copy.deepcopy(b["other_defect"])
         cur["hypothesis_grade"] = b["hypothesis_grade"]
         cur["grade_hint"] = None  # it was about the hypothesis
+        cur.pop("attacker", None)
     elif name == "record_grade":
         if not _cur(s).get("final_grade"):
             raise GraphError("record_grade with no final grade on the current path")

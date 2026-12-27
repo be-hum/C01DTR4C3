@@ -18,6 +18,7 @@ from vh import schemas
 from vh.graph import explain, report
 from vh.graph.edges import AGENT_NAME, LLM_NODES, MAIN_NODES, NODE_KIND, GraphError
 from vh.graph.effects import step
+from vh.graph.gain import rank, strong
 from vh.graph.gates import Refused, open_gates, valid_decision, write_decision
 from vh.graph.state import (
     Layout,
@@ -167,8 +168,8 @@ def _write_review(layout: Layout, s: dict[str, Any], gate: str, d: Path) -> dict
 
 
 def _answered(layout: Layout, s: dict[str, Any]) -> dict[str, Any] | None:
-    """The claim to take up next: one a human has answered, those at gate 2 first since they are nearly done. An answer that does
-    not belong to the review as it was shown does not count: the review is written anew and waits again."""
+    """The claim to take up next: one a human has answered, those at gate 2 first since they are nearly done, then the
+    most serious. An answer that does not belong to the review as it was shown does not count: the review is written anew and waits again."""
     ready = []
     for w in s["waiting"]:
         p = w["pending"]
@@ -180,10 +181,24 @@ def _answered(layout: Layout, s: dict[str, Any]) -> dict[str, Any] | None:
                 (d / "decision.json").replace(d / "decision.invalid.json")
             p.update(_write_review(layout, {**s, "current": w["current"]}, w["gate"], d), shown=False,
                      problem="the answer did not match the review shown, or the review was changed; decide again")
-    return min(ready, key=lambda w: w["gate"] != "gate2", default=None)
+    return min(ready, key=lambda w: (w["gate"] != "gate2", rank(w["current"].get("attacker"))), default=None)
 
 
 MAX_SHOWN = 15000  # characters of explanations in one answer of `vh next`: the window repeats them word for word
+
+
+def _explained(layout: Layout, g: dict[str, Any]) -> str:
+    return layout.abs(g["pending"]["review"]).read_text(encoding="utf-8").split(REVIEW_DETAILS)[0].rstrip()
+
+
+def _notice(layout: Layout, s: dict[str, Any], new: list[dict[str, Any]]) -> str:
+    """Claims just set aside. A serious one is explained in full at once, and then not again when the run stops."""
+    texts = []
+    for w in new:
+        if strong(w["current"].get("attacker")):
+            texts.append(_explained(layout, w))
+            w["pending"]["shown"] = True
+    return "\n\n---\n\n".join([explain.set_aside(report.waiting(layout, s), [w["current"]["path_id"] for w in new], bool(texts)), *texts])
 
 
 def _hold(layout: Layout, s: dict[str, Any]) -> dict[str, Any]:
@@ -192,7 +207,7 @@ def _hold(layout: Layout, s: dict[str, Any]) -> dict[str, Any]:
     fresh = [g for g in wait if not g["pending"].get("shown")] or wait[:1]
     texts: list[str] = []
     for g in fresh:
-        text = layout.abs(g["pending"]["review"]).read_text(encoding="utf-8").split(REVIEW_DETAILS)[0].rstrip()
+        text = _explained(layout, g)
         if texts and sum(map(len, texts)) + len(text) > MAX_SHOWN:
             break
         texts.append(text if len(wait) == 1 else f"---\n\n**{g['path_id']}, {explain.GATE[g['gate']]}**\n\n{text}")
@@ -290,7 +305,7 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                 if not p or p.get("kind") != "main" or p.get("agent") != n:
                     k = _alloc(s, scope, n)
                     d = layout.node_dir(run_id, scope, n, k)
-                    build = steer.build_survey if n == "survey" else steer.build
+                    build = {"survey": steer.build_survey, "order": steer.build_order}.get(n, steer.build)
                     write_json(d / "in.json", build(layout, s, k, d / "out.json", cfg))
                     p = {"kind": "main", "agent": n, "in": layout.rel(d / "in.json"), "out": layout.rel(d / "out.json"),
                          "dir": layout.rel(d), "attempt": k, "commit_tries": 0}
@@ -335,7 +350,7 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
             break
         new = [w for w in s.get("waiting") or [] if not w["pending"].get("noticed")]
         if new and out["action"] != "await_gate":
-            out["notice"] = explain.set_aside(report.waiting(layout, s), [w["current"]["path_id"] for w in new])
+            out["notice"] = _notice(layout, s, new)
         for w in s.get("waiting") or []:
             w["pending"].update({"noticed": True} if seen else {"shown": False})
         t.state = s

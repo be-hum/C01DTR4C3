@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from vh.graph import gain
+from vh.graph.edges import PROVED
 from vh.graph.state import Layout
 from vh.ids import path_id
 from vh.jsonio import read_json
@@ -25,6 +27,7 @@ MAX_LISTED = 40
 MAX_LEFT_OUT = 80  # places without a look, most risky first
 MAX_CODE = 8000    # characters of a script or PoC
 PROOF_ELSEWHERE = ("verdict", "conditions", "runs", "summary", "danger", "evidence_dir", "inputs", "nonce_ids", "snapshot_id")
+SHOWED = ("crash_only", *PROVED)  # verdicts of a proof in which the attack had an effect
 WIDE_DEPTH = 24    # calls, when a named place is searched for beyond the run's own limits
 
 
@@ -35,6 +38,7 @@ PURPOSE = {
     "proof": "The defect of the hypothesis, and no other cause, makes the target do what the verdict says. A failure speaks against "
              "the defect only when the target ran and the input got to it.",
     "notes": "The lesson agrees with the grade and with what was seen, and would help with other code.",
+    "order": "The paths looked at first are those through which an attacker would end up with the most.",
     "survey": "Nothing that deserved a look was left out only because of a limit or the ranking.",
 }
 
@@ -55,6 +59,8 @@ def moves(state: dict[str, Any], cfg: dict[str, Any], reproduced: bool = False) 
         out = {"go_on": "no further try: the best proof of this path is recorded with the verdict code gave it"}
         if back and cur["attempt"]["prove"] < g["N_PROVE"]:
             out["redo"] = "another PoC for the same hypothesis; `question` names what has to change (launch, environment, input, marker)"
+            if cur.get("verdict") in SHOWED:
+                out["deeper"] = "another PoC that starts from the effect just shown; `question` names what to try with it"
     else:
         out = {"go_on": earlier or "no_issue stands" if stage == "no_issue" else
                earlier or "it is recorded as rejected" if cur.get("refuted") else "the hypothesis goes to the web search and gate 1"}
@@ -62,6 +68,9 @@ def moves(state: dict[str, Any], cfg: dict[str, Any], reproduced: bool = False) 
             out["fix_repro"] = ("only the reproduction script is written again, hypothesis and claims stay (cheap); `question` names what "
                                 "kept it from testing the defect")
     if back and cur.get("asked", 0) < g["N_ASK"]:
+        if stages and stage == "hypothesis" and reproduced and not cur.get("refuted"):
+            out["deeper"] = ("the hypothesis stage starts from the effect vh reproduced and finds out what can be done with it (a whole "
+                             "round); `question` names what to try")
         out["ask"] = "back to the hypothesis stage with `question` (a whole round" + (", gate 1 included)" if stage == "proof" else ")")
         if stages and stage != "proof":
             out["summary"] = "the functions in `functions` are summarized again first, then a whole hypothesis round"
@@ -246,6 +255,8 @@ def _notes_task(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> d
     seen = [("grade", str(facts["final_grade"])), ("ended", str(facts["ended"])), ("hypothesis", str(hyp.get("summary", "")))]
     if cause := state["current"].get("cause"):
         seen.append(("cause", f"{cause['finding']}: {cause['cause']}"))
+    if other := state["current"].get("other_defect"):
+        seen.append(("other_defect", f"the proof went through this one instead: {json.dumps(other, sort_keys=True, ensure_ascii=False)}"))
     if p := bundles.basis_out(layout, state, "prove"):
         seen += [(e["id"], e["says"]) for e in _proof_evidence(read_json(p)["body"], {}, None) if e["id"] != "repro"]
     return {"moves": moves(state, cfg), "result": rec["body"], "note": rec.get("note") or {}, "evidence": _listed(seen)}
@@ -259,7 +270,7 @@ def build(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: dict[st
         "stage": stage, "purpose": PURPOSE[stage],
         "path": {x: path[x] for x in ("nodes", "names", "source", "sink", "other_inputs", "guessed", "focus") if path.get(x)},
         **of_stage,
-        "judged_before": [{x: d[x] for x in ("stage", "finding", "cause", "choice", "question", "why") if x in d}
+        "judged_before": [{x: d[x] for x in ("stage", "finding", "cause", "choice", "question", "why", "attacker") if x in d}
                           for d in decisions(layout, state["run_id"], cur["path_id"])],
         **({"earlier_version": {"reproduced": kept["reproduced"],
                                 "hypothesis": read_json(layout.abs(kept["refs"]["reason"]))["body"]["hypothesis"]}}
@@ -294,7 +305,23 @@ def build_survey(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: 
         "found_in_this_run": bundles.found_here(layout, state), "left": {"follow_up": cfg["graph"]["N_SURVEY"]}})
 
 
+def build_order(layout: Layout, state: dict[str, Any], k: int, out: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The start of the run: the whole queue as code ranked it, before any model has read a function."""
+    t = state["target"]
+    mode = Path(t["input_path"]).stat().st_mode if Path(t["input_path"]).is_file() else 0
+    return _input(state, "order", "_run", k, layout.rel(out), {
+        "stage": "order", "purpose": PURPOSE["order"],
+        "program": {"file": Path(t["input_path"]).name, **{x: t[x] for x in ("product", "version") if t.get(x)},
+                    "runs_with_owner_rights": bool(mode & 0o6000), **bundles.program_hints(layout, state)},
+        "queue": [{**{x: p[x] for x in ("path_id", "source", "sink", "sink_cwe", "view") if p.get(x)}, "functions": p["names"],
+                   **({"inputs": p["inputs"]} if p.get("inputs", 0) > 1 else {}), **({"guessed": True} if p.get("guessed") else {})}
+                  for p in state["path_queue"]],
+        "left": {"first": cfg["graph"]["N_FIRST"]}})
+
+
 def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
+    if state["node"] == "order":
+        return _order_errors(body, task)
     errs = []
     have = {e["id"] for e in task["evidence"]}
     if unknown := sorted(set(body["evidence"]) - have):
@@ -321,6 +348,35 @@ def errors(layout: Layout, state: dict[str, Any], body: dict[str, Any], task: di
     return list(dict.fromkeys(errs))
 
 
+def _order_errors(body: dict[str, Any], task: dict[str, Any]) -> list[str]:
+    errs, room = [], task["left"]["first"]
+    if unknown := sorted(set(body["first"]) - {p["path_id"] for p in task["queue"]}):
+        errs.append(f"first: not in task.queue: {unknown}")
+    if len(body["first"]) > room:
+        errs.append(f"first: {len(body['first'])} given, at most {room} (task.left.first); the others keep their place")
+    return errs
+
+
+def _attacker_errors(state: dict[str, Any], body: dict[str, Any], task: dict[str, Any]) -> list[str]:
+    """Code cannot tell what an attacker gains, only whether the statement fits what it saw itself."""
+    cur, says = state["current"], body.get("attacker")
+    stage, verdict = task["stage"], task["result"].get("verdict")
+    if not (stage in ("hypothesis", "proof") or stage == "notes" and cur.get("other_defect")):
+        return []
+    if says is None:
+        return ["attacker: is required: what the attacker ends up with"]
+    errs = []
+    seen = bool(cur.get("reproduced")) or (verdict if stage == "proof" else cur.get("final_grade")) in SHOWED \
+        or (cur.get("proof") or {}).get("verdict") in SHOWED
+    if says["firm"] == "shown" and not seen:
+        errs.append("attacker/firm: vh saw no effect itself, neither in a reproduction nor in a proof: inferred or open")
+    if says["stop"]["by"] == "end" and says["firm"] != "shown":
+        errs.append("attacker/stop: the end is reached only when the result itself was shown: obstacle, or not_yet")
+    if stage == "proof" and body["choice"] == "go_on" and says["stop"]["by"] == "not_yet" and "deeper" in task["moves"]:
+        errs.append("attacker/stop: something is left to try and the limits allow it: choose deeper, or name the obstacle")
+    return errs
+
+
 def _move_errors(state: dict[str, Any], body: dict[str, Any], task: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
     errs, choice, finding = [], body["choice"], body.get("finding")
     if choice not in task["moves"]:
@@ -334,20 +390,23 @@ def _move_errors(state: dict[str, Any], body: dict[str, Any], task: dict[str, An
             errs.append(f"functions: at most {cfg['graph']['summarize_batch']}")
     if cfg["graph"].get("stages") is not True:
         return errs
+    errs += _attacker_errors(state, body, task)
     if finding is None:
         return [*errs, "finding: is required"]
     failed = (state["current"].get("refuted") if task["stage"] == "hypothesis" else
               task["result"]["verdict"] in ("failed", "launch_error", "not_runnable") if task["stage"] == "proof" else False)
     if finding == "fulfilled" and failed:
         errs.append("finding: code did not confirm this result, so the stage did not do what it is for: wrong, incomplete or not_tested")
-    if finding == "fulfilled" and choice != "go_on":
-        errs.append("finding: a stage that did what it is for is not repeated: choose go_on, or say in `finding` and `cause` what is missing")
+    if finding == "fulfilled" and choice not in ("go_on", "deeper"):
+        errs.append("finding: a stage that did what it is for is not repeated: choose go_on (or deeper), or say in `finding` and `cause` what is missing")
     return errs
 
 
 def facts(layout: Layout, state: dict[str, Any], node: str, body: dict[str, Any], task: dict[str, Any],
           cfg: dict[str, Any]) -> dict[str, Any] | None:
     """What code makes of a valid answer; stored with the transition, so that a replay needs no files."""
+    if node == "order":
+        return None
     out: dict[str, Any] = {}
     new = survey_paths(layout, state, body, cfg) if node == "survey" else follow_ups(layout, state, body)
     if new and node == "steer" and (room := _extra_left(layout, state, cfg)) is not None:

@@ -29,7 +29,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vh.graph import report  # noqa: E402
+from vh.graph import gain, report  # noqa: E402
 from vh.graph.state import Layout, active_run, load, set_active  # noqa: E402
 
 GHIDRA_VERSION = "12.2"
@@ -490,7 +490,7 @@ def status(layout: Layout, given: str | None) -> int:
     print(f"  {_paint('대상', '2', sys.stdout)}    {s['target']['input_path']}")
 
     for w in waits:
-        print(f"  {_paint('승인', '2', sys.stdout)}    {w['path_id']} {w['gate']} {w.get('cwe') or ''} {w.get('defect_site') or ''}"
+        print(f"  {_paint('승인', '2', sys.stdout)}    {w['path_id']} {w['gate']} {w.get('cwe') or ''} {w.get('defect_site') or ''} · {gain.label(w.get('attacker'))}"
               + (" (답함)" if w["decided"] else ""))
     results = s.get("results") or []
     if results:

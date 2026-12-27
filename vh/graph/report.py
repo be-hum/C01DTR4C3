@@ -10,7 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from vh.graph.explain import cause_line, waiting_list
+from vh.graph.explain import cause_line, reach, waiting_list
+from vh.graph.gain import rank
 from vh.graph.gates import decided, open_gates
 from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
@@ -34,6 +35,7 @@ VERDICT = {
 STATUS = {"awaiting_gate": "답을 기다리는 중", "awaiting_agent": "진행 중", "running": "진행 중", "failed": "오류로 멈춤",
           "ask_user": "대상 선택 필요", "done": "끝남"}
 BRIEF = ("no_issue", "same_defect")  # only the path ids are listed
+AGAINST = ("failed", "rejected", "withdrawn", "gate1_rejected", "duplicate", "same_defect", "error")  # listed after the open ones
 ENDED = ("done", "ask_user")  # `vh next` has nothing more to do; a failed run is retried by it
 
 
@@ -66,14 +68,15 @@ def progress(s: dict[str, Any]) -> str:
 
 
 def waiting(layout: Layout, s: dict[str, Any]) -> list[dict[str, Any]]:
-    """The claims that wait for a human's answer, oldest first, each with what it is about."""
+    """The claims that wait for a human's answer, the most serious first, each with what it is about."""
     out = []
     for g in open_gates(s):
         cur = next((w["current"] for w in s.get("waiting") or [] if w["current"]["path_id"] == g["path_id"]), s.get("current") or {})
         ref = (cur.get("basis") or {}).get("handoff")
         hyp = (read_json(layout.abs(ref))["body"] if ref else _body(layout, s["run_id"], g["path_id"], "handoff")).get("hypothesis") or {}
         out.append({"path_id": g["path_id"], "gate": g["gate"], "decided": decided(layout, g), "since": g["pending"].get("since"),
-                    "grade": cur.get("final_grade") if g["gate"] == "gate2" else None, **{k: hyp.get(k) for k in ("cwe", "defect_site")}})
+                    "grade": cur.get("final_grade") if g["gate"] == "gate2" else None, **{k: hyp.get(k) for k in ("cwe", "defect_site")},
+                    **{k: cur.get(k) for k in ("attacker", "reproduced")}})
     return out
 
 
@@ -115,6 +118,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
     out = [f"### {pid}: {label} (`{verdict}`)", f"- 뜻: {meaning}"] if meaning else [f"### {pid}: {label}"]
     if bug.get("cwe") or bug.get("defect_site"):
         out.append(f"- 종류와 위치: {bug.get('cwe') or '?'}, `{bug.get('defect_site') or '?'}`")
+    if r.get("attacker"):
+        out += reach(r["attacker"], 300)
     if bug.get("explanation") or bug.get("summary"):
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
@@ -128,6 +133,11 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
     else:
         out.append(f"- 자세한 자료: `{layout.rel(layout.run_dir(run_id) / pid)}/`")
     return out
+
+
+def _weight(r: dict[str, Any]) -> tuple[int, int, int]:
+    """Seriousness of a result. One that was proved before results were rated is not less serious than the rated ones."""
+    return (0, 0, 0) if r["verdict"] == "confirmed" and not r.get("attacker") else rank(r.get("attacker"))
 
 
 def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
@@ -145,7 +155,7 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
         out.append("- 판정: " + ", ".join(f"{VERDICT.get(v, (v,))[0]}(`{v}`) {by[v]}개"
                                         for v in sorted(by, key=lambda v: order.get(v, len(order)))))
     found = sorted((r for r in results if r["verdict"] not in BRIEF),
-                   key=lambda r: (order.get(r["verdict"], len(order)), r["path_id"]))
+                   key=lambda r: (r["verdict"] in AGAINST, _weight(r), order.get(r["verdict"], len(order)), r["path_id"]))
     shown = found if limit is None else found[:limit]
     if shown:
         out += ["", "## 확인할 경로"]

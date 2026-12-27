@@ -26,10 +26,12 @@ SEEN = {**OK, "repro": {"reproduced": True, "faked": [], "runs": []}}
 WRONG = {"claims": [{"id": "c1", "type": "path_reachable", "result": "mismatch"}], "all_verified": False}
 UNRUN = {**OK, "repro": {"reproduced": False, "why": "the trigger run never started the target", "faked": [], "runs": [
     {"run": "trigger", "exit": 127, "events": [], "target_started": False, "output_tail": "libx.so: cannot open shared object file"}]}}
-GO = {"finding": "fulfilled", "choice": "go_on", "why": "근거 충분", "evidence": ["repro"]}
+SAYS = {"gains": "code", "what": "원격 사용자가 서버의 권한으로 명령을 실행", "needs": "usual", "conditions": "기본 설정", "firm": "inferred",
+        "reached": "크래시", "stop": {"by": "obstacle", "what": "스택 보호값"}}  # what the attacker ends up with
+GO = {"finding": "fulfilled", "choice": "go_on", "why": "근거 충분", "evidence": ["repro"], "attacker": SAYS}
 SHORT = {"finding": "incomplete", "cause": "수신 데이터가 이어지는지 모름"}  # a stage that did not do what it is for
-ASK = {**SHORT, "choice": "ask", "why": "연결 미확인", "evidence": ["repro"], "question": "does recv reach srv!0x2010?"}
-OVER = {"finding": "wrong", "cause": "주장이 바이너리와 다름", "choice": "go_on", "why": "더 볼 것이 없음", "evidence": ["claim:c1"]}
+ASK = {**SHORT, "choice": "ask", "why": "연결 미확인", "evidence": ["repro"], "question": "does recv reach srv!0x2010?", "attacker": SAYS}
+OVER = {"finding": "wrong", "cause": "주장이 바이너리와 다름", "choice": "go_on", "why": "더 볼 것이 없음", "evidence": ["claim:c1"], "attacker": SAYS}
 UNKNOWN = {"status": "unverifiable", "evidence": [], "queries": []}  # the web search found nothing
 POC = {"marker_type": "pc_control", "proves": "hypothesis", "explanation": "x",
        "trigger": {"channel": "tcp", "lang": "python", "code": "import os\nos.environ['SNITCH_PC']\n"},
@@ -195,7 +197,7 @@ def test_only_the_reproduction_is_written_again_when_the_test_did_not_take_place
     task = r.input["task"]
     assert "libx.so" in str(task["evidence"]) and task["repro_script"] == "bad" and "fix_repro" in task["moves"]
     r.answer({"finding": "not_tested", "cause": "라이브러리가 없어 대상이 시작되지 않음", "choice": "fix_repro", "why": "w",
-              "evidence": ["repro_run:1"], "question": "put libx.so on the library path"})
+              "evidence": ["repro_run:1"], "attacker": SAYS, "question": "put libx.so on the library path"})
     assert r.at["agent"] == "reason" and r.input["task"]["only"] == "repro"
     assert r.answer({"repro": {"script": "good", "faked": []}})["ok"]
     body = read_json(r.layout.run_dir(RID) / "p0001/reason/a2/out.json")["body"]
@@ -228,7 +230,7 @@ def test_a_failed_proof_is_judged_and_the_next_one_is_told_why(start):
     task = r.input["task"]
     assert task["stage"] == "proof" and "/etc/srv.conf" in str(task["evidence"]) and set(task["moves"]) == {"go_on", "redo", "ask"}
     assert "did not confirm" in r.answer({**GO, "evidence": ["verdict"]})["errors"][0]
-    r.answer({"finding": "not_tested", "cause": "설정 파일이 없어 시작하지 못함", "choice": "redo", "why": "w", "evidence": ["run:1"],
+    r.answer({"finding": "not_tested", "cause": "설정 파일이 없어 시작하지 못함", "choice": "redo", "why": "w", "evidence": ["run:1"], "attacker": SAYS,
               "question": "start it without the config file"})
     assert r.at["agent"] == "poc-writer" and r.input["feedback"]["items"]["cause"] and r.input["feedback"]["result"]["verdict"] == "launch_error"
     r.answer(POC)
@@ -254,7 +256,7 @@ def test_a_weaker_second_proof_does_not_replace_the_first(start):
     r.answer(POC)
     r.answer({**ASK, "evidence": ["verdict"], "choice": "redo"})
     r.answer(POC)
-    r.answer({**SHORT, "choice": "go_on", "why": "w", "evidence": ["verdict"]})
+    r.answer({**SHORT, "choice": "go_on", "why": "w", "evidence": ["verdict"], "attacker": SAYS})
     cur = r.state["current"]
     assert (cur["final_grade"], cur["restored"]) == ("crash_only", "proof_weaker") and "/a1/" in cur["basis"]["prove"]
     assert not any("/prove/a2/" in x["path"] for x in r.input["envelope"]["inputs"]) and replays(r)

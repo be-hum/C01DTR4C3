@@ -339,13 +339,13 @@ class Edge:
 | E54 | prove → steer | `other_defect`로 증명된 것이 아님 | `stage(proof)` |
 | E55 | recorder → steer | 항상 | `stage(notes)` |
 | E57 | reason → recorder | E40의 조건 AND `kept` 없음 AND 증명 있음 (이때 E40은 거짓) | `restore_proof` |
-| E47 | steer → reason | `choice ∈ {ask, fix_repro}` | `follow_up`, `ask` |
+| E47 | steer → reason | `choice ∈ {ask, fix_repro}`, 또는 `deeper` AND 가설 단계 | `follow_up`, `ask` |
 | E60 | steer → handoff | `go_on` AND 탈락한 가설 AND `kept` 있음 | `follow_up`, `restore` |
 | E61 | steer → enumerate | `go_on` AND 탈락한 가설 AND `kept`도 증명도 없음 | `follow_up`, `record_result(rejected)` |
 | E62 | steer → recorder | `go_on` AND 증명 있음 AND 새 가설이 탈락했거나 거둬들여짐 | `follow_up`, `restore_proof` |
 | E63 | steer → summarize | `choice == summary` | `follow_up`, `ask` |
 | E64 | steer → recorder | `go_on` AND 증명 단계 | `follow_up`, `settle` |
-| E65 | steer → poc_writer | `redo` AND 증명 단계 | `follow_up`, `redo` |
+| E65 | steer → poc_writer | `choice ∈ {redo, deeper}` AND 증명 단계 | `follow_up`, `redo` |
 | E66 | steer → gate2 | `go_on` AND 기록 단계 | `noted` |
 | E67 | steer → recorder | `redo` AND 기록 단계 | `redo` |
 | E70 | coverage → survey | 보지 못한 위험 호출이나 한도 때문에 열지 못한 곳이 있음 AND 처음 AND `only_sink` 없음 (이때 E35는 거짓) | `set_coverage` |
@@ -353,6 +353,8 @@ class Edge:
 | E80, E81 | gate1, gate2 → enumerate | 아직 답이 없음(`wait`, runner만 쓴다) | `set_aside` |
 | E82, E83 | enumerate → gate1, gate2 | 기다리던 후보에 사람이 답함 | `take_up` |
 | E84, E85 | coverage, survey → enumerate | 끝낼 수 있지만 답을 기다리는 후보가 있음 (이때 E35, E72는 거짓) | `set_coverage`, `survey` |
+| E86 | enumerate → order | 큐를 방금 만들었고 경로가 둘 이상 AND `N_FIRST > 0` AND `only_sink` 없음 (이때 E06, E07은 거짓) | `take_queue` |
+| E87 | order → enumerate | 항상 | `order` |
 | E33g~j | reason·poc_writer → recorder, summarize → reason, recorder → gate2 | `commit_failed == true` AND 되돌리기 전 결과가 있음 | 그 결과가 남는다 |
 
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
@@ -451,6 +453,21 @@ loop:
 - **건너뛰지 않기**: `wait`는 승인도 거절도 아니며, 관문을 지나는 전이(E21, E22, E28, E32)는 여전히 사람의 `decision.json`이 있어야 한다. 답은 보여 준 review의 sha256에 묶인다. 다르면 답을 버리고 review를 다시 써서 다시 묻는다.
 - **중복**: 기다리는 후보의 결함도 `found_in_this_run`에 들어가므로 다른 경로가 다시 내지 않는다.
 - **이전 run**: 설정에 `graph.defer_gates`가 없으면 관문마다 멈춘다.
+
+### 7.8 가장 위협적인 것부터 (`attacker`, `deeper`, `order`, 사용자 요청 2026-12-27)
+사용자: "가장 크리티컬한 취약점을 빠르게 찾아서 제보하는 것이 보다 가치있지 않을까? 다른 가설들은 후순위로 미뤄도 되잖아", "결국 공격자가 얻어낼 수 있는 결과까지를 보일 수 있어야 PoC로써 의미가 있지", "한도를 두고 볼 것이 아니라, 그냥 위험해 보인다 - 뭘 할 수 있지? - 여기까지 문제가 되네? 이 루트가 맞다고 생각해".
+
+전에는 대기 목록이 도착한 순서였고 보고서는 판정 순서였다. 판정은 무엇이 재현됐는지를 말할 뿐 공격자가 무엇을 얻는지는 말하지 않는다. 그래서 크래시가 나지 않는 결함(권한, 링크, 유출)은 결과가 커도 아래로 내려갔다.
+
+- **`attacker`**: Orchestrator는 가설과 증명을 판단할 때마다 공격자가 얻는 결과(`gains`, `what`), 조건(`needs`, `conditions`), 근거의 확실함(`firm`), 실제로 본 것(`reached`), 더 가지 못하는 이유(`stop`)를 적는다. 한 번 붙이고 끝나는 이름표가 아니라 단계마다 새로 쓴다. 가설과 증명의 판(`kept`, `proof`)과 함께 움직이고 `results[].attacker`에 남는다.
+- **순서** (`vh/graph/gain.py`): `gains`(`code` > `rights` > `change` > `read` > `unclear` > `stop` > `none`), 다음 `needs`, 다음 `firm`. 재현 여부는 결과와 조건이 같은 후보 사이에서만 순서를 가른다. 아직 적히지 않은 후보는 `unclear`로 보아 중단뿐인 결함보다 위에 둔다. 대기 목록, 관문 설명, 답받은 후보를 잇는 순서(관문 2 먼저는 그대로), 보고서가 이 순서를 쓴다. 보고서에서는 반대 증거가 있는 결과(증명 실패, 탈락, 철회, 거절, 중복)가 그 뒤에 온다. 순서는 아무것도 숨기지 않는다.
+- **바로 보여 주기**: `code`나 `rights`이고 결함에 근거가 있는 후보, `change`나 `read`이고 결과까지 확인된 후보는 `notice`에 전문을 싣는다. 나머지는 한 줄로 알린다.
+- **`deeper`**: 효과가 보이면 그 효과로 무엇을 할 수 있는지 같은 경로에서 이어 묻는다. 증명 뒤에는 PoC 단계로, vh가 재현한 가설은 가설 단계로 간다. 한 번의 시도 안에서 어디까지 가 볼지는 poc-writer가, 다음 시도를 할지는 Orchestrator만 정한다. 더 해 볼 것이 있고(`stop.by = not_yet`) 한도도 남았으면 증명 단계를 `go_on`으로 끝낼 수 없다.
+- **비용 한도**: `deeper`도 `N_RETURN`, `N_PROVE`, `N_ASK` 안에서 센다. 한도 때문에 끝나면 `attacker.cost_stop`이 남고, 관문과 보고서가 "여기까지가 피해의 끝이라는 뜻이 아니다"라고 적는다.
+- **`order`**: 큐를 만든 직후 한 번, Orchestrator가 프로그램의 import와 문자열, 전체 큐를 보고 먼저 볼 경로를 `N_FIRST`개까지 고른다. 코드는 그것을 앞으로 옮길 뿐이고 나머지는 원래 순서로 남는다. 상한은 추측이 틀렸을 때 순위 큐가 밀리는 정도를 묶는다.
+- **코드가 확인하는 것**: vh가 효과를 본 적이 없으면 `firm = shown`을 거절하고, 결과가 확인되지 않았으면 `stop.by = end`를 거절한다. `gains`가 옳은지는 코드가 알 수 없으므로 보고서에 오케스트레이터의 판단이라고 적는다. 판정은 바뀌지 않는다.
+- **이전 run**: 설정에 `N_FIRST`가 없으면 `order`가 없다. `attacker`가 없는 결과도 읽고 replay한다.
+- **확인하지 못한 것**: 실제 모델이 고른 순서와 `attacker`의 품질, `deeper`가 더 큰 결과에 이르는 비율.
 
 ---
 

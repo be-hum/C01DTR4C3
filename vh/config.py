@@ -34,7 +34,10 @@ DEFAULTS: dict[str, Any] = {
               # paths the Orchestrator opens for places it named: at most this share of the ranked queue in the whole run, taking
               # turns with it. Places beyond that are kept and shown to it again at the end
               "EXTRA_SHARE": 0.25,
-              "N_SURVEY": 3},  # places it may add once, at the end, from those the run did not look at
+              "N_SURVEY": 3,  # places it may add once, at the end, from those the run did not look at
+              # paths it may move to the front of the queue once, at the start (SPEC 7.8). The bound keeps a wrong guess from
+              # pushing the ranked ones back by more than this
+              "N_FIRST": 10},
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,

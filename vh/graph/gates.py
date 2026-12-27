@@ -10,6 +10,7 @@ import getpass
 import re
 from typing import Any
 
+from vh.graph.gain import rank
 from vh.graph.state import Layout, active_run, load
 from vh.ids import utc_now
 from vh.jsonio import read_json, sha256_file, write_json
@@ -20,10 +21,12 @@ class Refused(RuntimeError):
 
 
 def open_gates(s: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every claim that waits for a human, oldest first: set aside while the run goes on, or the one the run stopped at."""
+    """Every claim that waits for a human, the most serious first (SPEC 7.8), then the oldest: set aside while the run goes on, or the
+    one the run stopped at."""
     p = s.get("pending") or {}
     here = [{"gate": p["gate"], "path_id": (s.get("current") or {}).get("path_id"), "pending": p}] if p.get("kind") == "gate" else []
-    return [{"gate": w["gate"], "path_id": w["current"]["path_id"], "pending": w["pending"]} for w in s.get("waiting") or []] + here
+    return [{"gate": w["gate"], "path_id": w["current"]["path_id"], "pending": w["pending"]}
+            for w in sorted(s.get("waiting") or [], key=lambda w: rank(w["current"].get("attacker")))] + here
 
 
 def decided(layout: Layout, g: dict[str, Any]) -> bool:

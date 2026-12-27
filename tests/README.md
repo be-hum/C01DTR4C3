@@ -16,6 +16,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `test_claims.py` | 주장 대조, 안전하다고 빼는 호출 | 없음 |
 | `test_flow.py` | 판정 뒤에 경로가 가는 곳 | 없음 |
 | `test_steer.py` | 단계마다 Orchestrator의 판단 뒤에 경로가 가는 곳, 원인 기록, 이전 가설과 증명 보존, 한도 | 없음 |
+| `test_gain.py` | 공격자가 얻는 결과 순서, 큰 후보 먼저 알리기, 보인 효과 더 파고들기, 비용 한도 표시, 큐 순서 | 없음 |
 | `test_waiting.py` | 답을 기다리는 후보를 두고 계속 분석하기, 모아서 답하기, 추가 경로의 순서와 한도 | 없음 |
 | `test_repro.py` | 재현 기록에서 인정하는 것 | 없음 |
 | `test_agent_inputs.py` | 공개 취약점 조회, 형식 규칙, 거절된 출력의 재사용 | 없음. valgrind와 gef 확인만 `work/_lab_tools`와 샌드박스 |

@@ -11,6 +11,7 @@ from test_steer import (  # noqa: F401
     OTHER,
     POC,
     RID,
+    SAYS,
     SEEN,
     UNKNOWN,
     Run,
@@ -71,7 +72,11 @@ def test_the_run_goes_on_and_takes_an_answer_up_between_two_paths(start):  # noq
 def test_the_run_stops_when_only_waiting_claims_are_left_and_ends_after_all_answers(start, capsys):  # noqa: F811
     r = start(SEEN, queue=[OTHER], proofs=(proof("confirmed"),))
     to_gate1(r)
-    to_gate1(r, "second", "srv!0x3010")
+    r.answer(at_site("second", "srv!0x3010"))
+    r.answer({**GO, "attacker": {**SAYS, "gains": "stop"}})
+    r.answer(UNKNOWN)
+    runner.next_(r.layout, RID, r.nodes, seen=False)  # what a closed window was told does not count
+    r.at = r.next()
     assert r.at["action"] == "await_gate" and [w["path_id"] for w in r.at["waiting"]] == ["p0001", "p0002"]
     assert "first" in r.at["explain"] and "second" in r.at["explain"] and r.state["status"] == "awaiting_gate"
     again = r.next()["explain"]
