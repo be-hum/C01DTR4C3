@@ -66,7 +66,7 @@ def test_refused_claims_are_a_mismatch(tmp_path, monkeypatch, results):
 def test_refuted_claim_stays_a_mismatch_when_the_defect_was_reproduced(tmp_path, monkeypatch):
     body = {**check_body(monkeypatch, ["verified", "mismatch"]), "repro": {"reproduced": True}}
     s, row = score(tmp_path, body)
-    assert s["node"] == "handoff"
+    assert s["node"] == "steer"
     assert row["stages"]["check"]["actual"] == "mismatch"
 
 
@@ -79,7 +79,7 @@ def test_run_made_under_the_old_rule_keeps_it(tmp_path, monkeypatch):
 MISMATCH = ("check", {"claims": [{"id": "c1", "result": "mismatch"}], "all_verified": False, "repro": {"reproduced": True}})
 VERIFIED = ("check", {"claims": [{"id": "c1", "result": "verified"}], "all_verified": True, "repro": {"reproduced": True}})
 NO_TRIGGER = ("emulate", {"result": "no_trigger"})
-TO_CONFIRMED = [("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
+TO_CONFIRMED = [("steer", {"choice": "go_on"}), ("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
                 ("poc_writer", {}), ("prove", {"verdict": "confirmed"}), ("recorder", {}), ("gate2", {"decision": "approve"})]
 REPRODUCED = pytest.mark.parametrize("found", [[MISMATCH], [VERIFIED, NO_TRIGGER]], ids=["check", "emulate"])
 

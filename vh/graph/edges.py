@@ -18,11 +18,12 @@ Guard = Callable[[State, Body, dict], bool]
 NODE_KIND: dict[str, str] = {
     "classify": "code", "ingest": "code", "mark": "code", "enumerate": "code", "coverage": "code",
     "summarize": "llm", "reason": "llm",
-    "check": "code", "emulate": "code", "handoff": "code",
+    "check": "code", "emulate": "code", "steer": "main", "handoff": "code",
     "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm",
     "prove": "code", "recorder": "llm", "gate2": "gate",
 }
 LLM_NODES = tuple(n for n, k in NODE_KIND.items() if k == "llm")
+MAIN_NODES = tuple(n for n, k in NODE_KIND.items() if k == "main")  # the Orchestrator itself answers, no subagent
 GATES = tuple(n for n, k in NODE_KIND.items() if k == "gate")
 RUN_SCOPE_NODES = ("classify", "ingest", "mark", "enumerate", "coverage")
 # node -> current.attempt key, incremented each time the node finishes (SPEC 7.2 "카운터")
@@ -97,6 +98,24 @@ def _known_here(b: Body) -> bool:
     return bool((b.get("_vh") or {}).get("same_as"))
 
 
+def _steer(c: dict) -> bool:
+    """The Orchestrator judges between hypothesis and proof. Runs made before the setting existed go on without it."""
+    return c["graph"].get("steer") is True
+
+
+def _kept(s: State) -> dict[str, Any] | None:
+    """The version of the hypothesis that had passed when the Orchestrator asked again."""
+    return (s.get("current") or {}).get("kept")
+
+
+def _asks(b: Body) -> bool:
+    return b.get("commit_failed") is not True and b.get("choice") == "ask"
+
+
+def _withdrawn(s: State) -> bool:
+    return s["current"].get("stage") == "no_issue"
+
+
 # ---- the table ---------------------------------------------------------------------------------------------------
 _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E01", "START", "classify", _always, (), "start"),
@@ -122,30 +141,57 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
      (("set_missing",),), "all summaries present"),
     ("E30", "summarize", "summarize", lambda s, b, c: bool(b["_vh"]["missing"]),
      (("set_missing",),), "summaries still missing"),
-    ("E10", "reason", "enumerate", lambda s, b, c: b.get("verdict") == "no_issue",
+    ("E10", "reason", "enumerate", lambda s, b, c: b.get("verdict") == "no_issue" and not _steer(c),
      (("record", "no_issue"),), "no_issue"),
+    ("E41", "reason", "steer", lambda s, b, c: b.get("verdict") == "no_issue" and _steer(c),
+     (("stage", "no_issue"),), "no_issue, the Orchestrator judges"),
     ("E11", "reason", "check", lambda s, b, c: b.get("verdict") == "hypothesis" and not _known_here(b), (), "hypothesis"),
-    ("E40", "reason", "enumerate", lambda s, b, c: b.get("verdict") == "hypothesis" and _known_here(b),
+    ("E40", "reason", "enumerate", lambda s, b, c: b.get("verdict") == "hypothesis" and _known_here(b) and not _kept(s),
      (("record", "same_defect"),), "this run already dealt with that defect"),
+    ("E42", "reason", "handoff", lambda s, b, c: b.get("verdict") == "hypothesis" and _known_here(b) and bool(_kept(s)),
+     (("restore", "known"),), "asked again, it named a defect already dealt with: the earlier version goes on"),
     ("E12", "check", "emulate", lambda s, b, c: not _refuted(b, c), (("note_check",),), "no claim refuted"),
-    ("E36", "check", "handoff", lambda s, b, c: _refuted(b, c) and _reproduced(b), (("note_check",), ("grade_hint",)),
-     "claims do not hold, but vh reproduced it"),
+    ("E36", "check", "handoff", lambda s, b, c: _refuted(b, c) and _reproduced(b) and not _steer(c),
+     (("note_check",), ("grade_hint",)), "claims do not hold, but vh reproduced it"),
+    ("E43", "check", "steer", lambda s, b, c: _refuted(b, c) and _reproduced(b) and _steer(c),
+     (("note_check",), ("grade_hint",), ("stage", "hypothesis")), "claims do not hold, but vh reproduced it; the Orchestrator judges"),
     ("E13", "check", "reason",
      lambda s, b, c: _refuted(b, c) and not _reproduced(b) and _att(s, "check") < _cfg(c, "N_CHECK"),
      (("feedback", "check"),), "claim mismatch, retry"),
     ("E14", "check", "enumerate",
-     lambda s, b, c: _refuted(b, c) and not _reproduced(b) and _att(s, "check") >= _cfg(c, "N_CHECK"),
+     lambda s, b, c: _refuted(b, c) and not _reproduced(b) and _att(s, "check") >= _cfg(c, "N_CHECK") and not _kept(s),
      (("record", "rejected"),), "claim mismatch, attempts exhausted"),
-    ("E15", "emulate", "handoff", lambda s, b, c: b.get("result") in ("local_trigger", "not_emulatable"),
+    ("E44", "check", "handoff",
+     lambda s, b, c: _refuted(b, c) and not _reproduced(b) and _att(s, "check") >= _cfg(c, "N_CHECK") and bool(_kept(s)),
+     (("restore", "check"),), "claim mismatch, attempts exhausted: the earlier version goes on"),
+    ("E15", "emulate", "handoff", lambda s, b, c: b.get("result") in ("local_trigger", "not_emulatable") and not _steer(c),
      (("grade_hint",),), "local trigger or not emulatable"),
-    ("E37", "emulate", "handoff", lambda s, b, c: b.get("result") == "no_trigger" and _was_reproduced(s),
+    ("E37", "emulate", "handoff", lambda s, b, c: b.get("result") == "no_trigger" and _was_reproduced(s) and not _steer(c),
      (("grade_hint",),), "no trigger in emulation, but vh reproduced it"),
+    ("E45", "emulate", "steer", lambda s, b, c: _steer(c) and (b.get("result") in ("local_trigger", "not_emulatable")
+                                                               or b.get("result") == "no_trigger" and _was_reproduced(s)),
+     (("grade_hint",), ("stage", "hypothesis")), "nothing refuted it, the Orchestrator judges"),
     ("E16", "emulate", "reason",
      lambda s, b, c: b.get("result") == "no_trigger" and not _was_reproduced(s) and _att(s, "emu") < _cfg(c, "N_EMU"),
      (("feedback", "emulate"),), "no trigger, retry"),
     ("E17", "emulate", "enumerate",
-     lambda s, b, c: b.get("result") == "no_trigger" and not _was_reproduced(s) and _att(s, "emu") >= _cfg(c, "N_EMU"),
+     lambda s, b, c: b.get("result") == "no_trigger" and not _was_reproduced(s) and _att(s, "emu") >= _cfg(c, "N_EMU") and not _kept(s),
      (("record", "rejected"),), "no trigger, attempts exhausted"),
+    ("E46", "emulate", "handoff",
+     lambda s, b, c: b.get("result") == "no_trigger" and not _was_reproduced(s) and _att(s, "emu") >= _cfg(c, "N_EMU") and bool(_kept(s)),
+     (("restore", "emulate"),), "no trigger, attempts exhausted: the earlier version goes on"),
+    # The Orchestrator's judgment. No row lets it drop a hypothesis or skip check, emulate or a gate; an answer that stays
+    # invalid counts as "go on".
+    ("E47", "steer", "reason", lambda s, b, c: _asks(b), (("follow_up",), ("ask",)), "the Orchestrator asks the hypothesis stage again"),
+    ("E48", "steer", "handoff", lambda s, b, c: not _asks(b) and not _withdrawn(s), (("follow_up",), ("choose",)),
+     "the Orchestrator lets it go on"),
+    ("E49", "steer", "enumerate", lambda s, b, c: not _asks(b) and _withdrawn(s) and not _kept(s),
+     (("follow_up",), ("record", "no_issue")), "no_issue stands"),
+    ("E50", "steer", "handoff", lambda s, b, c: not _asks(b) and _withdrawn(s) and bool((_kept(s) or {}).get("reproduced")),
+     (("follow_up",), ("restore", "withdrawn")), "withdrawn when asked again, but vh had reproduced it"),
+    ("E51", "steer", "enumerate",
+     lambda s, b, c: not _asks(b) and _withdrawn(s) and bool(_kept(s)) and not (_kept(s) or {}).get("reproduced"),
+     (("follow_up",), ("record", "withdrawn")), "withdrawn by the hypothesis stage when asked again"),
     ("E18", "handoff", "dup_checker", _always, (), "handoff ready"),
     ("E19", "dup_checker", "gate1", lambda s, b, c: b.get("status") in ("not_found", "distinct", "unverifiable")
      and not _proved_other(s),
@@ -178,8 +224,11 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
 
 # E33a~e: an LLM node whose output failed validation 1 + commit_retries times.
 for _suffix, _node in zip("abcde", ("summarize", "reason", "dup_checker", "poc_writer", "recorder")):
-    _ROWS.append((f"E33{_suffix}", _node, "enumerate", lambda s, b, c: b.get("commit_failed") is True,
+    _ROWS.append((f"E33{_suffix}", _node, "enumerate",
+                  lambda s, b, c, n=_node: b.get("commit_failed") is True and not (n == "reason" and _kept(s)),
                   (("record", "error"),), "output invalid after retries"))
+_ROWS.append(("E33f", "reason", "handoff", lambda s, b, c: b.get("commit_failed") is True and bool(_kept(s)),
+              (("restore", "error"),), "asked again, its output stayed invalid: the earlier version goes on"))
 
 
 def _not_failed(g: Guard) -> Guard:

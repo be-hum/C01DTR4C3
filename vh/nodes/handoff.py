@@ -36,10 +36,9 @@ def sandbox_path(target: dict[str, Any], program: dict[str, Any]) -> str:
 def run(ctx: Any) -> dict[str, Any]:
     s = ctx.state
     cur = s["current"]
-    pid = cur["path_id"]
 
     def body(node: str) -> dict[str, Any] | None:
-        p = bundles.latest_out(ctx.layout, ctx.run_id, pid, node)
+        p = bundles.basis_out(ctx.layout, s, node)
         return read_json(p)["body"] if p else None
 
     reason = body("reason") or {}

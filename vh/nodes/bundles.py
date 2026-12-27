@@ -34,6 +34,15 @@ def latest_out(layout: Layout, run_id: str, scope: str, node: str) -> Path | Non
     return None
 
 
+def basis_out(layout: Layout, state: dict[str, Any], node: str) -> Path | None:
+    """The output the current path goes on with. After the Orchestrator asked again that is not always the newest one."""
+    cur = state["current"]
+    if cur.get("basis") is not None and node in ("reason", "check", "emulate"):
+        ref = cur["basis"].get(node)
+        return layout.abs(ref) if ref else None
+    return latest_out(layout, state["run_id"], cur["path_id"], node)
+
+
 def _ref(layout: Layout, p: Path) -> dict[str, str]:
     return {"path": layout.rel(p), "sha256": sha256_file(p)}
 
@@ -82,10 +91,14 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
                 if src not in seen:  # one note covers a whole summarize batch
                     seen.add(src)
                     items.append(("summarize", src[2], rec.get("note")))
+        focus = cur.get("path", {}).get("focus")
+        if focus and (p := latest_out(layout, rid, focus["from_path"], "reason")):
+            items.append(("reason", int(p.parent.name[1:]), read_json(p).get("note")))
         earlier("reason")
     elif node == "poc_writer":
-        earlier("reason")
-        items = items[-1:]  # the hypothesis that got here; notes on refuted ones only lead away from it
+        # the hypothesis that got here; notes on refuted ones only lead away from it
+        p = basis_out(layout, state, "reason")
+        items = [("reason", int(p.parent.name[1:]), read_json(p).get("note"))] if p else []
         earlier("poc_writer")
     return [{"from": n, "attempt": k, "verified": False, "note": note} for n, k, note in items
             if note and any(note.get(x) for x in ("reasoning", "rejected", "open_questions"))]
@@ -96,10 +109,11 @@ def found_here(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for r in state.get("results") or []:
         pid = r["path_id"]
-        if latest_out(layout, state["run_id"], pid, "handoff") is None:
+        hp = latest_out(layout, state["run_id"], pid, "handoff")
+        if hp is None:
             continue
-        rp, pp = (latest_out(layout, state["run_id"], pid, n) for n in ("reason", "prove"))
-        hyp = (read_json(rp)["body"].get("hypothesis") if rp else None) or {}
+        pp = latest_out(layout, state["run_id"], pid, "prove")
+        hyp = read_json(hp)["body"].get("hypothesis") or {}
         other = read_json(pp)["body"].get("other_defect") if pp else None
         for d, verdict in ((hyp, None if other else r["verdict"]), (other or {}, r["verdict"])):
             if d.get("defect_site"):

@@ -39,6 +39,8 @@ def _record(s: State, src: str, verdict: str) -> Task:
         result["grade_hint"] = cur["grade_hint"]
     s["results"].append(result)
     cur["final_grade"] = verdict
+    if verdict == "withdrawn":  # its latest output is the withdrawal; this is what it had claimed
+        result["hypothesis_ref"] = cur["kept"]["refs"]["reason"]
     t = s["target"]
     return {"op": "record", "run_id": s["run_id"], "vendor": t.get("vendor"), "platform": t.get("platform"),
             "product": t.get("product"), "version": t.get("version"), **result}
@@ -53,6 +55,27 @@ def _feedback_items(kind: str, b: Body) -> Any:
     if kind == "prove":
         return b.get("summary", {k: b.get(k) for k in ("verdict", "conditions")})
     raise GraphError(f"unknown feedback kind {kind}")
+
+
+def _passed(s: State) -> dict[str, Any]:
+    """The hypothesis that is on the table: the outputs of its own round only, and what code saw."""
+    cur, refs = _cur(s), {}
+    for h in s["history"]:
+        if h["path_id"] == cur["path_id"] and h["from"] in ("reason", "check", "emulate"):
+            if h["from"] == "reason":
+                refs = {}
+            refs[h["from"]] = h["body_ref"]
+    return {"refs": refs, **{k: cur.get(k) for k in ("open_claims", "reproduced", "grade_hint")}}
+
+
+def _better(kept: dict[str, Any] | None, now: dict[str, Any]) -> bool:
+    """A version vh reproduced is not given up for one it did not."""
+    return bool(kept and kept["reproduced"] and not now["reproduced"])
+
+
+def _go_on_with(cur: dict[str, Any], version: dict[str, Any]) -> None:
+    cur["basis"] = version["refs"]
+    cur.update({k: version[k] for k in ("open_claims", "reproduced", "grade_hint")})
 
 
 def _cur(s: State) -> dict[str, Any]:
@@ -97,6 +120,31 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         cur = _cur(s)
         cur["open_claims"] = any(c.get("result") != "verified" for c in b.get("claims", [])) or not b.get("claims")
         cur["reproduced"] = (b.get("repro") or {}).get("reproduced") is True
+    elif name == "stage":
+        _cur(s)["stage"] = args[0]
+    elif name == "ask":
+        cur = _cur(s)
+        if cur["stage"] == "hypothesis" and not _better(cur.get("kept"), now := _passed(s)):
+            cur["kept"] = now
+        cur["asked"] = cur.get("asked", 0) + 1
+        cur["attempt"].update(check=0, emu=0)  # a new question, not another try at the old one
+        cur["feedback"] = {"from": "orchestrator", "items": {k: b[k] for k in ("question", "why")}}
+    elif name == "choose":
+        cur, now = _cur(s), _passed(s)
+        if _better(cur.get("kept"), now):
+            _go_on_with(cur, cur["kept"])
+            cur["restored"] = "not_reproduced"
+        else:
+            _go_on_with(cur, now)
+    elif name == "restore":
+        _go_on_with(_cur(s), _cur(s)["kept"])
+        _cur(s)["restored"] = args[0]
+    elif name == "follow_up":
+        new = copy.deepcopy((b.get("_vh") or {}).get("follow_up") or [])
+        ids = {p["path_id"] for p in new}  # one may already wait in the queue: it moves to the front
+        s["path_queue"] = new + [p for p in s.get("path_queue") or [] if p["path_id"] not in ids]
+        if new:
+            _cur(s)["followed"] = _cur(s).get("followed", 0) + len(new)
     elif name == "set_grade":
         _cur(s)["final_grade"] = args[0]
     elif name == "set_grade_from_body":

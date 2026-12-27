@@ -11,10 +11,10 @@ from vh.jsonio import line, read_json
 from vh.kb.select import sink_name
 
 
-def _body(layout: Layout, rid: str, pid: str, node: str) -> dict[str, Any]:
-    from vh.nodes.bundles import latest_out  # bundles imports vh.kb
+def _body(layout: Layout, state: dict[str, Any], node: str) -> dict[str, Any]:
+    from vh.nodes.bundles import basis_out  # bundles imports vh.kb
 
-    p = latest_out(layout, rid, pid, node)
+    p = basis_out(layout, state, node)
     if p is None or (p.parent / "commit_failed.json").is_file():
         return {}  # an output vh refused three times is not evidence (and may not even be JSON)
     return read_json(p).get("body") or {}
@@ -25,6 +25,8 @@ def _why(verdict: str, stage: str, get: Any, last: dict[str, Any], hyp: dict[str
     hyp = hyp or get("reason").get("hypothesis") or {}
     if verdict == "same_defect":
         return "the same defect as an earlier path of this run: " + str(hyp.get("summary", ""))
+    if verdict == "withdrawn":
+        return "withdrawn when asked again: " + str(get("reason").get("no_issue_basis", ""))
     if verdict == "no_issue":
         return str(get("reason").get("no_issue_basis", ""))
     if verdict == "error":
@@ -62,7 +64,7 @@ def recorder_task(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
     grade, path = cur.get("final_grade"), cur.get("path") or {}
 
     def get(node: str) -> dict[str, Any]:
-        return _body(layout, state["run_id"], cur["path_id"], node)
+        return _body(layout, state, node)
 
     cwes = path.get("sink_cwe") or []
     other = cur.get("other_defect")
@@ -78,13 +80,13 @@ def recorder_task(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
 
 def enrich(layout: Layout, state: dict[str, Any], task: dict[str, Any], last_body: dict[str, Any]) -> dict[str, Any]:
     """Overwrites nothing `step` decided (verdict, stage); same outputs give the same record."""
-    rid, pid = task["run_id"], task["path_id"]
     path = (state.get("current") or {}).get("path") or {}
 
     def get(node: str) -> dict[str, Any]:
-        return _body(layout, rid, pid, node)
+        return _body(layout, state, node)
 
-    hyp = get("reason").get("hypothesis") or {}
+    ref = task.get("hypothesis_ref")
+    hyp = (read_json(layout.abs(ref))["body"] if ref else get("reason")).get("hypothesis") or {}
     cwes = path.get("sink_cwe") or []
     extra: dict[str, Any] = {
         "cwe": hyp.get("cwe") or (cwes[0] if cwes else None), "sink": sink_name(path.get("sink")),

@@ -45,19 +45,19 @@ flowchart TD
 4. **증명:** 사람이 승인하면 PoC를 만들어 별도의 샌드박스에서 실행합니다. 실행마다 바뀌는 표식이 공격 입력 두 번에서 모두 나오고 정상 입력에서는 나오지 않아야 `confirmed`입니다.
 5. **기록:** 결과에서 얻은 교훈은 사람이 승인해야 다음 분석에 쓰입니다.
 
-`poc-writer`는 승인된 그 결함을 트리거하는 일만 합니다. 다른 결함으로 성공한 PoC는 내지 못하고, 보게 된 다른 결함은 메모로만 남깁니다. 다음 단계는 언제나 코드가 저장된 상태를 보고 고릅니다. 구조와 설계 이유는 [docs/overview.md](docs/overview.md)에 있습니다.
+`poc-writer`는 승인된 그 결함을 트리거하는 일만 합니다. 다른 결함으로 성공한 PoC는 내지 못하고, 보게 된 다른 결함은 메모로만 남깁니다. 다음 단계는 코드가 저장된 상태를 보고 정하며, 가설을 되돌릴지는 Orchestrator가 코드가 허용한 길 안에서 고릅니다. 구조와 설계 이유는 [docs/overview.md](docs/overview.md)에 있습니다.
 
 ### LLM 에이전트
 
 | 에이전트 | 하는 일 | 모델 |
 |---|---|---|
 | `summarize` | 경로에 있는 함수를 사실만 요약 | DeepSeek v4.1 flash |
-| `reason` | 조사와 가설, 재현 스크립트 | Claude Opus 5.6 |
+| `reason` | 조사와 가설, 재현 스크립트 | Claude Sonnet 5.6 |
 | `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
 | `poc-writer` | PoC와 비교용 정상 입력 작성 | DeepSeek v4.1 flash |
 | `recorder` | 결과와 교훈 기록 | DeepSeek v4.1 flash |
 
-사용자가 보는 창(Orchestrator)도 DeepSeek v4.1 flash로 동작합니다. `vh`가 지목한 에이전트를 부르고 결과를 제출할 뿐, 분석이나 판정은 하지 않습니다.
+사용자가 보는 창(Orchestrator)은 Claude Opus 5.6으로 동작합니다. 에이전트를 부르고 결과를 제출하는 일 외에, 가설과 "문제없음"의 근거가 충분한지 판단합니다. 근거가 모자라면 질문을 붙여 `reason`에 되돌리고, 기록에 언급된 다른 결함은 새 경로로 추가합니다. 가설을 버리거나 검증과 관문을 건너뛸 수는 없습니다. 판단과 이유는 관문 1에 나옵니다.
 
 ## 현재 상태
 
@@ -169,10 +169,13 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
 | `graph.N_PROVE` | 3 | PoC 시도 횟수 |
+| `graph.steer` | `true` | Orchestrator가 가설과 "문제없음"을 판단할지. `false`면 코드 규칙만으로 진행 |
+| `graph.N_ASK` | 2 | 경로마다 `reason`에 다시 물을 수 있는 횟수 |
+| `graph.N_FOLLOW_UP` | 3 | 경로마다 새로 추가할 수 있는 경로 수 |
 | `prove.backend` | `"docker"` | PoC 단계를 실행할 곳. `"bwrap"`이면 이 컴퓨터에 설치된 도구를 씀 |
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 
-에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다.
+에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다. 에이전트마다 쓴 모델은 분석을 시작할 때 `runs/<id>/config.json`의 `models`에 남습니다.
 
 ## 안전장치와 외부로 나가는 정보
 

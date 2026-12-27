@@ -49,7 +49,7 @@ def test_claims_that_do_not_hold_end_as_rejected(body, cfg):
 @pytest.mark.parametrize("body", [check(M, reproduced=True), check(reproduced=True)], ids=["wrong_claim", "no_claim"])
 def test_reproduced_finding_survives_its_claims(body, cfg):
     s = until_left("check", body, cfg)
-    assert (s["node"], s["current"]["grade_hint"]) == ("handoff", "lowered")
+    assert (s["node"], s["current"]["grade_hint"]) == ("steer", "lowered")
 
 
 def test_open_claim_lowers_the_grade(cfg):
@@ -58,11 +58,11 @@ def test_open_claim_lowers_the_grade(cfg):
         s = until_left("check", body, cfg)
         s, _, _ = step(s, "emulate", {"result": "local_trigger"}, cfg)
         grades.append((s["node"], s["current"]["grade_hint"]))
-    assert grades == [("handoff", None), ("handoff", "lowered")]
+    assert grades == [("steer", None), ("steer", "lowered")]
 
 
 @pytest.mark.parametrize("result, reproduced, node", [
-    ("local_trigger", False, "handoff"), ("not_emulatable", False, "handoff"), ("no_trigger", True, "handoff"),
+    ("local_trigger", False, "steer"), ("not_emulatable", False, "steer"), ("no_trigger", True, "steer"),
     ("no_trigger", False, "enumerate")])
 def test_emulation(result, reproduced, node, cfg):
     s = until_left("emulate", {"result": result}, cfg, reproduced=reproduced)
@@ -76,16 +76,25 @@ def test_proof_keeps_its_verdict(verdict, cfg):
     assert (s["node"], s["current"]["final_grade"]) == ("recorder", verdict)
 
 
-def test_exactly_one_edge_for_every_code_verdict(cfg):
+@pytest.mark.parametrize("steer", [True, False])
+@pytest.mark.parametrize("kept", [None, {"reproduced": False}, {"reproduced": True}], ids=["first", "asked", "asked_reproduced"])
+def test_exactly_one_edge_for_every_verdict(cfg, steer, kept):
     """A gap or an overlap in the table stops a run half way."""
+    cfg["graph"]["steer"] = steer
     claims = [c for n in range(3) for c in itertools.combinations_with_replacement((V, M, U), n)]
     bodies = {"check": [check(*c, reproduced=r) for c in claims for r in (None, False, True)],
               "emulate": [{"result": r} for r in ("local_trigger", "no_trigger", "not_emulatable")],
               "prove": [{"verdict": v, **o} for v in ("confirmed", "danger_possible", "crash_only", "failed", "launch_error",
                                                       "not_runnable") for o in ({}, {"other_defect": {"cwe": "CWE-22"}})]}
+    failed = {"commit_failed": True}
+    bodies["reason"] = [failed, {"verdict": "no_issue"}, {"verdict": "hypothesis"}, {"verdict": "hypothesis", "_vh": {"same_as": "p1"}}]
+    bodies["steer"] = [failed, {"choice": "go_on"}, {"choice": "ask"}]
+    for stage in ("hypothesis", "no_issue"):
+        for body in bodies["steer"]:
+            assert select(state("steer", kept=kept, stage=stage), "steer", body, cfg).src == "steer"
     for node, bs in bodies.items():
         for body, n, rep, other in itertools.product(bs, range(1, 6), (False, True), (None, {"cwe": "CWE-22"})):
-            s = state(node, attempt=dict.fromkeys(("check", "emu", "prove"), n), reproduced=rep, other_defect=other)
+            s = state(node, attempt=dict.fromkeys(("check", "emu", "prove"), n), reproduced=rep, other_defect=other, kept=kept)
             assert select(s, node, body, cfg).src == node  # raises unless exactly one guard holds
 
 

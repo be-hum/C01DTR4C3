@@ -89,6 +89,29 @@ def _sure(ho: dict[str, Any]) -> tuple[list[str], list[str]]:
     return [*out, ""], warn
 
 
+RESTORED = {"withdrawn": "다시 묻자 가설 단계가 거둬들였지만, vh가 재현한 적이 있어 재현된 가설로 진행했습니다.",
+            "check": "다시 물은 뒤의 가설은 주장이 맞지 않아, 대조를 통과했던 이전 가설로 진행했습니다.",
+            "emulate": "다시 물은 뒤의 가설은 실행에서 터지지 않아, 대조를 통과했던 이전 가설로 진행했습니다.",
+            "known": "다시 묻자 이미 다룬 버그를 내서, 이전 가설로 진행했습니다.",
+            "error": "다시 물은 뒤의 답이 형식에 맞지 않아, 이전 가설로 진행했습니다.",
+            "not_reproduced": "다시 물은 뒤의 가설은 재현되지 않아, 재현됐던 이전 가설로 진행했습니다."}
+
+
+def _judged(steer: dict[str, Any] | None, cur: dict[str, Any]) -> tuple[list[str], list[str]]:
+    ds = (steer or {}).get("decisions") or []
+    if not ds:
+        return [], []
+    out = ["## 오케스트레이터의 판단"]
+    for d in ds:
+        out.append("- **다음 단계로 보냄:** " + _line(d["why"], 800) if d["choice"] == "go_on"
+                   else f"- **가설 단계에 다시 물음:** {_line(d['question'], 800)} (이유: {_line(d['why'], 500)})")
+        out += [f"- **새 경로로 추가:** `{f['site']}` {_line(f['what'], 300)}" for f in d.get("follow_up") or []]
+    warn = [RESTORED[cur["restored"]]] if cur.get("restored") else []
+    if (steer or {}).get("withdrawal"):
+        warn.append(f"가설 단계가 거둬들인 이유: {_line((steer or {})['withdrawal'], 800)}")
+    return [*out, ""], warn
+
+
 def _known(dup: dict[str, Any] | None) -> list[str]:
     if not dup:
         return []
@@ -127,9 +150,11 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     hyp = ho.get("hypothesis") or {}
     found = _found(hyp, cur)
     sure, warn = _sure(ho)
+    judged, doubts = _judged(outs.get("steer"), cur)
+    warn = doubts + warn
     if gate == "gate1":
         head = "# 관문 1: 이 버그를 증명해 볼까요?"
-        body = [*sure, *_known(outs.get("dup_checker"))]
+        body = [*sure, *judged, *_known(outs.get("dup_checker"))]
         choice = ["- `accept`: 무해한 표식만 남기는 PoC를 만들어 격리된 샌드박스에서 실행합니다.",
                   "- `reject`: 증명하지 않고 기록만 남깁니다."]
     else:

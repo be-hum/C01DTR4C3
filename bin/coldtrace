@@ -87,4 +87,4 @@ if [ $# -eq 0 ] && [ -n "$loop" ]; then set -- "$loop"; fi
 # The window itself looks like the user's own (infra/session_settings.py).
 settings="$("$ROOT/.venv/bin/python" infra/session_settings.py)"
 exec claude --setting-sources project,local --strict-mcp-config --mcp-config "$ROOT/.mcp.json" \
-  --settings "$settings" --model "${COLDTRACE_ORCHESTRATOR_MODEL:-deepseek-v4.1-flash}" "$@"
+  --settings "$settings" --model "${COLDTRACE_ORCHESTRATOR_MODEL:-claude-opus-5-6}" "$@"

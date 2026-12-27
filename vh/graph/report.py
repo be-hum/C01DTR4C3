@@ -22,6 +22,7 @@ VERDICT = {
     "failed": ("증명 실패", "공격 입력으로 아무 일도 일어나지 않았습니다"),
     "launch_error": ("증명 실패", "샌드박스에서 프로그램이 제대로 시작되지 않았습니다"),
     "not_runnable": ("증명 불가", "이 환경에서는 프로그램을 실행할 수 없습니다"),
+    "withdrawn": ("다시 묻자 철회됨", "대조는 통과했지만, 오케스트레이터가 다시 묻자 가설 단계가 거둬들였습니다. 재현된 적은 없으니 직접 확인하세요"),
     "gate1_rejected": ("관문 1에서 거절", "증명을 시도하지 않았습니다"),
     "duplicate": ("이미 공개됨", "공개된 기록이 있는 버그입니다"),
     "same_defect": ("앞 경로와 같은 버그", "이번 분석에서 이미 다뤘습니다"),
@@ -90,7 +91,9 @@ def _one_line(text: Any, limit: int = 300) -> str:
 def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
     pid, verdict = r["path_id"], r["verdict"]
     label, meaning = VERDICT.get(verdict, (verdict, ""))
-    hyp = _body(layout, run_id, pid, "reason").get("hypothesis") or {}
+    hyp = (_body(layout, run_id, pid, "handoff") or _body(layout, run_id, pid, "reason")).get("hypothesis") or {}
+    if r.get("hypothesis_ref"):
+        hyp = read_json(layout.abs(r["hypothesis_ref"]))["body"]["hypothesis"]
     other = _body(layout, run_id, pid, "prove").get("other_defect") if verdict in ("confirmed", "danger_possible", "duplicate") else None
     bug = other or hyp
     out = [f"### {pid}: {label} (`{verdict}`)", f"- 뜻: {meaning}"] if meaning else [f"### {pid}: {label}"]
@@ -100,6 +103,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
         out.append("- 처음 가설과 다른 버그로 확인됐습니다.")
+    if verdict == "withdrawn":
+        out.append(f"- 철회한 이유: \"{_one_line(_body(layout, run_id, pid, 'reason').get('no_issue_basis'))}\"")
     if f := review_file(layout, run_id, pid):
         out.append(f"- 자세한 자료: `{layout.rel(f)}`")
     else:

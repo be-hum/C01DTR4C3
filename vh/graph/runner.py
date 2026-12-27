@@ -16,7 +16,7 @@ from typing import Any
 
 from vh import schemas
 from vh.graph import explain, report
-from vh.graph.edges import AGENT_NAME, LLM_NODES, NODE_KIND, GraphError
+from vh.graph.edges import AGENT_NAME, LLM_NODES, MAIN_NODES, NODE_KIND, GraphError
 from vh.graph.effects import step
 from vh.graph.gates import Refused, write_decision
 from vh.graph.state import (
@@ -41,10 +41,12 @@ from vh.nodes import (
     dup_rules,
     poc_rules,
     prepare_agent,
+    steer,
 )
 from vh.sandbox.base import env_violations
 
 FINISHED = ("done", "failed", "ask_user")
+NODE_KIND_PENDING = {"llm": "agent", "main": "main"}  # who `vh commit` takes an answer from
 
 
 # ---- helpers ------------------------------------------------------------------------------------------------------
@@ -82,6 +84,15 @@ def _summary(s: dict[str, Any]) -> dict[str, Any]:
             **({"coverage": s["coverage"]} if s.get("coverage") else {})}
 
 
+def agent_models(layout: Layout) -> dict[str, str]:
+    """Which model each agent file names now, so that runs made with different models can be told apart."""
+    out = {}
+    for f in sorted((layout.root / ".claude" / "agents").glob("*.md")):
+        head = f.read_text(encoding="utf-8").split("\n---", 1)[0]
+        out[f.stem] = next((x.split(":", 1)[1].strip() for x in head.splitlines() if x.startswith("model:")), "")
+    return out
+
+
 # ---- vh run -------------------------------------------------------------------------------------------------------
 def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[str, Any] | None = None,
                force_switch: bool = False) -> dict[str, Any]:
@@ -108,7 +119,7 @@ def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[
               "target_hint": meta.get("target"), "launch": meta.get("launch")}
     init = new_state(run_id, target, cfg["_sha256"])
     layout.run_dir(run_id).mkdir(parents=True)
-    write_json(layout.run_dir(run_id) / "config.json", cfg)
+    write_json(layout.run_dir(run_id) / "config.json", {**cfg, "models": agent_models(layout)})
     write_json(layout.run_dir(run_id) / "state.initial.json", init)
     with transaction(layout, run_id, cfg["state"]["lock_timeout_s"], create=init) as t:
         t.state, _, _ = step(t.state, "START", {}, cfg, at=utc_now())
@@ -130,12 +141,15 @@ def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
     pid = cur["path_id"]
     outs = {n: read_json(p)["body"] if (p := bundles.latest_out(layout, s["run_id"], pid, n)) else None
             for n in ("handoff", "dup_checker", "poc_writer", "prove", "recorder")}
+    outs["steer"] = {"decisions": steer.decisions(layout, s["run_id"], pid)}
+    if cur.get("restored") == "withdrawn" and (p := bundles.latest_out(layout, s["run_id"], pid, "reason")):
+        outs["steer"]["withdrawal"] = read_json(p)["body"].get("no_issue_basis")
     parts = [explain.text(gate, cur, outs), REVIEW_DETAILS, f"# {gate} — run {s['run_id']} / {pid}", "",
              f"- path: {' -> '.join(cur['path'].get('nodes', []))}",
              *[f"- GUESSED call through a function pointer, not proven: {g['caller']} -> {g['callee']} ({g['via']} at "
                f"{g['site']})" for g in cur["path"].get("guessed") or []],
              f"- final grade so far: {cur.get('final_grade')}", f"- grade hint: {cur.get('grade_hint')}", ""]
-    show = ("handoff", "dup_checker") if gate == "gate1" else ("handoff", "poc_writer", "prove", "recorder")
+    show = ("handoff", "steer", "dup_checker") if gate == "gate1" else ("handoff", "poc_writer", "prove", "recorder")
     for node in show:
         p = bundles.latest_out(layout, s["run_id"], pid, node)
         if p is not None:
@@ -204,6 +218,19 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                 s["status"] = "awaiting_agent"
                 out = {"action": "call_agent", "agent": AGENT_NAME[n], "in": p["in"], "out": p["out"],
                        "prompt": agent_prompt(p["in"], p["out"]), "retry": p["commit_tries"], "then": f"vh commit {AGENT_NAME[n]} --run {run_id}"}
+                break
+            if kind == "main":
+                p = s.get("pending")
+                if not p or p.get("kind") != "main" or p.get("agent") != n:
+                    k = _alloc(s, scope, n)
+                    d = layout.node_dir(run_id, scope, n, k)
+                    write_json(d / "in.json", steer.build(layout, s, k, d / "out.json", cfg))
+                    p = {"kind": "main", "agent": n, "in": layout.rel(d / "in.json"), "out": layout.rel(d / "out.json"),
+                         "dir": layout.rel(d), "attempt": k, "commit_tries": 0}
+                    s["pending"] = p
+                s["status"] = "awaiting_agent"
+                out = {"action": "decide", "in": p["in"], "out": p["out"], "retry": p["commit_tries"],
+                       "then": f"vh commit {n} --run {run_id}"}
                 break
             # gate
             p = s.get("pending")
@@ -289,6 +316,8 @@ def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any]
             if body["kb_proposal"][k] != want:
                 errs.append(f"kb_proposal/{k}: must be copied from in.json task.kb_key ({want!r}), "
                             f"got {body['kb_proposal'][k]!r}")
+    elif node == "steer":
+        errs += steer.errors(layout, s, body, inj["task"])
     elif node == "dup_checker":
         errs += dup_rules.errors(body, layout.abs(s["pending"]["dir"]) / "tool_log.jsonl")
     return errs
@@ -304,6 +333,9 @@ def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, A
     if node == "reason" and env["body"].get("hypothesis"):
         same = bundles.same_as(layout, s, env["body"]["hypothesis"])
         return {"same_as": same} if same else None
+    if node == "steer":
+        new = steer.follow_ups(layout, s, env["body"])
+        return {"follow_up": new} if new else None
     if node == "recorder":
         store.write_pending(layout, s["run_id"], cur["path_id"], env["body"]["kb_proposal"],
                             source=f"{s['run_id']}/{cur['path_id']}/recorder/a{env['attempt']}")
@@ -312,13 +344,13 @@ def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, A
 
 def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
     node = _node_name(name)
-    if node not in LLM_NODES:
+    if node not in LLM_NODES + MAIN_NODES:
         raise Refused(f"'{name}' is not an LLM node; vh next runs it")
     cfg = run_config(layout, run_id)
     with transaction(layout, run_id, cfg["state"]["lock_timeout_s"]) as t:
         s = t.state
         p = s.get("pending") or {}
-        if p.get("kind") != "agent" or p.get("agent") != node:
+        if p.get("kind") != NODE_KIND_PENDING[NODE_KIND[node]] or p.get("agent") != node:
             t.abort = True
             raise Refused(f"vh is not waiting for {node} (pending: {p.get('agent') or p.get('gate')})")
         errs, env = _validate(layout, s, node, p)
@@ -339,7 +371,8 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
             inj["rejected_out"] = p["out"] if layout.abs(p["out"]).is_file() else None
             write_json(layout.abs(p["in"]), inj)
             return {"run": run_id, "ok": False, "errors": errs, "retry": p["commit_tries"],
-                    "then": f"call {AGENT_NAME[node]} again with {p['in']} (retry_errors filled)"}
+                    "then": f"call {AGENT_NAME[node]} again with {p['in']} (retry_errors filled)" if node in LLM_NODES
+                    else f"write {p['out']} again with `errors` fixed, then run the same commit"}
         assert env is not None
         write_json(layout.abs(p["out"]), env)
         facts = _commit_facts(layout, s, node, env)

@@ -317,6 +317,18 @@ class Edge:
 | E38 | prove → dup_checker | `verdict ∈ {confirmed, danger_possible}` AND `other_defect` 있음 (이때 E24는 거짓) | `set_grade_from_body`, `note_other` |
 | E39 | dup_checker → recorder | 현재 경로가 다른 버그로 증명됨 (이때 E19, E20은 거짓). 등급은 그대로 둔다 | — |
 | E40 | reason → enumerate | 이 run의 앞선 경로가 이미 다룬 버그(`defect_site`와 `cwe`가 같음; 이때 E11은 거짓) | `record_result(same_defect)` |
+| E41 | reason → steer | `verdict == no_issue` AND `graph.steer` (이때 E10은 거짓) | `stage` |
+| E42 | reason → handoff | E40의 조건 AND 다시 묻기 전 가설이 있음(`kept`; 이때 E40은 거짓) | `restore` |
+| E43 | check → steer | E36의 조건 AND `graph.steer` (이때 E36은 거짓) | `note_check`, `grade_hint`, `stage` |
+| E44 | check → handoff | E14의 조건 AND `kept` 있음 (이때 E14는 거짓) | `restore` |
+| E45 | emulate → steer | E15 또는 E37의 조건 AND `graph.steer` (이때 둘 다 거짓) | `grade_hint`, `stage` |
+| E46 | emulate → handoff | E17의 조건 AND `kept` 있음 (이때 E17은 거짓) | `restore` |
+| E47 | steer → reason | `choice == ask` | `follow_up`, `ask` |
+| E48 | steer → handoff | 다시 묻지 않음 AND 가설 | `follow_up`, `choose` |
+| E49 | steer → enumerate | 다시 묻지 않음 AND `no_issue` AND `kept` 없음 | `follow_up`, `record_result(no_issue)` |
+| E50 | steer → handoff | 다시 묻지 않음 AND `no_issue` AND `kept`가 재현됨 | `follow_up`, `restore` |
+| E51 | steer → enumerate | 다시 묻지 않음 AND `no_issue` AND `kept`가 재현 안 됨 | `follow_up`, `record_result(withdrawn)` |
+| E33f | reason → handoff | `commit_failed == true` AND `kept` 있음 (이때 E33b는 거짓) | `restore` |
 
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
 - poc_writer는 `proves`(`hypothesis` | `other`)를 반드시 적고, `other`면 `other_defect {cwe, defect_site, summary, explanation}`를 적는다. LLM의 신고이므로 거짓이거나 빠뜨리면 코드가 알 수 없다. 관문 2가 PoC 설명을 보여 준다.
@@ -373,6 +385,19 @@ loop:
 ### 7.5 replay (`vh replay --run ID`)
 - 각 노드의 저장된 봉투(`runs/<id>/<path_id>/<node>/a<k>/out.json`)를 history 순서대로 다시 먹이며 **전이 표만** 다시 평가한다. 노드를 재실행하지 않는다.
 - 재생한 `(from, to, edge)` 수열이 저장된 history와 같으면 `ok`, 다르면 첫 불일치 지점을 출력한다. 시각 필드는 비교에서 뺀다.
+
+### 7.6 Orchestrator의 판단 (`steer`, 사용자 요청 2026-12-27)
+사용자: "가설이 불분명하다 같은 판단을 오케스트레이터가 해주어야 존재의의가 생긴다". check와 emulate는 **틀린** 가설만 거른다. 근거가 모자란 가설은 통과했고, `no_issue`는 의문이 남아도 바로 끝났고, `open_questions`에 적힌 다른 결함은 차례를 받지 못했다.
+
+- **언제**: 가설이 check·emulate를 지났을 때와 `no_issue`가 나왔을 때. `vh next`가 `decide`를 내고, Orchestrator가 `in.json`을 읽어 `out.json`을 쓰고 `vh commit steer`를 부른다. 서브에이전트가 아니라 창이 직접 한다.
+- **보는 것** (`vh/nodes/steer.py`): 기록뿐이다. Ghidra와 실험실은 쓰지 않는다. 코드가 주장별 대조 결과, 재현, 꾸민 부분, 에뮬레이션, 남은 의문에 ID를 붙여 `evidence`로 준다. 시도 폴더에 `ghidra_log.jsonl`이 있으면 reason이 코드를 열지 않은 함수를 `not_opened`로 준다. 가설 모델이 알아채지 못한 것은 기록에 없으므로, 보지 않은 곳이 유일한 단서다. 기록이 없으면 모른다고 적는다.
+- **고를 수 있는 것**: `go_on`, `ask`(질문 필수), 어느 쪽이든 `follow_up`(다른 결함의 주소). 근거는 `evidence`의 ID로 대야 하고, 없는 ID, 모르는 주소, 한도 초과는 commit이 거부한다. 가설 폐기, 판정 변경, 검증·관문 생략에 해당하는 전이는 없다. 답이 끝내 형식에 맞지 않으면 `go_on`으로 본다.
+- **한도**: 경로마다 `N_ASK`번, `N_FOLLOW_UP`개. 추가된 경로는 다시 경로를 추가하지 못한다. 그래서 run은 반드시 끝난다. 다시 물으면 check·emu 카운터는 0부터다(경로당 최대 `(N_ASK + 1)`배).
+- **잃지 않기**: 다시 묻기 전 가설을 `kept`에 둔다. 새 답이 탈락하거나, 형식 오류이거나, 재현됐던 것이 재현되지 않으면 이전 가설로 간다(`restore`, `choose`). reason이 스스로 `no_issue`로 거둬들이면, vh가 재현한 가설은 그래도 진행하고 재현되지 않은 가설은 `withdrawn`으로 끝난다. `withdrawn`은 보고서의 "확인할 경로"에 이유와 함께 남는다. handoff와 기록은 "마지막 출력"이 아니라 `current.basis`가 가리키는 출력을 쓴다.
+- **추가된 경로**: `path.focus {from_path, site, what}`가 붙어 큐 맨 앞에 선다. 그 호출로 끝나는 경로가 이미 큐에 있으면 새로 만들지 않고 앞으로 옮긴다.
+- **모델**: 창 전체를 Opus 5.6으로 띄운다. 판단만 따로 떼면 전달하는 차례의 비용은 줄지만, 판단하는 쪽이 메인이 아니라 또 하나의 서브에이전트가 된다. 판단이 틀려도 가설은 사라지지 않으므로 위험은 비용이고, 잘못된 되묻기 한 번이 가설 단계 한 번이다.
+- **이전 run**: 설정에 `graph.steer`가 없어 예전 길로 이어지고 replay된다.
+- 확인하지 못한 것: 실제 모델의 판단 품질. 시험은 모델 답을 손으로 쓴 것이다(`tests/test_steer.py`).
 
 ---
 
@@ -620,16 +645,16 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 
 ### 10.4 모델 배정과 라우팅 (D-17, 사용자 지시 2026-12-21)
 
-원칙: **깊은 추론이 필요한 노드만 Claude(reason은 Opus 5.6, effort high. dup_checker는 검색 때문에 Claude)**, 나머지는 **OpenCode Go의 DeepSeek v4.1 flash**.
+원칙: **깊은 추론이 필요한 노드만 Claude(Orchestrator는 Opus 5.6, reason은 Sonnet 5.6, effort high. dup_checker는 검색 때문에 Claude)**, 나머지는 **OpenCode Go의 DeepSeek v4.1 flash**.
 
 | 주체 | 모델 (`model:`) | effort | 이유 |
 |---|---|---|---|
-| reason | `claude-opus-5-6` (사용자 지시 2026-12-23, 처음엔 `claude-sonnet-5-5`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 파이프라인에서 유일하게 판단이 결과를 좌우하는 노드 |
+| reason | `claude-sonnet-5-6` (사용자 지시 2026-12-27: Orchestrator를 Opus로 높이고 가설을 낮춘다. 그 전에는 `claude-opus-5-6`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 판단이 결과를 좌우하는 노드. 빈틈은 Orchestrator가 되묻는다(7.6) |
 | summarize | `deepseek-v4.1-flash` | — | 디컴파일 결과를 사실 위주로 옮겨 적기. 취약 판단 금지 |
 | poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
 | dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
 | recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
-| Orchestrator(메인 세션) | `deepseek-v4.1-flash` | — | `vh next` → 에이전트 호출 → `vh commit` 반복뿐. `.claude/settings.local.json`의 `model`로 지정. Agent 도구 호출이 불안정하면 `claude-sonnet-5-5`로 올리는 것을 보고하고 묻는다 |
+| Orchestrator(메인 세션) | `claude-opus-5-6` (사용자 지시 2026-12-27, 그 전에는 `deepseek-v4.1-flash`) | — | `vh next` → 에이전트 호출 → `vh commit` 반복과 `decide`의 판단(7.6). `COLDTRACE_ORCHESTRATOR_MODEL`로 바꾼다 |
 
 **라우팅 구조** (이전 프로젝트 `~/projects/snitch`의 ADR 0019와 `infra/model_router.py`를 가져온다):
 - Claude Code는 서브에이전트마다 엔드포인트를 다르게 줄 수 없다(frontmatter에 base URL 칸이 없음). 그래서 세션 전체의 `ANTHROPIC_BASE_URL`을 로컬 라우터(`http://127.0.0.1:8787`)로 두고, 라우터가 **요청의 `model` 이름**으로 업스트림을 고른다.
@@ -651,7 +676,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 
 **M6 실측 (2026-12-23, 실제 세션)**: f3를 두 번 돌려 두 번째 run에서 summarize 생략(E07)과 관련 기록 주입(같은 함수, `no_issue`, 점수 7)을 확인. f1은 두 번째부터 E07, dup_checker `distinct`(같은 함수 이름·결함 유형의 공개 데모를 찾아 제품·길이 필드 차이로 구별). f4 `not_found`(질의 4건 모두 실제 검색). f2는 reason이 envelope 칸을 `envelope` 아래에 넣거나 텍스트 값을 hex로 쓰지 않아 두 경로 모두 `error` → 지침 예시·오류 문구·오류 누적으로 고쳤고, 재실행(`r20261223041306-0c40a1`)은 재시도 없이 gate1까지 도달.
 
-**D-19 Orchestrator 세션 분리 (M2)**: 라우터 주소와 Orchestrator 모델은 `.claude/orchestrator.settings.json`에만 두고 `bin/coldtrace`(→ `claude --settings … --model deepseek-v4.1-flash`)로 띄운 세션에만 적용한다. 같은 저장소에서 여는 개발 세션은 영향을 받지 않는다. 실행 스크립트는 라우터를 확인(`--ensure`, 포트 8788)하고 `COLDTRACE_MCP_TOKEN`을 내보낸다. MCP 토큰은 서비스를 다시 띄워도 바뀌지 않는다.
+**D-19 Orchestrator 세션 분리 (M2)**: 라우터 주소와 Orchestrator 모델은 `.claude/orchestrator.settings.json`에만 두고 `bin/coldtrace`(→ `claude --settings … --model claude-opus-5-6`)로 띄운 세션에만 적용한다. 같은 저장소에서 여는 개발 세션은 영향을 받지 않는다. 실행 스크립트는 라우터를 확인(`--ensure`, 포트 8788)하고 `COLDTRACE_MCP_TOKEN`을 내보낸다. MCP 토큰은 서비스를 다시 띄워도 바뀌지 않는다.
 
 **M2 실측 (2026-12-21, Claude Code 2.1.353)**:
 - Claude가 아닌 모델 이름(`deepseek-v4.1-flash`)이 요청에 그대로 실려 OpenCode로 간다(`unrecognized_model` 경고만).
@@ -821,7 +846,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 |---|---|
 | 1 관문 명령 | Bash 명령을 셸 토큰으로 파싱해 `vh gate`가 어디든(파이프·`;`·`$( )`·`sh -c` 안 포함) 나타나면 차단. 별개로 `vh gate approve|reject`는 **TTY가 아니면 거부**하고, 확인 문자열(`<run_id>/<path_id>`)을 직접 입력받는다 (D-14). |
 | 2 Write 범위 | 서브에이전트의 Write/Edit/NotebookEdit 대상 = `state.pending.out`과 **정확히 같은 경로**만 허용. 나머지(kb/, vh/, .claude/, state.json 포함) 전부 차단 |
-| 3 Orchestrator 제한 | 메인 세션: Bash는 `vh `로 시작하는 단일 명령만(관문 제외), `mcp__ghidra__*` 차단, Read는 `runs/**`의 json/md와 `AGENTS.md`만, bwrap/qemu/gdb 등 실행 차단 |
+| 3 Orchestrator 제한 | 메인 세션: Bash는 `vh `로 시작하는 단일 명령만(관문 제외), `mcp__ghidra__*` 차단, Read는 `runs/**`의 json/md와 `AGENTS.md`만, Write는 기다리는 `decide`의 `out`만, bwrap/qemu/gdb 등 실행 차단 |
 | 4 지시 외 호출 | Agent(Task) 도구 호출의 `subagent_type`이 `state.pending.agent`와 같고 `status == awaiting_agent`일 때만 허용 |
 | 5 poc_writer Bash | 서브에이전트의 Bash는 전부 차단(지§6.4). reason과 poc_writer가 명령을 실행할 곳은 실험실의 `mcp__lab__sh`뿐이다(11.8) |
 | (M5) 1·3 구현 방식 | 금지어 찾기가 아니라 **허용 목록**: 메인의 Bash는 `vh <gate 아닌 하위 명령> <평범한 인자>` 한 줄과 정확히 맞을 때만 통과(따옴표·치환·리다이렉션·구분자 문자가 있으면 전부 거부). 목록에 없는 도구도 거부 |
@@ -862,7 +887,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 - (2026-12-23) 다른 LLM 도구도 읽는 표준 이름 `AGENTS.md`를 쓴다. Claude Code는 `CLAUDE.md`가 없을 때 이 파일을 읽으므로, 이 폴더나 상위 폴더에 `CLAUDE.md`나 `CLAUDE.local.md`를 만들지 않는다.
 - 너는 Orchestrator다. 반복: `vh next` → `call_agent`면 그 에이전트를 `in/out` 경로로 호출 → `vh commit <agent>` → 다시 `vh next`. `await_gate`면 멈추고 `explain`의 글을 그대로 보여 준다. `end`면 멈추고 `explain`을 그대로, `ask_user`·`error`면 출력 JSON을 그대로 보여 준다.
 - (M5, 2026-12-23 수정) 순서: `bin/coldtrace <바이너리>` 하나로 `vh run`, 세션 기동, 루프 시작까지 한다. 인자 없이 켜면 현재 run을 이어가고, 끝난 run뿐이면 빈 창으로 열려 사용자가 바이너리 경로를 말할 때까지 기다린다(`vh run`은 세션 안에서 돈다. Ghidra 서비스는 같은 포트·토큰으로 다시 뜨고 상태가 없어 MCP 연결이 유지된다). Claude Code는 시작할 때 한 번만 MCP에 연결하므로, 실행 스크립트가 `vh next`(코드 노드만 실행)와 `vh ghidra start`로 서비스를 먼저 띄운다. 이 순서가 아니면 reason이 Ghidra 없이 요약만 보고 가설을 쓴다(M5 실측).
-- 바이너리·산출물 내용을 읽고 판단하지 않는다. 결과를 요약하거나 해석하지 않는다.
+- `decide`에서만 기록을 읽고 판단한다(7.6). 바이너리는 읽지 않고, 결과를 요약하거나 해석하지 않는다.
 - (불변 원칙 한 줄 요약 9개)
 
 ### 14.2 명령
@@ -901,6 +926,9 @@ max_out = 8000
 N_CHECK = 2
 N_EMU = 2
 N_PROVE = 3
+steer = true
+N_ASK = 2
+N_FOLLOW_UP = 3
 commit_retries = 2
 
 [enumerate]

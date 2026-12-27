@@ -21,7 +21,7 @@ VALUES = {"reason": {"hypothesis", "no_issue", "other_defect"}, "check": {"verif
           "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
           "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
 STOPS = {("reason", "no_issue"), ("check", "mismatch"), ("emulate", "no_trigger")}
-PATH_NODES = ("summarize", "reason", "check", "emulate", "handoff", "dup_checker", "gate1", "poc_writer", "prove",
+PATH_NODES = ("summarize", "reason", "check", "emulate", "steer", "handoff", "dup_checker", "gate1", "poc_writer", "prove",
               "recorder", "gate2")
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -123,8 +123,10 @@ def _reached(layout: Layout, s: dict[str, Any], pid: str, known: dict[str, Any])
             got[n] = _value(n, body, h["edge"])
             if got[n] == "hypothesis" and not _known_defect(layout, s["run_id"], body.get("hypothesis") or {}, known):
                 got[n] = "other_defect"
-            if (n, got[n]) in STOPS and h["to"] == "handoff":
+            if (n, got[n]) in STOPS and (h["to"] == "handoff" or n != "reason" and h["to"] == "steer"):
                 went_on.add(n)
+        elif h["path_id"] == pid and n == "steer" and h["to"] == "handoff" and got.get("reason") == "no_issue":
+            went_on.add("reason")  # withdrawn, but the version vh reproduced goes on (E50)
     cur = s.get("current") or {}
     if cur.get("path_id") == pid and s["node"] in PATH_NODES and not any(r["path_id"] == pid for r in s["results"]):
         at = PATH_NODES.index(s["node"])  # a retry is under way: what it is about to redo does not count

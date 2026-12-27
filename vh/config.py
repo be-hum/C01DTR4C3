@@ -22,7 +22,10 @@ DEFAULTS: dict[str, Any] = {
     },
     "run_script": {"timeout_s": 30, "max_out": 8000},
     "graph": {"N_CHECK": 2, "N_EMU": 2, "N_PROVE": 3, "commit_retries": 2, "summarize_batch": 8,
-              "coverage": True, "open_claims": True},
+              "coverage": True, "open_claims": True,
+              # the Orchestrator judges each hypothesis and each no_issue (SPEC 7.6); the two limits, per path, stop costs:
+              # how often it may ask the hypothesis stage again, and how many follow-up paths it may open
+              "steer": True, "N_ASK": 2, "N_FOLLOW_UP": 3},
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,

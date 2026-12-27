@@ -2,7 +2,7 @@
 name: reason
 description: ColdTrace reason node. Call only when `vh next` names this agent, with the in.json path it gives.
 tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__run_script, mcp__lab__sh, mcp__lab__request
-model: claude-opus-5-6
+model: claude-sonnet-5-6
 effort: high
 maxTurns: 100
 omitClaudeMd: true
@@ -33,6 +33,8 @@ Read the in.json given in the prompt:
   They get no turn of their own: before you answer `no_issue`, check whether one of them reaches the sink without the
   check that stops the first. `task.path.inputs` counts all input calls, also ones not listed. In a claim name the
   source that you mean.
+- `task.path.focus` (if any): this path was opened for one place, `site`, that an earlier path named (`what`; its notes are in
+  `prior_notes`). Settle that place. The other functions are how the earlier path got near it, no proof that input arrives there.
 - `task.path.guessed` (if any): calls on this path that go through a function pointer and were only guessed from an
   address in a table or register. First read both ends and decide whether that call can really happen with this input;
   if it cannot, answer `no_issue` and say why. Never claim `path_reachable` across such a call. When it does happen, say
@@ -46,6 +48,9 @@ Read the in.json given in the prompt:
   yourself what you rely on.
 - `feedback` (if any): why the previous attempt failed (`check`: claims that did not verify, with the actual value;
   `emulate`: where emulation stopped). Fix the hypothesis or the claims; do not repeat a refuted claim.
+  From `orchestrator`: nothing was refuted, but `question` is still open. Answer it from the code or the lab, and hand in the whole
+  result again, changed where the answer changes it. If it shows there is no defect, `no_issue` is right; do not give up a
+  defect only because you were asked.
 
 Read the code with the Ghidra tools (`fn`/`site` ids look like `prog!0x401234`). `run_script` runs read-only
 Ghidra Python for anything the tools miss; its output is for you only and never proves a claim.
