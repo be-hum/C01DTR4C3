@@ -5,6 +5,7 @@ All transitions go through effects.step(); all state writes go through state.tra
 """
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import shlex
@@ -144,6 +145,8 @@ def _review_text(layout: Layout, s: dict[str, Any], gate: str) -> str:
     pid = cur["path_id"]
     outs = {n: read_json(p)["body"] if (p := bundles.latest_out(layout, s["run_id"], pid, n)) else None
             for n in ("handoff", "dup_checker", "poc_writer", "prove", "recorder")}
+    if p := bundles.latest_out(layout, s["run_id"], pid, "poc_writer"):
+        outs["poc_note"] = read_json(p).get("note")
     parts = [explain.text(gate, cur, outs), REVIEW_DETAILS, f"# {gate} — run {s['run_id']} / {pid}", "",
              f"- path: {' -> '.join(cur['path'].get('nodes', []))}",
              *[f"- GUESSED call through a function pointer, not proven: {g['caller']} -> {g['callee']} ({g['via']} at "
@@ -300,6 +303,11 @@ def _semantic(layout: Layout, s: dict[str, Any], node: str, body: dict[str, Any]
         p = s["pending"]
         errs += poc_rules.errors(body, inj["task"]["runner"], scene.find(layout, s["run_id"], s["current"]["path_id"], p["attempt"]),
                                  ((inj["task"].get("finding") or {}).get("hypothesis") or {}).get("cwe"))
+    elif node == "normal_use":
+        try:
+            ast.parse(body["code"])
+        except (SyntaxError, ValueError) as exc:
+            errs.append(f"code: not valid Python ({exc})")
     elif node == "recorder":
         for k, want in (inj["task"].get("kb_key") or {}).items():
             if body["kb_proposal"][k] != want:
@@ -320,6 +328,13 @@ def _commit_facts(layout: Layout, s: dict[str, Any], node: str, env: dict[str, A
     if node == "reason" and env["body"].get("hypothesis"):
         same = bundles.same_as(layout, s, env["body"]["hypothesis"])
         return {"same_as": same} if same else None
+    if node == "poc_writer":
+        want = scene.want(env["body"]["marker_type"])
+        sc = scene.in_force(layout, s["run_id"], cur["path_id"])
+        if want and sc and run_config(layout, s["run_id"])["graph"].get("normal_use") and not scene.compared(
+                layout, s["run_id"], cur["path_id"], sc, want):
+            return {"normal_use": "needed"}
+        return None
     if node == "recorder":
         store.write_pending(layout, s["run_id"], cur["path_id"], env["body"]["kb_proposal"],
                             source=f"{s['run_id']}/{cur['path_id']}/recorder/a{env['attempt']}")

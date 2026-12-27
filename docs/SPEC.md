@@ -99,7 +99,7 @@ snitch/
 │  │  └─ select.py               # reason용 관련 기록 선택 (12.3)
 │  └─ evalh/                     # vh eval (16.3). 'eval'은 내장 함수와 겹쳐 evalh
 ├─ .claude/
-│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md recorder.md
+│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md normal-use.md recorder.md
 │  ├─ hooks/   guard.py          # D-15: 훅은 단일 진입점 하나 (13장)
 │  └─ settings.json
 ├─ runs/   kb/   eval/cases/   work/<바이너리명>/   # 대상별 폴더: ghidra/, rootfs/ (D-06, D-18)
@@ -215,6 +215,7 @@ snitch/
 | dup_checker | 지§7.5 + 조건부 스키마(`if/then`)로 개수 규칙 강제 + 13.6의 검색 실행 대조 |
 | poc_writer | 지§7.6 + `launch`(11.7) + `marker: {addr}`(`mem_write`일 때 필수, 그 외 금지). `addr`는 handoff의 가설·검증된 주장에 나온 주소 중 하나여야 한다(commit이 대조) — Q-07 |
 | prove | `{verdict, conditions:{c1..c4: bool}, runs:[...], nonce_ids:[...], evidence_dir}` |
+| normal_use | `{code, tried:[{feature, result}]}` — `code`는 Python 문법 검사만 한다(11.12) |
 | recorder | `{record:{environment, cause, repro_steps}, kb_proposal:{vendor, platform, cwe, sink, outcome, why}}` — `verdict` 필드 없음(vh가 복사) |
 
 **D-08 `input_format` 구조**:
@@ -301,7 +302,10 @@ class Edge:
 | E20 | dup_checker → recorder | `status == duplicate` | — |
 | E21 | gate1 → poc_writer | 사람 승인 | — |
 | E22 | gate1 → recorder | 사람 거절 | — |
-| E23 | poc_writer → prove | 항상 | — |
+| E23 | poc_writer → prove | 비교할 것이 없음 | — |
+| E90 | poc_writer → normal_use | 표식이 `goal`이나 `mem_read`이고 이 환경에서 비교한 적이 없음(11.12) | — |
+| E91 | normal_use → prove | 항상 | — |
+| E33z | normal_use → prove | `commit_failed == true`. 비교가 없으므로 `confirmed`가 될 수 없다 | — |
 | E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
 | E25 | prove → poc_writer | `verdict ∈ {failed, crash_only, launch_error}` AND `effect_shown` 아님 AND `attempt.prove < N_PROVE` | `feedback(prove)` |
 | E26 | prove → recorder | `verdict ∈ {failed, crash_only, launch_error}` AND (`effect_shown` OR `attempt.prove >= N_PROVE`) | — |
@@ -610,6 +614,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 | reason | 경로(`nodes, source, sink, shape, pivot`), 경로 위 함수 요약, `feedback`(있으면), 관련 기록 ≤ 5(12.3), 허용 주장 타입 목록과 각 args 예시, 이전 시도 out(있으면) |
 | dup_checker | handoff 요지, 벤더·제품·버전·프로그램 이름, `search`(13.4의 모드와 허용 이름). `published`(osv.dev의 공개 취약점, 13.4). 함수·sink 이름과 문자열 단서는 `open`일 때만. `feedback`은 주지 않는다. **로컬 경로·사용자명은 vh가 빼고 넣는다** |
 | poc_writer | `finding`(handoff의 가설·주장·재현 스크립트), 재시도면 `previous`(이전 body), 러너 정보, 채널 규약(11.3), 표식 규칙과 nonce 사용법(11.5), `launch` 규칙(11.7), 대상 바이너리의 문자열·임포트 요지(인자·포트 단서), 이전 prove 요약(재시도 시), `found_in_this_run`(이미 다룬 버그를 다시 증명하지 않게). 채널 규약에는 commit이 거절하는 형식과 prove의 제한 시간(`prove.run_timeout_s`)도 들어간다 |
+| normal_use | 환경(`scene`에서 `story`와 `conditions`를 뺀 것), 채널 규약, 대상 문자열 단서, `want`. **결함에 관한 것은 주지 않는다**: 가설, PoC, 메모, `feedback`, 환경의 이야기(11.12) |
 | recorder | 해당 경로의 모든 봉투 경로 목록, vh가 복사한 최종 등급, 코드가 정한 `ended`(끝난 이유)와 `kb_key` |
 
 에이전트 호출 프롬프트는 "`<in.json 경로>`를 읽고 `<out.json 경로>`에 쓴 뒤 경로 한 줄만 답하라" 한 줄이다(Orchestrator 문맥 절약).
@@ -627,6 +632,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 | reason | `claude-opus-5-6` (사용자 지시 2026-12-23, 처음엔 `claude-sonnet-5-5`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 파이프라인에서 유일하게 판단이 결과를 좌우하는 노드 |
 | summarize | `deepseek-v4.1-flash` | — | 디컴파일 결과를 사실 위주로 옮겨 적기. 취약 판단 금지 |
 | poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
+| normal_use | `claude-sonnet-5-6` | — | 대상의 정상 기능을 폭넓게 알아야 한다. 빠뜨리면 잘못된 `confirmed`가 남으므로 PoC를 쓴 모델과 다른 모델을 쓴다 |
 | dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
 | recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
 | Orchestrator(메인 세션) | `deepseek-v4.1-flash` | — | `vh next` → 에이전트 호출 → `vh commit` 반복뿐. `.claude/settings.local.json`의 `model`로 지정. Agent 도구 호출이 불안정하면 `claude-sonnet-5-5`로 올리는 것을 보고하고 묻는다 |
@@ -714,6 +720,7 @@ host vh
 | `mem_write` | (M4 한계: 위치 고정 프로그램 `ET_EXEC`만. PIE·공유 라이브러리 주소는 `not_runnable`) 주소 = poc_writer의 `marker.addr`(6.3에서 handoff 주소로 제한), 값 = nonce 4바이트(대상 엔디안) | gdb가 정지 시점(크래시 또는 지정 중단점)에 그 주소를 읽어 대조 |
 | `cmd_exec` | 파일 `/snitch_marker/<nonce>` | 대상이 띄운 명령의 인자에 nonce가 있고(11.6), 실행 후 호스트의 marker_dir에 정확히 그 이름의 파일 존재. 다른 이름(이전 nonce 등)은 무효 |
 | `goal` | 시나리오의 GOAL(11.10). 실행마다 새로 만들고 PoC에는 알려 주지 않는다 | PoC가 `/out/goal`에 쓴 것(tcp가 아니면 대상의 출력)에 GOAL이 있음. benign은 끝까지 실행되고(exit 0) SECRET도 GOAL도 얻지 못해야 한다 |
+| `mem_read` | 대상의 주소 하나. 이 표식에서만 ASLR을 켜므로 실행마다 바뀐다 | PoC가 `/out/address`에 쓴 주소가 대상의 읽을 수 있는 메모리에 있고, 다른 trigger 실행에서는 그 영역이 그 자리에 없었음. 4 GB 미만의 주소와 4 GB 넘게 매핑한 대상은 추측할 수 있으므로 인정하지 않는다. tcp와 x86_64만. 등급은 `confirmed`이고 사람에게는 **메모리 노출**로 보인다: 다른 사용자의 데이터가 유출된다는 증명은 아니다 |
 | `crash` | 없음. 서비스가 죽는 것이 전부인 결함용 | `confirmed`가 될 수 없다. 두 trigger가 죽고 benign이 살면 `crash_only`에 `effect_shown`을 붙이고 재시도하지 않는다. 메모리를 덮거나 명령을 실행하는 CWE에는 쓸 수 없다(commit이 거부) |
 
 - nonce는 `secrets.token_hex(4)`, 발급 기록을 `runs/<id>/<path_id>/prove/a<k>/nonces.json`에 남김. 확인은 **그 실행에 발급한 nonce**와만 대조 → 이전 nonce 재사용은 자동 무효(M4 테스트).
@@ -728,6 +735,7 @@ c1 = all(marker_ok(r) for r in trig)                 # 2회 모두
 c2 = not marker_found(ben)                           # benign에 표식 없음 (benign의 '어떤' nonce 표식도 없어야)
 c3 = c1 and marker_type의 통제 조건 성립 (11.5)
 c4 = 표식이 대상 프로세스 쪽에서만 관찰 가능한 위치에서 확인됨 (구성상 참, 구성 검사로 판정: inner에 marker bind 없음)
+if c1 and c2 and c3 and c4 and 표식이 goal이나 mem_read:  정상 사용과 비교 (11.12)
 if c1 and c2 and c3 and c4:                         -> confirmed
 elif c4 and all(danger(r) for r in trig) and not danger(ben): -> danger_possible
 elif any(r.crash for r in trig):                     -> crash_only
@@ -790,7 +798,7 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 - **SECRET과 GOAL은 vh가 만든다**: 실행마다 새 난수다. `{{SECRET}}`, `{{GOAL}}`(파일, launch)이나 `SNITCH_SECRET`, `SNITCH_GOAL`(victim)로만 들어간다. peers에는 줄 수 없고 victim은 포트를 열 수 없다. PoC가 대상 대신 그쪽에 물어볼 수 있기 때문이다.
 - **빼낸 값을 써야 한다**: GOAL은 대상 자신의 인증 뒤에 두거나, 대상에 그런 것이 없으면 `lock`(`vh/sandbox/lock.py`)이 가진다. lock은 매번 다른 문제를 내고 SECRET으로 만든 HMAC에만 GOAL을 준다.
 - **실행**: 상대 서버, lock, victim은 저마다 컨테이너 하나이고 대상과 loopback만 공유한다. 순서는 peers와 lock, 대상, victim, PoC다. launch만 있는 환경은 bubblewrap에서도 돈다.
-- **코드가 모르는 것**: 정상 기능으로도 SECRET이나 GOAL을 얻을 수 있는 환경인지는 benign이 시도한 만큼만 걸러진다. 그래서 `protected`를 적게 하고 관문 2에서 사람이 본다. `conditions`에 빠진 것이 있어도 코드는 모르므로, 넣은 파일과 서버의 목록은 vh가 따로 보여 준다.
+- **코드가 모르는 것**: 정상 기능으로도 SECRET이나 GOAL을 얻을 수 있는 환경인지는 benign과 normal_use(11.12)가 시도한 만큼만 걸러진다. 그래서 `protected`를 적게 하고 관문 2에서 사람이 본다. `conditions`에 빠진 것이 있어도 코드는 모르므로, 넣은 파일과 서버의 목록은 vh가 따로 보여 준다.
 - **한계**: tcp가 아니면 PoC가 대상보다 먼저 끝나므로 빼낸 값을 이어서 쓰는 것은 보일 수 없고, 대상의 출력에 나온 값만 본다. `dockerfile`이 없으면 모두 일반 사용자로 돈다. 환경이 정해지면 실험실(`sh`)도 같은 환경이며, SECRET과 GOAL 자리에는 가짜 값이 있다.
 
 ### 11.11 에이전트가 정의하는 환경 이미지 (사용자 지시 2026-12-27)
@@ -805,6 +813,24 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 - **사용자**: Dockerfile의 USER, 없으면 nobody. root는 서비스를 띄우고 사용자를 바꾸는 데 필요한 권한만 갖는다. PoC, victim, lock은 늘 일반 사용자다.
 - **고정**: `scene.json`에 이미지 ID를 남기고 그 ID로만 실행한다. SECRET과 GOAL은 실행 때 들어가고 이미지에는 없다. 관문 2에 Dockerfile 전문, 기반 이미지, 사용자를 보여 준다.
 - **한계**: x86_64 대상만 된다. 커널은 컴퓨터의 것이므로 커널 모듈이나 특정 장치(예: `/dev/ppp`)가 필요한 대상은 뜨지 않는다. 필요한 라이브러리가 그 배포판에 없으면 다른 기반 이미지를 골라야 한다.
+
+### 11.12 정상 사용과의 비교 (사용자 승인 2026-12-27)
+`goal`은 "정상 사용으로는 얻을 수 없다"를 전제로 하는데, 그 전제를 확인하던 benign은 PoC를 쓴 에이전트가 같이 썼다. 그래서 benign이 쉬운 방법을 빠뜨리면 결함이 고쳐진 프로그램에서도 정상 명령만으로 `confirmed`가 나올 수 있었다. 이제 결함을 모르는 에이전트가 따로 시도한다.
+- **normal_use 노드**: PoC의 표식이 `goal`이나 `mem_read`일 때, PoC가 제출된 뒤 prove 전에 한 번 돈다. 환경의 이름과 설정은 모두 알고 값만 모른다. 이름은 비밀이 아니기 때문이다. 실행 중에 정해지는 이름은 스크립트가 `/poc/victim.json`에서 읽는다. 여기에는 피해자가 실제로 보낸 바이트가 있고 SECRET과 GOAL만 가려져 있다(`watch.py`, `shown.py`). 환경(`scene.identity`)과 `want`가 같으면 재시도에서 다시 부르지 않고 앞의 스크립트를 쓴다.
+- **격리**: 결함에 관한 것은 입력에 없고, 실험실의 `/lab`도 reason, poc_writer와 다른 폴더다. 호출은 `lab.normal_calls`(15)번.
+- **판정은 코드가 한다**: trigger와 benign만으로 `confirmed`나 `secret_leaked`일 때 그 스크립트를 prove에서 한 번 실행한다.
+
+| `normal_use.result` | 뜻 | 판정 |
+|---|---|---|
+| `held` | 얻지 못함 | 그대로 |
+| `reached` | 얻음 | `goal`, `mem_read`와 `secret_leaked`를 인정하지 않는다. 힙 손상 같은 다른 손상은 그대로 센다 |
+| `unchecked` | 스크립트가 없거나 실패했거나 대상이 죽음 | `confirmed` 대신 `danger_possible`(`not_compared`) |
+
+- **`try_poc`**: poc_writer가 시험할 때는 비교 전이므로 등급을 깎지 않고, 비교가 뒤에 온다고 알려 준다. 같은 환경의 비교가 있으면 그것까지 실행한다.
+- **사용자를 구분하지 않는 대상**: 누구나 어떤 값이든 읽어도 되는 프로그램에는 `goal`에 쓸 비밀값이 없다. 이름을 숨겨 비밀값처럼 만들지 말고, 답에 있어서는 안 되는 메모리를 읽었음을 `mem_read`로 보인다.
+- **관문 2에 코드가 적는 것** (`explain.py`): 피해자가 보낸 바이트, 넣은 파일의 내용, 정상 사용으로 시도한 방법과 결과, poc_writer가 버린 방법. 보이지 않는 글자는 `<00>`처럼 적고 개수를 센다. 에이전트의 설명만으로는 이름을 숨긴 것이 드러나지 않았기 때문이다.
+- **예전 run**: 고정된 설정에 `graph.normal_use`가 없으면 노드도 판정도 예전 그대로다.
+- **한계**: `held`는 시도한 방법으로 얻지 못했다는 뜻이지 방법이 없다는 뜻이 아니다. 그래서 시도 목록을 사람에게 보인다. 피해자의 바이트는 Python의 `socket`으로 보낸 것만 기록한다. `pc_control`, `mem_write`, `cmd_exec`은 정상 사용으로 나올 수 없는 결과를 직접 보므로 비교하지 않는다.
 
 ---
 
@@ -928,6 +954,7 @@ max_out = 8000
 N_CHECK = 2
 N_EMU = 2
 N_PROVE = 3
+normal_use = true
 commit_retries = 2
 
 [enumerate]
@@ -954,6 +981,7 @@ max_out = 20000
 fetch = true
 repro_timeout_s = 180
 poc_calls = 30
+normal_calls = 15
 
 [prove]
 backend = "docker"

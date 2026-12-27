@@ -18,7 +18,7 @@ from vh.jsonio import write_json
 from vh.lab import server as lab
 from vh.lab import trial
 from vh.nodes import NodeContext, poc_rules, prove, scene
-from vh.sandbox import docker, dockerfile, elf_user, envimage, leftovers, marker
+from vh.sandbox import docker, dockerfile, elf_user, envimage, leftovers, marker, shown
 
 HEAD = """\
 import hashlib, hmac, os, socket
@@ -100,7 +100,16 @@ class Case:
         sc = {**sc, "launch": {**sc["launch"], "argv": [self.inner, *sc["launch"]["argv"][1:]]}}
         return trial.set_scene(self.layout, self.state, sc)
 
-    def prove(self, trigger: str, benign: str, marker: str = "goal") -> dict[str, Any]:
+    def normal_use(self, code: str, want: str = "values") -> None:
+        """What the agent that does not know the finding handed in for this environment."""
+        d = self.layout.node_dir(self.rid, self.pid, "normal_use", 1)
+        sc = scene.in_force(self.layout, self.rid, self.pid)
+        write_json(d / "in.json", {"task": {"identity": scene.identity(sc), "want": want}})
+        write_json(d / "out.json", {"body": {"code": HEAD + code, "tried": [{"feature": "정상 명령", "result": "해 봄"}]}})
+
+    def prove(self, trigger: str, benign: str, marker: str = "goal", normal: str | None = "pass\n") -> dict[str, Any]:
+        if normal is not None:
+            self.normal_use(normal, scene.want(marker) or "")
         poc = {"marker_type": marker, "proves": "hypothesis", "explanation": "", "trigger": {"channel": "tcp", "code": HEAD + trigger},
                "benign": {"channel": "tcp", "code": HEAD + benign}}
         write_json(self.d / "out.json", {"body": poc})
@@ -199,6 +208,87 @@ def test_shown_crash_is_not_tried_again(cfg):
     assert edge("pc_control", {}) == "poc_writer"
 
 
+GOT = ev(1, True, True), ev(2, True, True)
+
+
+@pytest.mark.parametrize("normal, verdict, danger", [
+    ("held", "confirmed", None), ("reached", "failed", None), ("unchecked", "danger_possible", ["not_compared"])])
+def test_normal_use_decides(normal, verdict, danger):
+    j = prove.judge([*GOT], ev(3), "goal", bits=64, endian="le", normal=normal)
+    assert (j["verdict"], j.get("danger")) == (verdict, danger)
+
+
+def test_other_damage_stands_when_normal_use_gets_the_value():
+    bad = {"signal": "SIGABRT"}
+    runs = [ev(i, True, True, crash=bad, stderr_tail="free(): invalid pointer") for i in (1, 2)]
+    j = prove.judge(runs, ev(3), "goal", bits=64, endian="le", normal="reached")
+    assert (j["verdict"], j["danger"]) == ("danger_possible", ["heap_corrupted"])
+
+
+@pytest.mark.parametrize("text, base, other, ok", [
+    ("0x7f0000001010", 0x7F0000001000, 0x7F1000001000, True),
+    ("0x7f0000001010", 0x7F0000001000, 0x7F0000001000, False),   # the same place in both runs: known without reading
+    ("0x401010", 0x401000, 0x501000, False),                     # a fixed program and the heap behind it
+    ("0x7e0000001010", 0x7F0000001000, 0x7F1000001000, False),   # nothing there
+    ("no", 0x7F0000001000, 0x7F1000001000, False),
+], ids=["leaked", "fixed", "low", "unmapped", "no_number"])
+def test_judge_address(text, base, other, ok):
+    def run(i: int, at: int) -> dict[str, Any]:
+        maps = [[at, at + 0x2000, "rw-p", "[heap]"]]
+        a = hex(int(text, 16) - base + at) if text != "no" else text
+        return {**ev(i), "maps": maps, "loot": {"address": marker.address(a.encode(), maps)}}
+    j = prove.judge([run(1, base), run(2, other)], ev(3), "mem_read", bits=64, endian="le", normal="held")
+    assert (j["verdict"] == "confirmed") is ok
+
+
+def test_what_is_shown_is_what_was_sent():
+    values = {"SECRET": "0123456789abcdef", "GOAL": "goal-fedcba9876543210"}
+    log = b"".join(b"%d %s\n" % (n, d.hex().encode()) for n, d in [(1, b"SET \0k 01234"), (2, b"x"), (1, b"56789abcdef 89abcdef")]) + b"2 7"
+    a, b = shown.victim(log, values)
+    assert a == b"SET \0k {{SECRET}} {{SECRET (part)}}" and b == b"x"
+    assert shown.excerpt(a) == {"bytes": len(a), "hidden": 1, "parts": ["SET <00>k {{SECRET}} {{SECRET (part)}}"]}
+    far = shown.excerpt(b"a" * 5000 + b"\0key {{SECRET}}")
+    assert "<00>key {{SECRET}}" in far["parts"][0] and far["hidden"] == 1
+
+
+def test_comparison_comes_before_the_proof(tmp_path, cfg, monkeypatch):
+    """Once for every environment, and without a word about the finding."""
+    from vh.graph import runner
+    from vh.nodes import bundles
+    case = Case(tmp_path, cfg, "leak_read")
+    monkeypatch.setattr(runner, "run_config", lambda *_: cfg)
+    monkeypatch.setattr(bundles, "_program_hints", lambda *_: {})
+    write_json(case.d / "scene.json", notes(story="ECHO overreads", conditions=["overread"]))
+    poc = {**body("goal"), "explanation": "overread"}
+    write_json(case.d / "out.json", {"body": poc})
+
+    def after(node: str, b: dict[str, Any]) -> str:
+        facts = runner._commit_facts(case.layout, case.state, node, {"body": b, "attempt": 1}) or {}
+        return select(case.state, node, {**b, "_vh": facts}, cfg).dst
+
+    assert after("poc_writer", poc) == "normal_use" and after("poc_writer", body("pc_control")) == "prove"
+    case.state["current"]["feedback"] = {"from": "prove", "items": ["overread"]}
+    out = case.layout.node_dir(case.rid, case.pid, "normal_use", 1) / "out.json"
+    inj = bundles.build(case.layout, case.state, "normal_use", 1, out, cfg)
+    assert "overread" not in json.dumps(inj) and VICTIM == inj["task"]["environment"]["victim"]["code"]
+    write_json(out.parent / "in.json", inj)
+    assert after("poc_writer", poc) == "normal_use"  # begun, not handed in
+    write_json(out, {"body": {}})
+    assert after("poc_writer", poc) == "prove"
+    write_json(case.d / "scene.json", notes(launch={**notes()["launch"], "argv": ["/target/leak_read", "-x"]}))
+    assert after("poc_writer", poc) == "normal_use"
+    cfg["graph"].pop("normal_use")
+    assert after("poc_writer", poc) == "prove"  # a run from before
+    assert select(case.state, "normal_use", {"commit_failed": True}, cfg).dst == "prove"
+
+
+def test_agent_that_compares_gets_a_lab_of_its_own(tmp_path, cfg):
+    case = Case(tmp_path, cfg, "leak_read")
+    mine = lab.box_for(case.layout, case.state).home
+    case.state["pending"]["agent"] = "normal_use"
+    assert lab.box_for(case.layout, case.state).home != mine
+
+
 # -- in containers ----------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("name, sc, trigger, benign, verdict", [
     pytest.param("leak_read", notes(), LOGIN, NORMAL, "confirmed", id="password_opens_the_note"),
@@ -219,6 +309,43 @@ def test_scenario(tmp_path, cfg, name, sc, trigger, benign, verdict):
     assert len({r["planted"]["secret"] for r in out["runs"]}) == 3
     text = explain._proof(verdict, out, {"explanation": "", "launch": None})[0]
     assert ("### 공격이 가져온 것" in text) == (verdict != "failed" or trigger == benign)
+
+
+STORE = {**notes(), "lock": True, "launch": {**notes()["launch"], "argv": ["/target/open_store"]},
+         "victim": {"code": HEAD + 'assert ask(b"SET \\x01" + os.urandom(4).hex().encode() + b" " + os.environ["SNITCH_SECRET"].encode()) == b"stored\\n"\n'}}
+TAKE = 'secret = ask(b"ECHO 104 hi")[88:104]\nsave("secret", secret)\nsave("goal", open_lock(secret))\n'
+LISTED = 'print(ask(b"LIST"))\nsave("secret", b"none")\n'
+NAMED = """\
+import json
+for sent in json.load(open("/poc/victim.json")):
+    key = bytes.fromhex(sent).split()[1]
+    save("secret", ask(b"GET " + key))
+"""
+POINTER = 'save("address", hex(int.from_bytes(ask(b"ECHO 136 hi")[128:136], "little")).encode())\n'
+
+
+@pytest.mark.parametrize("name, attack, kind, normal, verdict, result", [
+    ("open_store", TAKE, "goal", NAMED, "failed", "reached"),       # the key was only hidden from LIST
+    ("open_store", TAKE, "goal", LISTED, "confirmed", "held"),      # what a careless comparison misses, the human sees below
+    ("open_store", TAKE, "goal", "raise SystemExit(3)", "danger_possible", "unchecked"),
+    ("open_store", TAKE, "goal", None, "danger_possible", "unchecked"),
+    ("open_store", POINTER, "mem_read", NAMED, "confirmed", "held"),
+    ("open_store", POINTER, "mem_read", POINTER, "failed", "reached"),
+    ("open_store_fixed", POINTER, "mem_read", NAMED, "failed", None),
+], ids=["by_name", "by_list", "broken", "missing", "address", "address_for_everyone", "address_fixed"])
+@pytest.mark.docker
+@pytest.mark.timeout(300)
+def test_target_that_keeps_nobody_apart(tmp_path, cfg, name, attack, kind, normal, verdict, result):
+    case = Case(tmp_path, cfg, name)
+    got = case.set(STORE)
+    assert got.get("ok"), got
+    out = case.prove(attack, 'print(ask(b"LIST"))\n', kind, normal)
+    assert (out["verdict"], (out.get("normal_use") or {}).get("result")) == (verdict, result), out["summary"]
+    lines, warn = explain._proof(verdict, out, {"explanation": "", "launch": None}, {"rejected": ["plain keys: LIST shows them"]})
+    text = "\n".join(lines)
+    assert any(w.startswith("normal use:") for w in out["summary"]["warnings"]) is bool(result)
+    assert "SET <01>" in text and "{{SECRET}}" in text and "plain keys: LIST shows them" in text
+    assert any("보이지 않는 글자" in w for w in warn)
 
 
 @pytest.mark.docker

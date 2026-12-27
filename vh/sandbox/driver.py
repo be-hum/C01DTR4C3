@@ -208,7 +208,8 @@ class Driver:
             return False
         gj = {"mode": j["mode"], "argv": self.argv, "env": self.env, "cwd": j["cwd"], "stdin": self.stdin,
               "stdout": T_OUT, "stderr": T_ERR, "sock": "/tmp/gdb.sock", "bits": j["bits"], "endian": j["endian"],
-              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "loaded": GDB_LOADED, "sysroot": j.get("sysroot", "/")}
+              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "loaded": GDB_LOADED, "sysroot": j.get("sysroot", "/"),
+              "aslr": j.get("aslr", False)}
         with open("/tmp/gdbjob.json", "w") as f:
             json.dump(gj, f)
         genv = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SNITCH_GDB_JOB": "/tmp/gdbjob.json", **j.get("gdb_env", {})}
@@ -265,8 +266,27 @@ class Driver:
         self.mark("ready" if ok else "not ready")
         return ok
 
+    def note_maps(self):
+        """Where the target's memory lies, its forked processes included. Only for a PoC that has to name an address in it."""
+        if not self.j.get("aslr"):
+            return
+        own, seen = os.path.realpath(self.argv[0]), {tuple(m) for m in self.r.get("maps", [])}
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if os.path.realpath("/proc/%s/exe" % pid) != own:
+                    continue
+                with open("/proc/%s/maps" % pid) as f:
+                    for line in f:
+                        p = line.split(None, 5)
+                        a, b = p[0].split("-")
+                        seen.add((int(a, 16), int(b, 16), p[1], p[5].strip() if len(p) > 5 else ""))
+            except OSError:
+                continue
+        self.r["maps"] = sorted(seen)
+
     def finish_target(self, timeout):
         done = self.wait_for(self.target_done, timeout)
+        self.note_maps()
         gdb = self.gdb
         if gdb is not None and gdb.poll() is None and os.path.exists(GDB_OUT):
             self.wait_for(lambda: gdb.poll() is not None, 3)
@@ -326,6 +346,7 @@ class Driver:
             if not self.wait_ready() or not self.run_victim():
                 self.finish_target(0)
                 return
+            self.note_maps()  # it may not live to the end
             self.run_poc()
             self.finish_target(j["settle_s"])
         else:

@@ -43,6 +43,7 @@ Which end:
 | What the defect allows | `marker_type` | The end to show |
 |---|---|---|
 | read what is not the attacker's (memory, files, another user's data), get past a check | `goal` | get SECRET, use it, bring GOAL |
+| read memory where the target keeps users apart from nobody, or no value is protected | `mem_read` | one address out of the target's memory, a new one in every run |
 | overwrite memory up to a return address or code pointer | `pc_control` | execution jumps to SNITCH_PC |
 | write a chosen value to a chosen place | `mem_write` | the nonce at `marker.addr` |
 | run a command | `cmd_exec` | the command makes the marker file |
@@ -64,13 +65,18 @@ The scene:
 ```
 
 - Only what surrounds the target is made up. The target and its libraries stay the real ones; leave the vulnerable code alone.
-- Use default or common settings. Everything a real installation would not have goes into `conditions` (`[]` if none).
+- Use default or common settings. Everything a real installation would not have goes into `conditions` (`[]` if none), also what
+  you chose so that the attack works or so that normal functions do not show the value. vh shows the human what the victim sent and
+  what the files hold, next to your list.
 - `files`: configuration and data the target needs, at absolute paths outside the system folders. A path ending in `/` is an empty
   folder. `text` or `base64`, optional `mode`.
 - `peers`: servers the target itself connects to. They start before it. `code` is a Python stand-in; a real service is
   `{"port": 5432, "dockerfile": "FROM postgres:12\n...", "command": ["/full/path", "arg"], "why": "..."}`. All share one loopback.
 - `dockerfile`: the system the target runs on, when the plain one (a current Ubuntu, an ordinary user) does not fit the
   hypothesis. See below. Without it, leave it out: that starts at once.
+- `goal` needs a target that refuses the value to others. A name is not a secret: if anyone who knows the key, the user or the
+  path may read the value, use `mem_read` or the next end instead of hiding the name. After you hand in, an agent that knows
+  your whole environment except the values, but not the finding, tries the normal functions. What it gets proves nothing.
 - `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected.
 - SECRET and GOAL are new in every execution. Put them where the scenario has them: `{{SECRET}}` and `{{GOAL}}` in a file's text or
   in launch, or SNITCH_SECRET and SNITCH_GOAL in the victim. Never into peers.
@@ -102,6 +108,10 @@ USER root
 - vh brings gdb and python3 along; do not install them for yourself. `attached_libs` are not added: install what the target needs.
 - SECRET and GOAL are not known when it is built: put them into `files`, `launch` or `victim`, not into the Dockerfile.
 - `build_error` names the step and shows its output. Correct that step; the steps before it are kept.
+
+The PoC for `mem_read`: read memory through the defect, find a pointer in it, and write it to /out/address (one, as 0x..., above
+4 GB).
+No SECRET is needed; a scene with only `launch` will do. `benign` ends with exit 0 and brings no address.
 
 The PoC for `goal`: write what you got to /out/secret and /out/goal, and print one short line per step in Korean (what you sent,
 what came back, what it opened), because a human follows the attack by them. `benign` uses the same service the normal way,

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from vh.lab.box import Box, Machine
-from vh.sandbox import lock
+from vh.sandbox import lock, shown
 from vh.sandbox.base import EnvError, TargetSpec
 from vh.sandbox.elf_user import QEMU, ElfUserRunner, Outcome
 
@@ -379,14 +379,15 @@ class Around:
         self.t, self.ex, self.sc, self.job = target, ex, sc, job
         self.names: list[str] = []
         self.who: dict[str, str] = {}
+        self.sent = ex / "sent"
 
-    def _start(self, who: str, code: Path, env: dict[str, str]) -> str:
+    def _start(self, who: str, code: Path, env: dict[str, str], *more: str) -> str:
         name = new_name(who.rstrip("0123456789"))
         self.names.append(name)
         self.who[who] = name
         sets = [x for k in sorted(env) for x in ("--env", f"{k}={env[k]}")]
         cli("run", "-d", *common(name, f"container:{self.t}"), "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
-            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), image(),
+            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), *more, image(),
             "/usr/bin/python3", "-I", "-u", "/code.py")
         return name
 
@@ -414,7 +415,21 @@ class Around:
         """Done when it ends, or prints READY and stays (someone who is still connected while the attack runs)."""
         f = self.ex / "victim.py"
         f.write_text(self.sc["victim"]["code"])
-        name = self._start("victim", f, {**self._values(), "SNITCH_HOST": "127.0.0.1", "SNITCH_PORT": str(self.job["port"])})
+        self.sent.mkdir()
+        try:
+            return self._victim(f)
+        finally:
+            if self.job.get("kind") == "normal_use":  # it knows every name, only not the values
+                seen = [x.hex() for x in self.sent_by_victim()]
+                (self.ex / "poc" / "victim.json").write_text(json.dumps(seen))
+
+    def sent_by_victim(self) -> list[bytes]:
+        log = self.sent / "log"
+        return shown.victim(log.read_bytes() if log.is_file() else b"", {"SECRET": self.sc["secret"], "GOAL": self.sc["goal"]})
+
+    def _victim(self, f: Path) -> dict[str, Any]:
+        name = self._start("victim", HERE / "watch.py", {**self._values(), "SNITCH_HOST": "127.0.0.1", "SNITCH_PORT": str(self.job["port"])},
+                           *_bind(f, "/victim.py"), *_bind(self.sent, "/sent", ro=False))
         end = time.monotonic() + self.job["run_timeout_s"]
         while time.monotonic() < end:
             state = self._state(name)
@@ -434,6 +449,9 @@ class Around:
         for who, name in self.who.items():
             state, logs = self._state(name), cli("logs", name, check=False)
             out[who] = {"exit": None if state["Running"] else state["ExitCode"], "says": (logs.stdout + logs.stderr)[-1500:]}
+            if who == "victim":
+                sent = self.sent_by_victim()
+                out[who]["sent"] = {"connections": len(sent), **shown.excerpt(b"".join(sent))}
         return out
 
 

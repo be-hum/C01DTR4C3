@@ -22,7 +22,9 @@ DEFAULTS: dict[str, Any] = {
     },
     "run_script": {"timeout_s": 30, "max_out": 8000},
     "graph": {"N_CHECK": 2, "N_EMU": 2, "N_PROVE": 3, "commit_retries": 2, "summarize_batch": 8,
-              "coverage": True, "open_claims": True},
+              "coverage": True, "open_claims": True,
+              # another agent tries to get what a PoC brought back without the defect (SPEC 11.12)
+              "normal_use": True},
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,
@@ -40,7 +42,7 @@ DEFAULTS: dict[str, Any] = {
     # the room without network where reason tries the target; `fetch`: may it ask for packages from outside
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
             # sh, set_scene and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
-            "poc_calls": 30},
+            "poc_calls": 30, "normal_calls": 15},
     # backend: "docker" (one fixed image for all of the PoC stage, SPEC 11.9) or "bwrap" (the tools of this computer)
     "prove": {"backend": "docker", "boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},
     "state": {"lock_timeout_s": 10},

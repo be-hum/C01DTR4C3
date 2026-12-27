@@ -105,7 +105,7 @@ def setup():
     gdb.events.exited.connect(on_exit)
     gdb.events.new_objfile.connect(on_loaded)
     if J["mode"] == "native":
-        gdb.execute("set disable-randomization on")
+        gdb.execute("set disable-randomization " + ("off" if J.get("aslr") else "on"))
         gdb.execute("set startup-with-shell on")
         gdb.execute("set detach-on-fork off")  # crashes in forked children are caught too
         gdb.execute("set schedule-multiple on")

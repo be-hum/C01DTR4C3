@@ -223,6 +223,15 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
                 "found_in_this_run": found_here(layout, state),
                 "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state),
                 **({"launch_note": f"launch is pinned by a human ({fixed}); yours is ignored"} if fixed else {})}
+    if node == "normal_use":
+        # Nothing about the finding, not even the story: it has to look for ways that need no defect.
+        sc = scene.in_force(layout, state["run_id"], cur["path_id"])
+        poc = read_json(latest_out(layout, state["run_id"], cur["path_id"], "poc_writer"))["body"]
+        assert sc is not None
+        return {"want": scene.want(poc["marker_type"]), "identity": scene.identity(sc), "channel": poc["trigger"]["channel"],
+                "environment": {k: sc[k] for k in ("protected", "launch", "files", "peers", "victim", "lock", "dockerfile") if k in sc},
+                "target": {k: t.get(k) for k in ("product", "version", "arch")},
+                "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state)}
     if node == "recorder":
         return records.recorder_task(layout, state)
     raise ValueError(node)
@@ -237,7 +246,7 @@ def build(layout: Layout, state: dict[str, Any], node: str, k: int, out: Path,
         "agent": AGENT_NAME[node],
         "out": layout.rel(out),
         "task": _task(layout, state, node, cfg, out),
-        "feedback": None if node == "dup_checker" else cur.get("feedback"),  # written for reason, never for a searcher
+        "feedback": None if node in ("dup_checker", "normal_use") else cur.get("feedback"),  # written for reason, never for a searcher
         "prior_notes": prior_notes(layout, state, node),
         "retry_errors": [],
         "envelope": {"schema": f"snitch/{node}/v1", "node": node, "run_id": state["run_id"],

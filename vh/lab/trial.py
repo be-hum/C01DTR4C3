@@ -24,12 +24,17 @@ REGS_CHARS = 3000
 def run(layout: Layout, s: dict[str, Any], n: int, runner: Any = None) -> dict[str, Any]:
     """`n`: number of this try within the attempt. `runner` is for tests."""
     p = s["pending"]
-    errs, _ = _validate(layout, s, "poc_writer", p)
+    errs, _ = _validate(layout, s, p["agent"], p)
     if errs:
         return {"errors": errs, "hint": "vh commit would refuse this file; fix it and try again (this did not use up a call)"}
     cfg = run_config(layout, s["run_id"])
     d = layout.abs(p["dir"]) / f"try{n}"
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
+    if p["agent"] == "normal_use":
+        try:
+            return prove.try_normal(ctx, runner or prove.make_runner(layout.work, cfg))
+        except EnvError as e:
+            return {"result": "unchecked", "env_error": str(e)}
     r = prove.execute(ctx, runner or prove.make_runner(layout.work, cfg), quick=True)
     out = {**r["summary"], "verdict": r["verdict"]}
     regs = _regs(d / "evidence")

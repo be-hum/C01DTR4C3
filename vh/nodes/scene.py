@@ -14,6 +14,8 @@ from __future__ import annotations
 import ast
 import base64
 import binascii
+import hashlib
+import json
 import posixpath
 import re
 from pathlib import Path
@@ -22,7 +24,7 @@ from typing import Any
 from vh import schemas
 from vh.graph.state import Layout
 from vh.jsonio import read_json
-from vh.sandbox import dockerfile
+from vh.sandbox import dockerfile, shown
 from vh.sandbox.base import env_violations
 
 SECRET, GOAL = "{{SECRET}}", "{{GOAL}}"
@@ -139,6 +141,35 @@ def count(layout: Layout, run_id: str, path_id: str, attempt: int) -> int:
     return sum((base / f"a{k}" / "scene.json").is_file() for k in range(1, attempt + 1))
 
 
+def want(marker_type: str) -> str | None:
+    """What a client that only uses normal functions has to try for, before this marker counts."""
+    return {"goal": "values", "mem_read": "address"}.get(marker_type)
+
+
+def in_force(layout: Layout, run_id: str, path_id: str) -> dict[str, Any] | None:
+    """The environment of the latest attempt, for the nodes that come after poc_writer."""
+    base = layout.run_dir(run_id) / path_id / "poc_writer"
+    return find(layout, run_id, path_id, max((int(d.name[1:]) for d in base.glob("a*")), default=0))
+
+
+def identity(sc: dict[str, Any]) -> str:
+    """Two environments with the same identity differ in nothing a client could notice."""
+    def bare(x: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in x.items() if k not in ("built", "story", "conditions", "why")}
+    x = {**bare(sc), **({"peers": [bare(p) for p in sc["peers"]]} if sc.get("peers") else {})}
+    return hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()
+
+
+def compared(layout: Layout, run_id: str, path_id: str, sc: dict[str, Any], want: str) -> Path | None:
+    """The normal-use client written for this environment, if there is one."""
+    for d in sorted((layout.run_dir(run_id) / path_id / "normal_use").glob("a*"), key=lambda d: -int(d.name[1:])):
+        if (d / "out.json").is_file():
+            task = read_json(d / "in.json")["task"]
+            if (task["identity"], task["want"]) == (identity(sc), want):
+                return d / "out.json"
+    return None
+
+
 def images_there(sc: dict[str, Any]) -> bool:
     from vh.sandbox import envimage
 
@@ -171,7 +202,7 @@ def summary(sc: dict[str, Any], launch: dict[str, Any], n: int) -> dict[str, Any
     """What goes with the verdict: a proof holds in this environment and says nothing about others."""
     return {"story": sc["story"], "protected": sc.get("protected"), "conditions": sc["conditions"],
             "launch": {k: launch.get(k) for k in ("argv", "env", "port")},
-            "files": [f["path"] for f in sc.get("files") or []],
+            "files": [f["path"] for f in sc.get("files") or []], "contents": shown.files(sc),
             "peers": [{"port": p.get("port"), "why": p["why"], **({k: p[k] for k in ("dockerfile", "command")} if "dockerfile" in p else {})}
                       for p in sc.get("peers") or []],
             **({"dockerfile": sc["dockerfile"], **{k: sc["built"][k] for k in ("image", "base", "base_id", "user", "uid")}} if "built" in sc else {}),

@@ -19,7 +19,7 @@ NODE_KIND: dict[str, str] = {
     "classify": "code", "ingest": "code", "mark": "code", "enumerate": "code", "coverage": "code",
     "summarize": "llm", "reason": "llm",
     "check": "code", "emulate": "code", "handoff": "code",
-    "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm",
+    "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm", "normal_use": "llm",
     "prove": "code", "recorder": "llm", "gate2": "gate",
 }
 LLM_NODES = tuple(n for n, k in NODE_KIND.items() if k == "llm")
@@ -98,6 +98,11 @@ def _at_its_end(b: Body) -> bool:
     return b.get("effect_shown") is True
 
 
+def _compare(b: Body) -> bool:
+    """The proof will rest on something the attacker brought back: first someone tries to get it without the defect."""
+    return (b.get("_vh") or {}).get("normal_use") == "needed"
+
+
 def _known_here(b: Body) -> bool:
     return bool((b.get("_vh") or {}).get("same_as"))
 
@@ -161,7 +166,9 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
     ("E21", "gate1", "poc_writer", lambda s, b, c: b.get("decision") == "approve", (), "gate1 approved"),
     ("E22", "gate1", "recorder", lambda s, b, c: b.get("decision") == "reject",
      (("set_grade", "gate1_rejected"),), "gate1 rejected"),
-    ("E23", "poc_writer", "prove", _always, (), "poc written"),
+    ("E23", "poc_writer", "prove", lambda s, b, c: not _compare(b), (), "poc written"),
+    ("E90", "poc_writer", "normal_use", lambda s, b, c: _compare(b), (), "poc written, can normal use get the same?"),
+    ("E91", "normal_use", "prove", _always, (), "normal use written, prove runs both"),
     ("E24", "prove", "recorder", lambda s, b, c: b.get("verdict") in PROVED and not _other(b),
      (("set_grade_from_body",),), "confirmed or danger possible"),
     ("E38", "prove", "dup_checker", lambda s, b, c: _other(b), (("set_grade_from_body",), ("note_other",)),
@@ -185,6 +192,10 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
 for _suffix, _node in zip("abcde", ("summarize", "reason", "dup_checker", "poc_writer", "recorder")):
     _ROWS.append((f"E33{_suffix}", _node, "enumerate", lambda s, b, c: b.get("commit_failed") is True,
                   (("record", "error"),), "output invalid after retries"))
+
+
+# Without a comparison the proof still runs, but cannot be `confirmed` (prove.judge).
+_ROWS.append(("E33z", "normal_use", "prove", lambda s, b, c: b.get("commit_failed") is True, (), "no comparison"))
 
 
 def _not_failed(g: Guard) -> Guard:

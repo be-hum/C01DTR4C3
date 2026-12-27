@@ -24,6 +24,8 @@ flowchart TD
     G -->|accept| H["poc-writer<br/>PoC 작성과 시험"]
     G -->|reject| J
     H --> I["prove<br/>샌드박스 증명"]
+    H -->|가져온 값으로 증명할 때| L["normal-use<br/>정상 기능으로 시도"]
+    L --> I
     I -->|실패| H
     I -->|증명 또는 시도 소진| J
     J --> K{{"관문 2: 사람"}}
@@ -32,7 +34,7 @@ flowchart TD
     classDef llm fill:#fde7d3,stroke:#c2703d,color:#222
     classDef code fill:#dcebf7,stroke:#3f77a6,color:#222
     classDef human fill:#e3f1dc,stroke:#5b8f3e,color:#222
-    class B,C,F,H,J llm
+    class B,C,F,H,J,L llm
     class A,D,E,I code
     class G,K human
 ```
@@ -55,6 +57,7 @@ flowchart TD
 | `reason` | 조사와 가설, 재현 스크립트 | Claude Opus 5.6 |
 | `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
 | `poc-writer` | PoC와 비교용 정상 입력 작성 | DeepSeek v4.1 flash |
+| `normal-use` | 결함을 모르는 채 정상 기능만으로 같은 값을 얻어 보기. 얻으면 증명을 인정하지 않음 | Claude Sonnet 5.6 |
 | `recorder` | 결과와 교훈 기록 | DeepSeek v4.1 flash |
 
 사용자가 보는 창(Orchestrator)도 DeepSeek v4.1 flash로 동작합니다. `vh`가 지목한 에이전트를 부르고 결과를 제출할 뿐, 분석이나 판정은 하지 않습니다.
@@ -148,7 +151,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 
 | 판정 | 뜻 |
 |---|---|
-| `confirmed` | 공격자가 실행을 통제할 수 있음을 샌드박스에서 증명함 |
+| `confirmed` | 공격자가 실행을 통제하거나, 지켜지던 값이나 내부 메모리를 빼낼 수 있음을 샌드박스에서 증명함. 무엇을 증명했는지는 관문 2에 나옴 |
 | `danger_possible` | 통제까지는 못 보였지만, 메모리 덮어쓰기처럼 위험한 행동이 가능한 손상을 확인함 |
 | `crash_only` | 죽기는 하지만 통제했다는 증거가 없음 |
 | `same_defect` | 이번 분석의 앞선 경로에서 이미 다룬 버그 |
@@ -171,6 +174,8 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `graph.N_PROVE` | 3 | PoC 시도 횟수 |
 | `prove.backend` | `"docker"` | PoC 단계를 실행할 곳. `"bwrap"`이면 이 컴퓨터에 설치된 도구를 씀 |
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
+| `lab.normal_calls` | 15 | `normal-use`가 실험실을 쓸 수 있는 횟수 |
+| `graph.normal_use` | `true` | 가져온 값으로 증명할 때 정상 사용과 비교할지 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다.
 
@@ -190,7 +195,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 ```
 bin/coldtrace     실행 명령
 AGENTS.md         Orchestrator 규칙
-.claude/agents/   LLM 에이전트 5개
+.claude/agents/   LLM 에이전트 6개
 .claude/hooks/    도구 호출 검사, 관문 답 기록
 .mcp.json         에이전트가 쓰는 Ghidra와 실험실 연결
 vh/graph/         상태, 전이, 관문

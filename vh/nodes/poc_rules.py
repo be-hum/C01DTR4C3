@@ -11,7 +11,8 @@ vh refuses the output, before running anything, unless all of this holds:
 - there is an environment (set_scene). Its launch.env sets no LD_*, SNITCH_*, QEMU_* or GDB* variable. Only LD_LIBRARY_PATH
   may name folders under /target; vh adds runner.attached_libs itself.
 - with pc_control, mem_write or cmd_exec, trigger reads SNITCH_NONCE or SNITCH_PC from the environment by that name.
-- marker_type goal needs an environment that holds GOAL; crash is refused for defects that write memory or run commands.
+- marker_type goal needs an environment that holds GOAL; crash is refused for defects that write memory or run commands;
+  mem_read needs a tcp target on x86_64.
 The code is a standalone Python 3 script (standard library only), run alone in a sandbox with no internet.
 - tcp: vh starts the target, waits for launch.port, then runs the script; connect to env SNITCH_HOST:SNITCH_PORT.
 - stdin: write the bytes to /out/stdin.bin; vh then starts the target with them as stdin.
@@ -40,6 +41,11 @@ def errors(body: dict[str, Any], runner: dict[str, Any], scene: dict[str, Any] |
         errs.append("launch: belongs to the environment (set_scene); leave it out here")
     if mt == "goal" and not scenes.reaches_goal(scene):
         errs.append("marker_type: goal needs GOAL in the environment (set_scene: lock, or {{GOAL}} / SNITCH_GOAL)")
+    if mt == "mem_read":
+        if body["trigger"]["channel"] != "tcp":
+            errs.append("marker_type: mem_read needs a tcp target; with other channels the PoC is over before the target starts")
+        if runner.get("arch") not in (None, "x86_64"):
+            errs.append(f"marker_type: mem_read needs an x86_64 target, where addresses change with every start; this one is {runner['arch']}")
     if mt == "crash" and cwe in MORE_THAN_CRASH:
         errs.append(f"marker_type: {cwe} can do more than end the service; crash is for defects that cannot")
     if body["trigger"]["channel"] != body["benign"]["channel"]:

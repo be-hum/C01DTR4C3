@@ -9,7 +9,7 @@ import re
 import secrets
 from typing import Any
 
-MARKER_TYPES = ("pc_control", "mem_write", "cmd_exec", "goal", "crash")
+MARKER_TYPES = ("pc_control", "mem_write", "cmd_exec", "goal", "mem_read", "crash")
 
 PC_BASE_64 = 0x0000133700000000
 PC_MASK_64 = 0xFFFFFFF0
@@ -74,6 +74,8 @@ def marker_ok(ev: dict[str, Any], marker_type: str, nonce: str, *, bits: int, en
         return any(h.get("value") == want for h in ev.get("mem_hits") or [])
     if marker_type == "goal":
         return (ev.get("loot") or {}).get("got_goal") is True
+    if marker_type == "mem_read":
+        return ((ev.get("loot") or {}).get("address") or {}).get("ok") is True
     if marker_type == "crash":
         return bool(ev.get("crash"))
     raise ValueError(marker_type)
@@ -86,6 +88,8 @@ def marker_any(ev: dict[str, Any], marker_type: str, nonces: list[str], *, bits:
     if marker_type == "goal":  # a normal use that breaks off, or already gives the secret away, is no comparison
         return bool((ev.get("loot") or {}).get("got_secret") or ev.get("crash") or (ev.get("poc") or {}).get("exit") != 0
                     or marker_ok(ev, marker_type, "", bits=bits, endian=endian))
+    if marker_type == "mem_read":
+        return bool(ev.get("crash") or (ev.get("poc") or {}).get("exit") != 0 or marker_ok(ev, marker_type, "", bits=bits, endian=endian))
     return any(marker_ok(ev, marker_type, n, bits=bits, endian=endian) for n in nonces)
 
 
@@ -99,9 +103,39 @@ def controlled(ev: dict[str, Any], marker_type: str, nonce: str, *, bits: int) -
         return any(h.get("by_target") for h in ev.get("mem_hits") or [])
     if marker_type == "goal":
         return bool((ev.get("loot") or {}).get("goal"))  # made up by vh for this execution; the PoC is not told it
+    if marker_type == "mem_read":
+        return True  # that the address is a new one in every execution takes two of them: moved()
     if marker_type == "crash":
         return False  # a crash shows no control, whatever else holds
     raise ValueError(marker_type)
+
+
+ASLR_LOW, READABLE_MAX = 1 << 32, 1 << 32
+
+
+def address(text: bytes, maps: list[list[Any]] | None) -> dict[str, Any]:
+    """Is this an address of the running target that nobody outside can know? Below 4 GB lie fixed programs and the heap next to
+    them, and with more than 4 GB mapped a guess gets likely: neither counts."""
+    try:
+        a = int(text.strip()[:40], 16)
+    except ValueError:
+        return {"value": None, "ok": False}
+    hit = next((m for m in maps or [] if int(m[0]) <= a < int(m[1]) and "r" in m[2]), None)
+    size = sum(int(m[1]) - int(m[0]) for m in maps or [] if "r" in m[2])
+    return {"value": hex(a), "ok": bool(hit) and a >= ASLR_LOW and size <= READABLE_MAX,
+            **({"region": [int(hit[0]), int(hit[1]), hit[3]]} if hit else {})}
+
+
+def moved(runs: list[dict[str, Any]]) -> bool:
+    """The region that each address lies in was somewhere else in the other execution."""
+    at = [((r.get("loot") or {}).get("address") or {}).get("region") for r in runs]
+    return all(at) and all(int(m[0]) != x[0] for i, x in enumerate(at) for k, r in enumerate(runs) if k != i for m in r.get("maps") or [])
+
+
+def by_normal_use(ev: dict[str, Any], marker_type: str) -> bool:
+    """Did the client that only uses normal functions get what the PoC is praised for?"""
+    got = ev.get("loot") or {}
+    return bool((got.get("address") or {}).get("ok") if marker_type == "mem_read" else got.get("got_secret") or got.get("got_goal"))
 
 
 def by_command(ev: dict[str, Any], nonce: str) -> bool:
@@ -172,6 +206,13 @@ Markers (checked by vh on the host, never by the PoC):
 - mem_write: make the target write the nonce's 4 bytes (target byte order) to marker.addr.
 - goal: bring back GOAL, the value the attacker of your scenario is after (set_scene). Write SECRET, as you got it from the
   target, to /out/secret and GOAL to /out/goal. vh compares both with what it planted for this execution.
+  Before `confirmed`, another agent that knows every name in your environment but not your finding tries to get both with the
+  target's normal functions. What it can get proves nothing.
+- mem_read: the target gives away memory that no answer may contain. Write one address of the running target, as you read it from
+  its memory, to /out/address as 0x... (tcp, x86_64). It moves in every execution (ASLR is on for this marker, so no other address
+  is known either), and vh compares it with where the target's memory really is. Addresses below 4 GB do not count: a program
+  linked to a fixed place and its heap lie there, so take one of a library, the stack or a large mapping. For targets where
+  anyone may read any value.
 - crash: the target dies, for defects whose whole effect is that the service is gone. Ends as `crash_only`.
 - benign must use the same launch and must not produce any marker.
 Grades: `confirmed` = marker. `danger_possible` = no marker, but both trigger runs (and not benign) show that a dangerous

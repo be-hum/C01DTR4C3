@@ -31,8 +31,9 @@ STDERR_LINES = 20
 
 # -- judgement (pure) ------------------------------------------------------------------------------------------------
 def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits: int, endian: str,
-          cwe: str | None = None, launch: dict[str, Any] | None = None) -> dict[str, Any]:
-    """SPEC 11.6. Deterministic over the evidence; no clock, no randomness."""
+          cwe: str | None = None, launch: dict[str, Any] | None = None, normal: str | None = None) -> dict[str, Any]:
+    """SPEC 11.6. Deterministic over the evidence; no clock, no randomness. `normal`: what became of the attempt to get the same
+    by normal use (SPEC 11.12): "held", "reached" or "unchecked"; None when it does not matter or does not decide yet."""
     runs = trig + ([ben] if ben else [])
     conds = {"c1": False, "c2": False, "c3": False, "c4": False}
     if any(r.get("launch_error") for r in runs):
@@ -45,13 +46,18 @@ def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits:
     c1 = all(marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian) for r in trig)
     c2 = not marker.marker_any(ben, marker_type, nonces, bits=bits, endian=endian)
     c3 = (c1 and len(set(nonces)) == len(nonces)
-          and all(marker.controlled(r, marker_type, r["nonce"], bits=bits) for r in trig))
+          and all(marker.controlled(r, marker_type, r["nonce"], bits=bits) for r in trig)
+          and (marker_type != "mem_read" or marker.moved(trig)))
     c4 = all((r.get("config_check") or {}).get("inner_sees_marker") is False
              and (r.get("config_check") or {}).get("inner_binds_marker") is False for r in runs)
     conds = {"c1": c1, "c2": c2, "c3": c3, "c4": c4}
-    if c1 and c2 and c3 and c4:
+    if c1 and c2 and c3 and c4 and normal in (None, "held"):
         return {"verdict": "confirmed", "conditions": conds}
+    if c1 and c2 and c3 and c4 and normal == "unchecked":
+        return {"verdict": "danger_possible", "conditions": conds, "danger": ["not_compared"]}
     seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in runs]
+    if normal == "reached":  # what anyone can have is no damage; other damage still counts
+        seen = [None if x == "secret_leaked" else x for x in seen]
     if c4 and all(seen[:-1]) and not seen[-1]:
         return {"verdict": "danger_possible", "conditions": conds, "danger": sorted({str(x) for x in seen[:-1]})}
     if marker_type == "crash" and c1 and c2 and c4:  # all this defect can do; the graph does not ask for another attempt
@@ -145,7 +151,10 @@ def run_summary(i: int, r: Evidence, marker_type: str, bits: int, endian: str) -
     }
     if marker_type == "pc_control":
         out["expected_pc"] = hex(marker.derive_pc(r["nonce"], bits))
-    if r.get("loot"):  # both values are made up for this execution and worthless afterwards
+    if marker_type == "mem_read":
+        out["address"] = (r.get("loot") or {}).get("address")
+        out["poc_says"] = _last_lines((r.get("poc") or {}).get("stdout_tail", ""))
+    elif r.get("loot"):  # both values are made up for this execution and worthless afterwards
         out["planted"] = {k: r["loot"][k] for k in ("secret", "goal")}
         out["got"] = {k: r["loot"][f"got_{k}"] for k in ("secret", "goal")}
         out["poc_says"] = _last_lines((r.get("poc") or {}).get("stdout_tail", ""))
@@ -179,7 +188,7 @@ def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, en
     elif marker_type == "cmd_exec":
         m.update(expected=f"/snitch_marker/{r['nonce']}", files=r.get("marker_files"), commands=r.get("commands"),
                  dir_empty_before=r.get("marker_dir_empty_before"))
-    elif marker_type == "goal":
+    elif marker_type in ("goal", "mem_read"):
         m.update(r.get("loot") or {})
     elif marker_type == "crash":
         m.update(signal=(rec.get("crash") or {}).get("signal"))
@@ -212,6 +221,29 @@ def in_scene(sc: dict[str, Any] | None, launch: dict[str, Any], programs: dict[s
         return launch, {"programs": programs}
     full, launch = scene.filled(sc, launch, marker.new_secret(), "goal-" + marker.new_secret())
     return launch, {"programs": programs, "scene": full}
+
+
+NORMAL_SAYS = {
+    "held": "normal use: an agent that knew the environment but not the finding did not get the same with the ways listed under "
+            "normal_use.tried; other ways may exist",
+    "reached": "normal use: an agent that did not know the finding got the same with normal functions of the target, so what this PoC "
+               "brought back proves nothing in this environment",
+    "unchecked": "normal use: there is no usable comparison with normal use, so `confirmed` is not possible"}
+
+
+def normal_run(run: Any, code: str, mt: str) -> tuple[str, dict[str, Any], Evidence]:
+    """(held | reached | unchecked, summary, evidence) of the client from normal_use. `run` starts one execution."""
+    r = run(code)
+    got = marker.by_normal_use(r, mt)
+    over = r.get("launch_error") or r.get("env_error") or (r.get("poc") or {}).get("timeout") or (r.get("poc") or {}).get("exit") != 0
+    if r.get("crash"):  # that is not normal use, whatever it brought
+        what = "unchecked"
+    else:
+        what = "reached" if got else "unchecked" if over else "held"
+    return what, {"says": _last_lines((r.get("poc") or {}).get("stdout_tail", "")), "exit": (r.get("poc") or {}).get("exit"),
+                  "stderr_tail": _last_lines((r.get("poc") or {}).get("stderr_tail", "")),
+                  "signal": (r.get("crash") or {}).get("signal"),
+                  **{k: r[k] for k in ("launch_error", "env_error") if r.get(k)}}, r
 
 
 # -- node ------------------------------------------------------------------------------------------------------------
@@ -278,19 +310,23 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     other = pw.get("other_defect")
     cwe = (other or ho.get("hypothesis") or {}).get("cwe")
     missed = False
-    plan = ["trigger"] * TRIGGER_RUNS + ["benign"]
-    for i, kind in enumerate(plan, 1):
+
+    def one(kind: str, code: dict[str, Any]) -> Evidence:
         n = marker.new_nonce()
-        nonces.append({"run": i, "kind": kind, "nonce": n,
+        nonces.append({"run": len(nonces) + 1, "kind": kind, "nonce": n,
                        "issued_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
         write_json(ctx.dir / "nonces.json", {"nonces": nonces})  # before the run: an issued nonce is on record
-        code = pw["trigger" if kind == "trigger" else "benign"]
         used, extra = in_scene(sc, launch, programs)
         poc = PocSpec(marker_type=mt, channel=code["channel"], code=code["code"], launch=used, marker_addr=maddr, extra=extra)
         try:
-            r = runner.run(sid, poc, n, kind)
+            return runner.run(sid, poc, n, kind)
         except EnvError as e:
-            r = {"run_kind": kind, "nonce": n, "env_error": str(e), "snapshot_id": sid}
+            return {"run_kind": kind, "nonce": n, "env_error": str(e), "snapshot_id": sid}
+
+    plan = ["trigger"] * TRIGGER_RUNS + ["benign"]
+    for i, kind in enumerate(plan, 1):
+        r = one(kind, pw["trigger" if kind == "trigger" else "benign"])
+        n = r["nonce"]
         write_evidence(ev_dir, i, r, mt, bits, endian)
         if kind == "trigger":
             trig.append(r)
@@ -306,20 +342,58 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
         j = {"verdict": "crash_only" if trig[0].get("crash") else "failed", "conditions": {f"c{i}": False for i in range(1, 5)}}
     else:
         j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch)
+        if sc and scene.want(mt) and ctx.cfg["graph"].get("normal_use") and (j["verdict"] == "confirmed" or j.get("danger") == ["secret_leaked"]):
+            ref = scene.compared(ctx.layout, ctx.run_id, pid, sc, scene.want(mt))
+            normal, seen = "unchecked", {}
+            if ref:
+                nu = read_json(ref)["body"]
+                (ev_dir / "poc" / "normal_use.py").write_text(nu["code"])
+                normal, seen, r = normal_run(lambda c: one("normal_use", {"channel": pw["trigger"]["channel"], "code": c}), nu["code"], mt)
+                write_evidence(ev_dir, len(nonces), r, mt, bits, endian)
+                seen["tried"] = nu["tried"]
+                base["inputs"]["normal_use"] = ctx.layout.rel(ref)
+            if ref or not quick:
+                j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, normal=normal)
+            base["normal_use"] = {"result": normal if ref or not quick else "comes after you hand in", **seen}
     if other:  # the verdict is about that one; the hypothesis keeps what the lab showed for it
         base.update(other_defect=other, hypothesis_grade="crash_only" if (ho.get("repro") or {}).get("reproduced") else "failed")
     runs = [run_summary(i, r, mt, bits, endian) for i, r in enumerate(trig + ([ben] if ben else []), 1)]
+    if sc:  # what code saw of the victim, not what the agent says about it
+        base["environment"]["sent"] = next((r["around"]["victim"]["sent"] for r in trig if "sent" in ((r.get("around") or {}).get("victim") or {})), None)
     warnings = []
+    if mt == "mem_read" and all(marker.marker_ok(r, mt, "", bits=bits, endian=endian) for r in trig) and len(trig) > 1 and not marker.moved(trig):
+        warnings.append("the address was the same place in both runs, so it could have been known without reading it: this does not count")
+    if said := NORMAL_SAYS.get((base.get("normal_use") or {}).get("result", "")):
+        warnings.append(said)
     if ben and ben.get("crash"):
         warnings.append("benign_crashed")
     if mt == "cmd_exec" and any(r["nonce"] in (r.get("marker_files") or []) and not marker.by_command(r, r["nonce"]) for r in trig):
         warnings.append("the marker file was written by the target itself, not by a command it ran: this does not count")
     summary = {"verdict": j["verdict"], "conditions": j["conditions"], "runs": runs, "warnings": warnings, **({"danger": j["danger"]} if "danger" in j else {}),
                "launch_fixed": fixed is not None, "sandbox": runner.describe() if hasattr(runner, "describe") else None,
-               "attached_libs": sorted(libs)}
+               "attached_libs": sorted(libs), **({"normal_use": base["normal_use"]} if "normal_use" in base else {})}
     write_json(ev_dir / "summary.json", summary)
     return {**base, **j, "runs": runs, "nonce_ids": [x["nonce"] for x in nonces], "snapshot_id": sid,
             "benign_crashed": bool(ben and ben.get("crash")), "summary": summary}
+
+
+def try_normal(ctx: Any, runner: Any) -> dict[str, Any]:
+    """One execution of the normal-use agent's draft, for its try_poc."""
+    pid, p = ctx.state["current"]["path_id"], ctx.state["pending"]
+    ho = read_json(bundles.latest_out(ctx.layout, ctx.run_id, pid, "handoff"))["body"]
+    task = read_json(ctx.layout.abs(p["in"]))["task"]
+    sc = scene.in_force(ctx.layout, ctx.run_id, pid)
+    assert sc is not None
+    sid, launch, _ = snapshot(ctx, ho, fixed_launch(ctx.layout, ctx.state["target"]) or sc["launch"], runner, sc)
+    mt = "goal" if task["want"] == "values" else "mem_read"
+
+    def one(code: str) -> Evidence:
+        used, extra = in_scene(sc, launch, program_hashes(ho, ctx.state["target"]))
+        return runner.run(sid, PocSpec(marker_type=mt, channel=task["channel"], code=code, launch=used, extra=extra), marker.new_nonce(), "normal_use")
+
+    what, seen, r = normal_run(one, read_json(ctx.layout.abs(p["out"]))["body"]["code"], mt)
+    loot = r.get("loot") or {}
+    return {"result": what, **seen, "got": {k: loot.get(f"got_{k}") for k in ("secret", "goal")} if mt == "goal" else loot.get("address")}
 
 
 def make_runner(work: Path, cfg: dict[str, Any]) -> ElfUserRunner:

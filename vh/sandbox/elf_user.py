@@ -88,7 +88,7 @@ def _read(p: Path, limit: int = 1 << 20) -> bytes:
         return f.read(limit) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else b""
 
 
-def loot(ex: Path, scene: dict[str, Any], channel: str) -> dict[str, Any]:
+def loot(ex: Path, scene: dict[str, Any], channel: str, maps: list[list[Any]] | None = None) -> dict[str, Any]:
     """What came back of the values planted for this execution. A PoC that talks to the target reports it; otherwise it can
     only show in what the target itself prints, since the PoC is over before the target starts."""
     secret, goal = scene["secret"].encode(), scene["goal"].encode()
@@ -96,7 +96,7 @@ def loot(ex: Path, scene: dict[str, Any], channel: str) -> dict[str, Any]:
         seen_s, seen_g = _read(ex / "out" / "secret"), _read(ex / "out" / "goal")
     else:
         seen_s = seen_g = _read(ex / "result" / "target.out")
-    return {"secret": scene["secret"], "goal": scene["goal"], "got_secret": secret in seen_s, "got_goal": goal in seen_g}
+    return {"secret": scene["secret"], "goal": scene["goal"], "address": marker.address(_read(ex / "out" / "address"), maps), "got_secret": secret in seen_s, "got_goal": goal in seen_g}
 
 
 def own_work(ev: Evidence, scene: dict[str, Any], loaded: list[str]) -> None:
@@ -216,7 +216,7 @@ class ElfUserRunner:
             "ready_delay_s": self.cfg["ready_delay_s"], "boot_timeout_s": self.cfg["boot_timeout_s"],
             "run_timeout_s": self.cfg["run_timeout_s"], "settle_s": self.cfg["settle_s"],
             "bits": target.bits, "endian": target.endian, "watch": poc.marker_addr,
-            "programs": poc.extra.get("programs") or {},
+            "programs": poc.extra.get("programs") or {}, "aslr": poc.marker_type == "mem_read",
             "forbidden_env": list(self.cfg["forbidden_env"]), "forbidden_env_prefix": list(self.cfg["forbidden_env_prefix"]),
             "poc_env": {"SNITCH_NONCE": nonce, "SNITCH_PC": hex(pc), "SNITCH_HOST": "127.0.0.1",
                         "SNITCH_PORT": str(launch.get("port") or ""), "SNITCH_CHANNEL": poc.channel,
@@ -253,7 +253,7 @@ class ElfUserRunner:
             for d in ("poc", "out", "result", "marker"):
                 (ex / d).mkdir()
             (ex / "poc" / "poc.py").write_text(poc.code)
-            job = self.job(target, poc, nonce, tools)
+            job = {**self.job(target, poc, nonce, tools), "kind": run_kind}
             if scene:
                 (ex / "scene.json").write_text(json.dumps(scene))  # for the host side only; nothing mounts it
             (ex / "job.json").write_text(json.dumps(job, sort_keys=True))
@@ -270,7 +270,8 @@ class ElfUserRunner:
             files = sorted(f.name for f in (ex / "marker").iterdir())
             ev = self._evidence(r, run_kind, nonce, snapshot_id, files, gdb_log)
             if scene:
-                ev["loot"] = loot(ex, scene, poc.channel)
+                ev["maps"] = r.get("maps") if poc.marker_type == "mem_read" else None
+                ev["loot"] = loot(ex, scene, poc.channel, ev["maps"])
                 ev["around"] = r.get("around", {})
                 own_work(ev, scene, r.get("loaded") or [])
             return ev
