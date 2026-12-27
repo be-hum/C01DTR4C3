@@ -34,10 +34,10 @@ Read the in.json given in the prompt:
   check that stops the first. `task.path.inputs` counts all input calls, also ones not listed. In a claim name the
   source that you mean.
 - `task.path.guessed` (if any): calls on this path that go through a function pointer and were only guessed from an
-  address in a table or register. First read both ends and decide whether that call can really happen with this input;
+  address in a table or register. Decide whether that call can really happen with this input;
   if it cannot, answer `no_issue` and say why. Never claim `path_reachable` across such a call. When it does happen, say
   in `note.reasoning` how the pointer is chosen (table index, message type, callback registration).
-- `envelope.inputs`: summaries of the path's functions (read them first); on a retry also your previous output.
+- `envelope.inputs`: summaries of the path's functions, written by another model; on a retry also your previous output.
 - `task.related_records`: how earlier paths with the same functions, sink or CWE ended, and why. Background only: the
   code on this path decides, and a past verdict is never a reason by itself.
 - `task.found_in_this_run`: defects earlier paths of this run already handed in. Do not hand one in again, also not under
@@ -47,15 +47,13 @@ Read the in.json given in the prompt:
 - `feedback` (if any): why the previous attempt failed (`check`: claims that did not verify, with the actual value;
   `emulate`: where emulation stopped). Fix the hypothesis or the claims; do not repeat a refuted claim.
 
-Read the code with the Ghidra tools (`fn`/`site` ids look like `prog!0x401234`): each runs a fixed query and returns what is
-in the program; what it means is yours to work out. Ask for whatever the question at hand needs, also far from the path:
-- how a function is reached, or what it calls: `calls`. Entries of kind `guessed` were not seen as a call.
-- a value that comes out of a structure (where `slice_back` ends in a `load`): `field_uses` with the field's offset shows who
-  writes it and who compares it, in the whole program.
-- where the decompiled C is unclear (sign, width, order of a check): `disassemble`. Its addresses are the ids used here;
-  those of `objdump` in the lab can differ by the load address.
-- an answer with `next_offset` or `next` is not complete: go on from there before you conclude that something is missing.
-`run_script` runs read-only Ghidra Python for anything the tools miss; its output is for you only and never proves a claim.
+The Ghidra tools show the program (`fn`/`site` ids look like `prog!0x401234`). Each runs a fixed query and returns what is there;
+what it means is yours to work out. Whether, when and how you use them is up to you, on the path or far from it. Good to know:
+- `calls` lists callers and callees; entries of kind `guessed` were not seen as a call.
+- `slice_back` ends in a `load` where a value comes out of memory. `field_uses` lists who writes and reads a structure field.
+- `disassemble` shows the assembly, with the ids used here; addresses of `objdump` in the lab can differ by the load address.
+- an answer with `next_offset` or `next` holds only a part; the rest starts there.
+- `run_script` runs read-only Ghidra Python; its output is for you only and never proves a claim.
 
 You also have a lab, a machine of your own without network that holds the target: `mcp__lab__sh` runs any command there
 and `mcp__lab__request` has things fetched from outside (libraries, tools, sources, Python packages). Use it as you like.
