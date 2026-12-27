@@ -85,6 +85,17 @@ def _body(layout: Layout, run_id: str, pid: str, node: str) -> dict[str, Any]:
     return b if isinstance(b, dict) else {}
 
 
+def _doubts(layout: Layout, run_id: str, pid: str) -> list[str]:
+    """What the hypothesis stage found suspicious on this path and could not settle, whatever its verdict."""
+    p = _latest(layout, run_id, pid, "reason", "out.json")
+    if p is None or (p.parent / "commit_failed.json").is_file():
+        return []
+    try:
+        return [str(x) for x in (read_json(p).get("note") or {}).get("open_questions") or [] if str(x).strip()]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def _one_line(text: Any, limit: int = 300) -> str:
     t = " ".join(str(text or "").split())
     return t if len(t) <= limit else t[:limit].rstrip() + " …"
@@ -136,6 +147,12 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     brief = [(v, [r["path_id"] for r in results if r["verdict"] == v]) for v in BRIEF]
     if any(ids for _, ids in brief):
         out += ["", "## 나머지 경로", *(f"- {VERDICT[v][0]}(`{v}`): {', '.join(ids)}" for v, ids in brief if ids)]
+    doubts = [(r["path_id"], x) for r in results for x in _doubts(layout, rid, r["path_id"])]
+    if doubts:
+        out += ["", "## 열린 의심", "에이전트가 위험해 보인다고 적었지만 결론을 내지 못한 것입니다. 확인된 버그가 아닙니다."]
+        out += [f"- {pid}: {_one_line(x)}" for pid, x in (doubts if limit is None else doubts[:limit])]
+        if limit is not None and len(doubts) > limit:
+            out.append(f"- 나머지 {len(doubts) - limit}개는 터미널에서 `coldtrace report`로 볼 수 있습니다.")
     cov = s.get("coverage") or {}
     sinks = cov.get("sinks") or {}
     if sinks:

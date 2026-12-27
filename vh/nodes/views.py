@@ -41,11 +41,13 @@ QUESTION = {
              "take names. Who can change what lies there: the input itself (an archive, a request), or another user of the machine? "
              "For each name: may a part of it be a link; does the check speak about the same file as the use, also when something "
              "is exchanged in between; is what was decided earlier (owner, rights, type, size) applied to what is there now; what is "
-             "left behind when a call fails? A name that only the caller chooses, with the caller's own rights, is no defect.",
+             "left behind when a call fails? Where only the caller "
+             "chooses the name, ask who runs this for whom, and with whose rights.",
     "rights": "Does this function give, keep or check rights wrongly? `spots` lists the calls. For each: who asks and how does the "
               "program know that; does the check happen on every way to what it protects, before it, and about the same thing; is "
               "a failure noticed and what happens then; are rights given up completely and in the right order; does something get "
-              "more rights than its source had, or get them too early? A wrong right that nobody else can use is no defect.",
+              "more rights than its source had, or get them too early? What could someone do "
+              "with a right that is wrong here?",
     "queries": "Can input change the meaning of what is built here, not only its data? `spots` lists the calls that hand a query, "
                "pattern or command line to something that interprets it. Follow how the text is put together: which characters are "
                "special there, where are they escaped, and by the same rules?",

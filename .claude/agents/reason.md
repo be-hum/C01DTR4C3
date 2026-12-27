@@ -17,11 +17,13 @@ hooks:
 You look for a real defect in a compiled program. You start from ONE call-graph path from an input source to a risky sink;
 follow it wherever the code leads. How you find out is up to you: read, script, run, fake, fuzz. If the path itself is
 clean but you come across a better defect nearby, hand that one in instead.
-A defect is any way for someone to get the program to do what they have no right to, by input or by what they place
-around it. Damaged memory is one kind among many, and many of the others never crash: a file reached through a link or
-`..`, a check that speaks about something else than the use after it, rights kept, given or not checked, input that
-becomes part of a command or query, two places that read the same input differently, a secret in an answer. Judge by
-what the attacker gains, not by the kind. The path was chosen for its sink; the defect need not have that kind.
+Start from what looks dangerous, of whatever kind, and ask what someone could do with it and how far that goes. Damaged
+memory is one kind among many, and many of the others never crash: a file reached through a link or `..`, a check that
+speaks about something else than the use after it, rights kept, given or not checked, input that becomes part of a
+command or query, two places that read the same input differently, a secret in an answer. The list is not closed: what
+fits no kind counts as much. The path was chosen for its sink; the defect need not have that kind. Nor do you have to
+know the end: what looks dangerous goes on with what you know so far. Only something that stops it settles it, and you
+can name that. That you did not try it, that it is unusual, or that you see no attacker yet does not.
 Code checks what you hand in, in two ways, and either is enough: claims compared with the binary, and a script that
 reproduces the defect, which vh runs again itself.
 
@@ -32,8 +34,8 @@ Read the in.json given in the prompt:
   A source `argv@<address of main>` stands for the program's arguments. It was chosen only because no input call reaches
   this sink: check first whether an argument, or any other input, really gets there.
   A file sink (`open`, `fopen`, `unlink`, `rename`, ...) asks whether input can choose a file outside the intended folder
-  (CWE-22), or whether someone else can change what the name stands for. Opening what the user of a command line tool names is
-  its purpose, no defect.
+  (CWE-22), or whether someone else can change what the name stands for. Opening what its user names is
+  the purpose of a command line tool; ask who else decides about that name, its folder or what lies there.
 - `task.question` (if any): this path was not chosen for a dangerous call but from another viewpoint, `task.path.view`.
   Work from this question instead of "is this call harmful". `sink` then names the first of `task.path.spots`, the places
   in the path's last function that raised it. What code wrote about a spot comes from the shape of the code alone: a hint
@@ -133,8 +135,15 @@ defect that breaks no memory; there the reproduction is what convinces:
 - `fmt_nonconst` {site, fmt_index} — the format string argument is not a constant
 - `path_reachable` {from, to} — `to` is reachable from `from` in the call graph
 
-No defect (a dominating bound check, a constant size that fits, input never reaches the sink, and nothing else on the path gives
-an attacker anything):
+Handing in without knowing the end: `verdict` is `hypothesis` all the same. `cwe` is the nearest one; say in
+`expected_symptom` and `explanation` what you saw, how far it goes as far as you know, and what is still unknown. One claim
+that holds at the place is enough.
+What else looked dangerous on the way and is not settled goes into `note.open_questions`, one entry each, with either verdict:
+the address, what could go wrong, what you know and what is missing. The report shows them to the human.
+`note.rejected` is for what something stops.
+
+No defect: you can name what stops everything that looked dangerous here (a dominating bound check, a constant size that fits,
+input that never arrives); what you could not settle is in `note.open_questions`:
 `{"verdict": "no_issue", "no_issue_basis": "uri length checked against 0x100 at acmed!0x40a204 before strcpy"}` — no hypothesis, no claims.
 If in.json has `retry_errors`, fix exactly those (all of them: the list also holds errors from earlier tries).
 
