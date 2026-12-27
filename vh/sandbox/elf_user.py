@@ -99,6 +99,18 @@ def loot(ex: Path, scene: dict[str, Any], channel: str, maps: list[list[Any]] | 
     return {"secret": scene["secret"], "goal": scene["goal"], "address": marker.address(_read(ex / "out" / "address"), maps), "got_secret": secret in seen_s, "got_goal": goal in seen_g}
 
 
+def exchanged(ex: Path, channel: str, ev: Evidence) -> dict[str, Any]:
+    """Did the client that only uses normal functions really deal with the target? `ok` needs something in both directions. With
+    the channels that are over before the target starts, that is an input it left and a target that ran with it."""
+    if channel != "tcp":
+        gave = [n for n in ("argv.json", "env.json", "input.bin", "stdin.bin") if _read(ex / "out" / n).strip() not in (b"", b"[]", b"{}")]
+        return {"ok": bool(gave) and not ev["launch_error"] and not ev["env_error"], "gave": gave}
+    conns = [tuple(map(int, x.split())) for x in _read(ex / "out" / "talk").splitlines()
+             if len(x.split()) == 2 and all(p.isdigit() for p in x.split())]
+    return {"ok": any(s and r for s, r in conns), "connections": len(conns), "sent": sum(s for s, _ in conns),
+            "received": sum(r for _, r in conns)}
+
+
 def own_work(ev: Evidence, scene: dict[str, Any], loaded: list[str]) -> None:
     """Code that the environment brought along itself must not run under the target: it could leave the marker or give the
     secret away. What the distribution delivered may."""
@@ -252,7 +264,11 @@ class ElfUserRunner:
         try:
             for d in ("poc", "out", "result", "marker"):
                 (ex / d).mkdir()
-            (ex / "poc" / "poc.py").write_text(poc.code)
+            if run_kind == "normal_use" and poc.channel == "tcp":
+                shutil.copyfile(HERE / "talk.py", ex / "poc" / "poc.py")
+                (ex / "poc" / "client.py").write_text(poc.code)
+            else:
+                (ex / "poc" / "poc.py").write_text(poc.code)
             job = {**self.job(target, poc, nonce, tools), "kind": run_kind}
             if scene:
                 (ex / "scene.json").write_text(json.dumps(scene))  # for the host side only; nothing mounts it
@@ -273,6 +289,8 @@ class ElfUserRunner:
                 ev["maps"] = r.get("maps") if poc.marker_type == "mem_read" else None
                 ev["loot"] = loot(ex, scene, poc.channel, ev["maps"])
                 ev["around"] = r.get("around", {})
+                if run_kind == "normal_use":
+                    ev["exchanged"] = exchanged(ex, poc.channel, ev)
                 own_work(ev, scene, r.get("loaded") or [])
             return ev
         finally:

@@ -452,6 +452,8 @@ class Around:
             if who == "victim":
                 sent = self.sent_by_victim()
                 out[who]["sent"] = {"connections": len(sent), **shown.excerpt(b"".join(sent))}
+                if self.job.get("kind") == "scene":
+                    out[who]["literals"] = [shown.literals(x) for x in sent[:20]]
         return out
 
 

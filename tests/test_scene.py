@@ -2,6 +2,7 @@
 the attacker used what leaked. The attacks are written by hand; the same one has to fail on the build with the check."""
 from __future__ import annotations
 
+import ast
 import copy
 import json
 from pathlib import Path
@@ -107,7 +108,7 @@ class Case:
         write_json(d / "in.json", {"task": {"identity": scene.identity(sc), "want": want}})
         write_json(d / "out.json", {"body": {"code": HEAD + code, "tried": [{"feature": "정상 명령", "result": "해 봄"}]}})
 
-    def prove(self, trigger: str, benign: str, marker: str = "goal", normal: str | None = "pass\n") -> dict[str, Any]:
+    def prove(self, trigger: str, benign: str, marker: str = "goal", normal: str | None = "try:\n    ask(b'?\\n')\nexcept OSError:\n    pass\n") -> dict[str, Any]:
         if normal is not None:
             self.normal_use(normal, scene.want(marker) or "")
         poc = {"marker_type": marker, "proves": "hypothesis", "explanation": "", "trigger": {"channel": "tcp", "code": HEAD + trigger},
@@ -247,6 +248,7 @@ def test_what_is_shown_is_what_was_sent():
     a, b = shown.victim(log, values)
     assert a == b"SET \0k {{SECRET}} {{SECRET (part)}}" and b == b"x"
     assert shown.excerpt(a) == {"bytes": len(a), "hidden": 1, "parts": ["SET <00>k {{SECRET}} {{SECRET (part)}}"]}
+    assert ast.literal_eval(shown.literals(a)[0]) == a and "\\x00k" in shown.literals(a)[0]
     far = shown.excerpt(b"a" * 5000 + b"\0key {{SECRET}}")
     assert "<00>key {{SECRET}}" in far["parts"][0] and far["hidden"] == 1
 
@@ -261,6 +263,7 @@ def test_comparison_comes_before_the_proof(tmp_path, cfg, monkeypatch):
     write_json(case.d / "scene.json", notes(story="ECHO overreads", conditions=["overread"]))
     poc = {**body("goal"), "explanation": "overread"}
     write_json(case.d / "out.json", {"body": poc})
+    write_json(case.d / "victim_sent.json", [["b'SET \\x01k {{SECRET}}'"]])
 
     def after(node: str, b: dict[str, Any]) -> str:
         facts = runner._commit_facts(case.layout, case.state, node, {"body": b, "attempt": 1}) or {}
@@ -271,6 +274,7 @@ def test_comparison_comes_before_the_proof(tmp_path, cfg, monkeypatch):
     out = case.layout.node_dir(case.rid, case.pid, "normal_use", 1) / "out.json"
     inj = bundles.build(case.layout, case.state, "normal_use", 1, out, cfg)
     assert "overread" not in json.dumps(inj) and VICTIM == inj["task"]["environment"]["victim"]["code"]
+    assert ast.literal_eval(inj["task"]["victim_sent"][0][0]) == b"SET \x01k {{SECRET}}"
     write_json(out.parent / "in.json", inj)
     assert after("poc_writer", poc) == "normal_use"  # begun, not handed in
     write_json(out, {"body": {}})
@@ -327,18 +331,21 @@ POINTER = 'save("address", hex(int.from_bytes(ask(b"ECHO 136 hi")[128:136], "lit
 @pytest.mark.parametrize("name, attack, kind, normal, verdict, result", [
     ("open_store", TAKE, "goal", NAMED, "failed", "reached"),       # the key was only hidden from LIST
     ("open_store", TAKE, "goal", LISTED, "confirmed", "held"),      # what a careless comparison misses, the human sees below
+    ("open_store", TAKE, "goal", "pass", "danger_possible", "unchecked"),
+    ("open_store", TAKE, "goal", "ask(b'x', 'SNITCH_LOCK_PORT')", "danger_possible", "unchecked"),
     ("open_store", TAKE, "goal", "raise SystemExit(3)", "danger_possible", "unchecked"),
     ("open_store", TAKE, "goal", None, "danger_possible", "unchecked"),
     ("open_store", POINTER, "mem_read", NAMED, "confirmed", "held"),
     ("open_store", POINTER, "mem_read", POINTER, "failed", "reached"),
     ("open_store_fixed", POINTER, "mem_read", NAMED, "failed", None),
-], ids=["by_name", "by_list", "broken", "missing", "address", "address_for_everyone", "address_fixed"])
+], ids=["by_name", "by_list", "nothing", "only_the_lock", "broken", "missing", "address", "address_for_everyone", "address_fixed"])
 @pytest.mark.docker
 @pytest.mark.timeout(300)
 def test_target_that_keeps_nobody_apart(tmp_path, cfg, name, attack, kind, normal, verdict, result):
     case = Case(tmp_path, cfg, name)
     got = case.set(STORE)
     assert got.get("ok"), got
+    assert ast.literal_eval(scene.victim_sent(case.layout, case.rid, case.pid)[0][0]).startswith(b"SET \x01")
     out = case.prove(attack, 'print(ask(b"LIST"))\n', kind, normal)
     assert (out["verdict"], (out.get("normal_use") or {}).get("result")) == (verdict, result), out["summary"]
     lines, warn = explain._proof(verdict, out, {"explanation": "", "launch": None}, {"rejected": ["plain keys: LIST shows them"]})

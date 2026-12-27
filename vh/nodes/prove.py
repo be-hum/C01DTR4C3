@@ -228,7 +228,7 @@ NORMAL_SAYS = {
             "normal_use.tried; other ways may exist",
     "reached": "normal use: an agent that did not know the finding got the same with normal functions of the target, so what this PoC "
                "brought back proves nothing in this environment",
-    "unchecked": "normal use: there is no usable comparison with normal use, so `confirmed` is not possible"}
+    "unchecked": "normal use: there is no usable comparison (none was made, it failed, or it exchanged nothing with the target), so `confirmed` is not possible"}
 
 
 def normal_run(run: Any, code: str, mt: str) -> tuple[str, dict[str, Any], Evidence]:
@@ -239,8 +239,8 @@ def normal_run(run: Any, code: str, mt: str) -> tuple[str, dict[str, Any], Evide
     if r.get("crash"):  # that is not normal use, whatever it brought
         what = "unchecked"
     else:
-        what = "reached" if got else "unchecked" if over else "held"
-    return what, {"says": _last_lines((r.get("poc") or {}).get("stdout_tail", "")), "exit": (r.get("poc") or {}).get("exit"),
+        what = "reached" if got else "unchecked" if over or not (r.get("exchanged") or {}).get("ok") else "held"
+    return what, {"exchanged": r.get("exchanged"), "says": _last_lines((r.get("poc") or {}).get("stdout_tail", "")), "exit": (r.get("poc") or {}).get("exit"),
                   "stderr_tail": _last_lines((r.get("poc") or {}).get("stderr_tail", "")),
                   "signal": (r.get("crash") or {}).get("signal"),
                   **{k: r[k] for k in ("launch_error", "env_error") if r.get(k)}}, r

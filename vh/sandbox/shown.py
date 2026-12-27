@@ -50,15 +50,25 @@ def excerpt(data: bytes) -> dict[str, Any]:
     full, hidden = text(data)
     if len(full) <= START:
         return {"bytes": len(data), "hidden": hidden, "parts": [full]}
+    return {"bytes": len(data), "hidden": hidden,
+            "parts": [*("..." + text(x)[0] + "..." for x in around(data)), full[:START] + "..."]}
+
+
+def around(data: bytes) -> list[bytes]:
     parts, at = [], 0
     while len(parts) < WINDOWS and (k := data.find(b"{{", at)) >= 0:
         end = data.find(b"}}", k)
         if data[k:k + 8] != b"{{SECRET" and data[k:k + 6] != b"{{GOAL" or end < 0:
             at = k + 2
             continue
-        parts.append("..." + text(data[max(0, k - AROUND):end + 2 + AROUND // 4])[0] + "...")
+        parts.append(data[max(0, k - AROUND):end + 2 + AROUND // 4])
         at = end + 2 + AROUND // 4
-    return {"bytes": len(data), "hidden": hidden, "parts": [*parts, full[:START] + "..."]}
+    return parts
+
+
+def literals(data: bytes) -> list[str]:
+    """The same places as Python bytes literals: every byte is visible, and a script can use them as they are."""
+    return [repr(data)] if len(data) <= START else [*map(repr, around(data)), repr(data[:START])]
 
 
 def victim(log: bytes, values: dict[str, str]) -> list[bytes]:

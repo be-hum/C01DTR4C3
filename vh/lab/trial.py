@@ -68,6 +68,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
         return {"ok": False, "build_error": e.info, "next": "correct the Dockerfile and call again; the steps before this one are kept"}
     except EnvError as e:
         return {"ok": False, "env_error": str(e)}
+    names = (r.get("around", {}).get("victim") or {}).pop("literals", [])
     out = {k: r[k] for k in ("launch_error", "env_error", "exit", "still_running", "around") if r.get(k)}
     out["stderr_tail"] = (r.get("stderr_tail") or "").splitlines()[-prove.STDERR_LINES:]
     if r.get("crash"):
@@ -75,6 +76,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
     ok = not any(r.get(k) for k in ("launch_error", "env_error", "crash")) and ("port" not in launch or bool(r.get("still_running")))
     if ok:
         write_json(d / "scene.json", sc)
+        write_json(d / "victim_sent.json", names)
     return {"ok": ok, **out, "next": "the environment is set; write the PoC for it" if ok else
             "the target does not run normally in this environment; it was not kept"}
 

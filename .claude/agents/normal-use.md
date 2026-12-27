@@ -25,8 +25,11 @@ one of those does not answer the question.
 You know everything about the environment except the values, because a name is not a secret:
 - `task.environment`: launch, files, the servers around the target, and the code of the user who hands over the values before you
   come. SECRET and GOAL stand where the values will be. `protected` is the claim.
+- `task.victim_sent`: what that user really sent when the environment was tried out, a list per connection. The entries are Python
+  bytes literals, so bytes that a screen does not show are there too (`\x01`; the JSON file doubles the backslash) and you can use a name exactly as it stands. Long
+  data is cut to the places around the values. Names made up at run time are different in every run: take those from
 - `/poc/victim.json` when your script runs (tcp only): a JSON list with what that user really sent, one hex string per connection,
-  with `{{SECRET}}` and `{{GOAL}}` (or `{{SECRET (part)}}`) in place of the values. Read names there that are made up at run time.
+  with `{{SECRET}}` and `{{GOAL}}` (or `{{SECRET (part)}}`) in place of the values.
 
 Read the in.json given in the prompt and write a script that tries every normal way you know of for this program, one after the
 other, and keeps what it finds. `task.channel_rules` says how it runs:
@@ -38,6 +41,8 @@ Your tools; whether, when and how you use them is your decision:
 - `mcp__lab__try_poc` runs your `out` file in the environment, as vh will afterwards, and says what came back.
 - `mcp__lab__sh` runs any command on a machine of your own that holds the target and its files (dummy values), without network. The
   user's part has not happened there.
+`exchanged` in the result of `try_poc` is what vh counted between your script and the target. A script that exchanged nothing with
+it is no comparison, whatever `tried` says; connect with Python's own `socket` (or a module built on it), since only that is counted.
 `calls_left` in the results is the budget both share.
 
 Write ONE file at in.json `out`:

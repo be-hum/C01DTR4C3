@@ -146,6 +146,13 @@ def want(marker_type: str) -> str | None:
     return {"goal": "values", "mem_read": "address"}.get(marker_type)
 
 
+def victim_sent(layout: Layout, run_id: str, path_id: str) -> list[list[str]]:
+    """What the victim sent when the environment in force was tried out, as Python literals with the values masked."""
+    found = sorted((layout.run_dir(run_id) / path_id / "poc_writer").glob("a*/scene.json"), key=lambda p: int(p.parent.name[1:]))
+    p = found[-1].parent / "victim_sent.json" if found else None
+    return read_json(p) if p and p.is_file() else []
+
+
 def in_force(layout: Layout, run_id: str, path_id: str) -> dict[str, Any] | None:
     """The environment of the latest attempt, for the nodes that come after poc_writer."""
     base = layout.run_dir(run_id) / path_id / "poc_writer"

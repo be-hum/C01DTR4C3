@@ -167,9 +167,12 @@ def _normal_use(nu: dict[str, Any] | None) -> tuple[list[str], list[str]]:
         return [], []
     said = {"held": "시도한 방법으로는 얻지 못했습니다. 다른 정상적인 방법이 없다는 뜻은 아닙니다.",
             "reached": "**정상 사용만으로 얻었습니다.** 그래서 이 증명은 인정하지 않습니다.",
-            "unchecked": "비교하지 못했습니다."}.get(nu["result"], nu["result"])
+            "unchecked": "비교하지 못했습니다. 비교가 없었거나, 실패했거나, 대상과 주고받은 것이 없습니다."}.get(nu["result"], nu["result"])
     out = ["", "### 결함 없이도 얻을 수 있나", "결함을 모르는 별도 에이전트가 정상 기능만으로 같은 것을 얻어 봤습니다. 값을 뺀 환경의 모든 내용과 이름을 알고 있었습니다.",
            "", f"- **결과:** {said}", *(f"- **시도 (에이전트):** {_line(t['feature'], 300)}: {_line(t['result'], 300)}" for t in nu.get("tried") or [])]
+    ex = nu.get("exchanged") or {}
+    if "connections" in ex:
+        out.insert(5, f"- **코드가 센 것:** 대상에 연결 {ex['connections']}번, 보냄 {ex['sent']}바이트, 받음 {ex['received']}바이트")
     if nu.get("says"):
         out += ["", "그 에이전트의 스크립트가 출력한 말:", *_quote("\n".join(nu["says"]), 1500)]
     warn = ["정상 사용과 비교하지 못했으므로, 결함이 없어도 같은 결과가 나올 수 있습니다."] if nu["result"] == "unchecked" else []
