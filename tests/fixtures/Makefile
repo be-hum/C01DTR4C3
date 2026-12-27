@@ -2,7 +2,7 @@
 # the addresses, so update eval/cases/*/case.json afterwards (`pytest -m ghidra` says which ones no longer fit).
 CFLAGS = -O0 -g0 -no-pie -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -Wall
 PAIRS = stack_copy heap_copy cmd_env
-ALL = $(PAIRS) $(PAIRS:%=%_safe) upload null_read copies fields
+ALL = $(PAIRS) $(PAIRS:%=%_safe) upload null_read copies
 
 all: $(ALL:%=bin/%) bin/switch_table
 bin/%_safe: src/%.c src/net.h
@@ -12,3 +12,4 @@ bin/switch_table: src/switch_table.c  # optimized for a jump table, stripped so 
 bin/%: src/%.c src/net.h
 	$(CC) $(CFLAGS) -o $@ $<
 .PHONY: all
+all: bin/fields

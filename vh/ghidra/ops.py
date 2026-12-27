@@ -276,6 +276,15 @@ def classify_varnode(P: Programs, pid: str, high: Any, vn: Any, depth: int = 6) 
     return {"origin": "unknown", "detail": "depth"}
 
 
+def _lookup(name: str) -> Callable[..., Any]:
+    """lookups.py imports this module, so it is loaded on first use."""
+    def op(P: Programs, **args: Any) -> Any:
+        from vh.ghidra import lookups
+
+        return getattr(lookups, name)(P, **args)
+    return op
+
+
 # ---- ops -----------------------------------------------------------------------------------------------------------
 def op_functions(P: Programs, program: str | None = None) -> list[dict[str, Any]]:
     out = []
@@ -1029,15 +1038,6 @@ def op_emulate(P: Programs, fn: str, init: dict[str, Any], max_steps: int = 2000
     from vh.ghidra.emulate_op import emulate
 
     return emulate(P, fn, init, max_steps, timeout_s, max_unstubbed)
-
-
-def _lookup(name: str) -> Callable[..., Any]:
-    """lookups.py imports this module, so it is loaded on first use."""
-    def op(P: Programs, **args: Any) -> Any:
-        from vh.ghidra import lookups
-
-        return getattr(lookups, name)(P, **args)
-    return op
 
 
 OPS: dict[str, Callable[..., Any]] = {
