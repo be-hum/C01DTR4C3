@@ -64,7 +64,7 @@ def run(ctx: Any) -> dict[str, Any]:
         "claims_verified": verified,
         "claims_open": [{**c, "args": args.get(c["id"])} for c in check.get("claims", []) if c.get("result") != "verified"],
         # reason's script and what vh saw when it ran it again on a fresh machine
-        "repro": {"script": (reason.get("repro") or {}).get("script"), **check["repro"]} if check.get("repro") else None,
+        "repro": {**{k: v for k, v in (reason.get("repro") or {}).items() if k != "faked"}, **check["repro"]} if check.get("repro") else None,
         "emulation": {k: emu.get(k) for k in ("result", "why", "observed", "stop", "stubs_hit", "assumed_globals")},
         "grade_hint": cur.get("grade_hint"),
         "runner": {"arch": t["arch"], "mode": mode_for(t["arch"]) if t["format"] == "elf" else None,

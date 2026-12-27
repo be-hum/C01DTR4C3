@@ -96,10 +96,11 @@ def test_plain_crash(c, err):
     assert verdict({"crash": c, "stderr_tail": err}, {"crash": c, "stderr_tail": err}, {}) == "crash_only"
 
 
-def test_file_outside_counts_only_for_path_defects():
+def test_file_outside_does_not_count_for_memory_defects():
     t = [{"marker_files": [n]} for n in N[:2]]
     launch = {"argv": ["/target/upload"], "env": {}}
     assert verdict(t[0], t[1], {}, "cmd_exec", cwe="CWE-22", launch=launch) == "danger_possible"
+    assert verdict(t[0], t[1], {}, "cmd_exec", cwe="CWE-367", launch=launch) == "danger_possible"
     assert verdict(t[0], t[1], {}, "cmd_exec", cwe="CWE-121", launch=launch) == "failed"
     opened = {"argv": ["/target/upload", "/snitch_marker"], "env": {}}  # the launch itself pointed the target there
     assert verdict(t[0], t[1], {}, "cmd_exec", cwe="CWE-22", launch=opened) == "failed"

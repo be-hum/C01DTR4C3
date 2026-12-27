@@ -77,6 +77,14 @@ def _found(hyp: dict[str, Any], cur: dict[str, Any]) -> list[str]:
     return [*out, ""]
 
 
+def _event(e: dict[str, Any]) -> str:
+    if e.get("event") == "changed":
+        return f"입력이 바꾸면 안 되는 것을 프로그램이 바꿈: {e.get('path')} ({e.get('what')})"
+    if e.get("event") == "leaked":
+        return f"vh가 심은 비밀값을 프로그램이 내보냄: {e.get('to') or '?'}"
+    return str(e.get("signal") or "명령 실행")
+
+
 def _sure(ho: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(what code checked, what to look out for)"""
     ok, open_ = ho.get("claims_verified") or [], ho.get("claims_open") or []
@@ -97,7 +105,7 @@ def _sure(ho: dict[str, Any]) -> tuple[list[str], list[str]]:
     if not rep:
         out.append("- **전체 프로그램 재현:** 에이전트가 재현 스크립트를 내지 않았습니다.")
     elif rep.get("reproduced"):
-        seen = sorted({e.get("signal") or "명령 실행" for r in rep.get("runs") or [] for e in r.get("events") or []})
+        seen = sorted({_event(e) for r in rep.get("runs") or [] for e in r.get("events") or []})
         out.append(f"- **전체 프로그램 재현:** 새 환경에서 다시 실행해 재현했습니다({', '.join(seen) or '기록 없음'}). "
                    "정상 입력에서는 일어나지 않았습니다.")
     else:

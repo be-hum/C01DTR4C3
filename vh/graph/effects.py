@@ -178,7 +178,7 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
         q.pop(0)
         s["current"] = _fresh_current(nxt, b["missing"])
     elif name == "set_coverage":
-        s["coverage"] = {k: copy.deepcopy(b[k]) for k in ("functions", "sinks", "paths", "complete") if k in b}
+        s["coverage"] = {k: copy.deepcopy(b[k]) for k in ("functions", "sinks", "views", "paths", "complete") if k in b}
     elif name == "set_missing":
         _cur(s)["missing_summaries"] = list(b["_vh"]["missing"])
     elif name == "record":

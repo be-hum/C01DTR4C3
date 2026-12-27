@@ -16,6 +16,9 @@ from vh.graph.gates import decided, open_gates
 from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
 
+VIEWS = {"write": "크기를 넘겨 쓸 수 있는 반복문과 읽기", "names": "다른 파일로 바뀔 수 있는 이름", "rights": "권한과 인증을 다루는 곳",
+         "queries": "입력이 섞이는 질의문"}  # nodes/views.py
+
 # verdict -> (label, what it means); most important first
 VERDICT = {
     "confirmed": ("증명됨", "공격자가 실행을 통제하거나 노리는 값을 얻는 것까지 샌드박스에서 보였습니다"),
@@ -101,6 +104,17 @@ def _body(layout: Layout, run_id: str, pid: str, node: str) -> dict[str, Any]:
     return b if isinstance(b, dict) else {}
 
 
+def _doubts(layout: Layout, run_id: str, pid: str) -> list[str]:
+    """What the hypothesis stage found suspicious on this path and could not settle, whatever its verdict."""
+    p = _latest(layout, run_id, pid, "reason", "out.json")
+    if p is None or (p.parent / "commit_failed.json").is_file():
+        return []
+    try:
+        return [str(x) for x in (read_json(p).get("note") or {}).get("open_questions") or [] if str(x).strip()]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def _one_line(text: Any, limit: int = 300) -> str:
     t = " ".join(str(text or "").split())
     return t if len(t) <= limit else t[:limit].rstrip() + " …"
@@ -171,11 +185,19 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     if s.get("unopened"):
         out += ["", "## 이름만 나오고 보지 못한 곳", "오케스트레이터가 의심한 곳이지만, 추가 경로 한도 때문에 분석하지 않았습니다.",
                 *(f"- `{u['site']}` ({u['from_path']}에서 언급): \"{_one_line(u['what'])}\"" for u in s["unopened"])]
+    doubts = [(r["path_id"], x) for r in results for x in _doubts(layout, rid, r["path_id"])]
+    if doubts:
+        out += ["", "## 열린 의심", "에이전트가 위험해 보인다고 적었지만 결론을 내지 못한 것입니다. 확인된 버그가 아닙니다."]
+        out += [f"- {pid}: {_one_line(x)}" for pid, x in (doubts if limit is None else doubts[:limit])]
+        if limit is not None and len(doubts) > limit:
+            out.append(f"- 나머지 {len(doubts) - limit}개는 터미널에서 `coldtrace report`로 볼 수 있습니다.")
     cov = s.get("coverage") or {}
     sinks = cov.get("sinks") or {}
     if sinks:
         out += ["", "## 검사 범위", f"- 위험한 호출 {sinks.get('total', '?')}개 중 {sinks.get('examined', '?')}개를 검사했습니다."
                 f" 안전하다고 증명되어 미리 뺀 {sinks.get('proved_safe', '?')}개는 여기에 들어 있지 않습니다."]
+        out += [f"- {VIEWS.get(name, name)} {v['total']}곳 중 {v['examined']}곳을 검사했습니다."
+                for name, v in (cov.get("views") or {}).items()]
         if not cov.get("complete"):
             out.append(f"- 보지 못한 곳과 이유: `{layout.rel(layout.run_dir(rid) / 'coverage.json')}`")
     return "\n".join(out)

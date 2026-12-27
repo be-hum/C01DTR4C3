@@ -149,7 +149,7 @@ def v_arg_from_source(a: dict, cx: Ctx) -> dict:
         return _bad({"source": a["source"]}, "no such source call")
     work = deque([(a["site"], a["arg_index"], 0)])
     seen: set[tuple[str, int]] = set()
-    incomplete, reached = False, []
+    incomplete, rewritten, reached = False, False, []
     while work:
         site, idx, depth = work.popleft()
         if (site, idx) in seen:
@@ -157,6 +157,7 @@ def v_arg_from_source(a: dict, cx: Ctx) -> dict:
         seen.add((site, idx))
         sl = cx.op("slice_back", site=site, arg_index=idx)
         incomplete |= not sl["complete"]
+        rewritten |= any(n["def"] == "INDIRECT" for n in sl.get("nodes", []))
         for r in sl["reaches"]:
             key = ("call_ret", r.get("site")) if r["kind"] == "call_ret" else \
                   ("stack_local", r["fn"], r.get("offset")) if r["kind"] == "stack_local" else \
@@ -184,6 +185,9 @@ def v_arg_from_source(a: dict, cx: Ctx) -> dict:
     if lost:
         return _unk(f"source not reached, but the slice ends where data cannot be followed further ({'; '.join(lost[:5])}): "
                     "this neither proves nor refutes the flow")
+    if rewritten:  # the slice sees the value from before that call, often just the constant the variable started with
+        return _unk("source not reached, but a call on the way may have changed the value through a pointer: this neither proves "
+                    "nor refutes the flow")
     return _bad({"reached": reached[:20]}, f"{a['source']} does not reach the argument")
 
 

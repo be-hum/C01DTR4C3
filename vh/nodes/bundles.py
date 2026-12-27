@@ -17,6 +17,7 @@ from vh.jsonio import read_json, sha256_file
 from vh.kb import records, select, store
 from vh.nodes import dup_rules, scene
 from vh.nodes.poc_rules import channel_rules
+from vh.nodes.views import QUESTION
 
 IN_SCHEMA = "snitch/in/v1"
 
@@ -214,7 +215,7 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
     runs = (rep or {}).get("runs") or [{}]
     return {"hypothesis": ho.get("hypothesis") or {},  # its explanation tells who attacks, how and under which conditions
             "claims_verified": ho.get("claims_verified") or [], "claims_open": ho.get("claims_open") or [],
-            "repro": {**{k: rep.get(k) for k in ("reproduced", "script", "faked")}, "events": runs[0].get("events")} if rep else None}
+            "repro": {**{k: rep.get(k) for k in ("reproduced", "setup", "guarded", "script", "faked") if k in rep}, "events": runs[0].get("events")} if rep else None}
 
 
 def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any], out: Path) -> dict[str, Any]:
@@ -223,8 +224,10 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
     if node == "summarize":
         return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
     if node == "reason":
+        question = QUESTION.get(cur["path"].get("view"))
         prev = latest_out(layout, state["run_id"], cur["path_id"], "reason") if cur.get("only") else None
-        return {"path": cur["path"], "related_records": select.related(layout, state),
+        return {"path": cur["path"], **({"question": question} if question else {}),
+                "related_records": select.related(layout, state),
                 "found_in_this_run": found_here(layout, state),
                 **({"only": cur["only"], "previous": layout.rel(prev)} if prev else {})}
     if node == "dup_checker":

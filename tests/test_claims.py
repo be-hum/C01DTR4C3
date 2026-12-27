@@ -28,10 +28,10 @@ def verdict(kind: str, args: dict[str, Any], **ops: Any) -> str:
     return got["claims"][0]["result"]
 
 
-def flow(reaches: list[dict[str, Any]], complete: bool = True) -> str:
+def flow(reaches: list[dict[str, Any]], complete: bool = True, through: str = "COPY") -> str:
     return verdict("arg_from_source", {"site": COPY, "arg_index": 1, "source": f"recv@{READ}"},
                    callsite_args=[{"index": 1, "origin": "stack_local", "offset": -64}],
-                   slice_back={"reaches": reaches, "complete": complete})
+                   slice_back={"reaches": reaches, "complete": complete, "nodes": [{"fn": F, "def": through}]})
 
 
 def test_flow_from_the_source():
@@ -48,6 +48,11 @@ def test_flow_that_cannot_be_followed_stays_open(end):
 
 def test_flow_cut_by_a_limit_stays_open():
     assert flow([{"kind": "const", "fn": F, "value": "0x10"}], complete=False) == "unverifiable"
+
+
+def test_flow_through_a_variable_another_call_may_have_changed_stays_open():
+    """The slice sees the constant the variable started with, not what the call put there through a pointer."""
+    assert flow([{"kind": "const", "fn": F, "value": "0x0"}], through="INDIRECT") == "unverifiable"
 
 
 def test_bound_check():

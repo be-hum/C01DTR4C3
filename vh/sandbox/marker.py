@@ -169,7 +169,9 @@ HEAP = re.compile(r"^(?:free\(\): |malloc\(\): |realloc\(\): |munmap_chunk\(\): 
                   r"double free or corruption)", re.MULTILINE)
 X86_WRITES = re.compile(r"^(?:rep[a-z]* )?(?:mov|vmov|stos|add|sub|and|or|xor|inc|dec|xchg|set|not|neg|xadd|cmpxchg)")
 ARM_WRITES = re.compile(r"^(?:st[rmp]|vst|sw\b|sh\b|sb\b|sd\b)")
-FILE_CWE = {"CWE-22", "CWE-23", "CWE-36", "CWE-59", "CWE-73", "CWE-434"}
+# defects that end in a write past the memory, a format or a command: what the emulation can see (nodes/emulate.py)
+WRITE_CWE = {f"CWE-{n}" for n in (77, 78, 88, 119, 120, 121, 122, 123, 124, 129, 130, 131, 134, 170, 190, 191, 193, 680, 787, 788, 805,
+                                  806, 823)}
 
 
 def _writes(insn: str) -> bool:
@@ -200,7 +202,7 @@ def danger(ev: dict[str, Any], nonce: str, *, cwe: str | None = None, launch: di
             stack = next((m for m in maps if sp is not None and int(m[0]) <= sp < int(m[1])), None)
             if stack and not 0 <= int(stack[0]) - fault < STACK_GAP:  # else the stack simply ran out
                 return "write_to_bad_address"
-    if cwe in FILE_CWE and nonce in (ev.get("marker_files") or []) and not _opens_marker_dir(launch or {}):
+    if cwe and cwe not in WRITE_CWE and nonce in (ev.get("marker_files") or []) and not _opens_marker_dir(launch or {}):
         return "file_written_outside"
     if (ev.get("loot") or {}).get("got_secret"):
         return "secret_leaked"

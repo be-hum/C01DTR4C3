@@ -159,6 +159,20 @@ def test_list_grouped_by_target_and_filterable(tmp_path: Path, capsys):
     assert "curl 7.88" in filtered and "3." in filtered and "uftpd" not in filtered
 
 
+def test_report_keeps_what_was_left_open(tmp_path: Path, capsys):
+    """A path without a finding may still have met something dangerous that nobody settled."""
+    layout = Layout(tmp_path)
+    run = "r20261226140000-cccccc"
+    paths = [{"path_id": "p0001", "verdict": "no_issue"}, {"path_id": "p0002", "verdict": "no_issue"}]
+    _make_run(layout, run, status="done", node="END", results=paths, current_pid=None)
+    for pid, doubts in (("p0001", ["x!0x10: the file is opened by name again after the check; not tried"]), ("p0002", [])):
+        write_json(layout.run_dir(run) / pid / "reason" / "a1" / "out.json",
+                   {"body": {"verdict": "no_issue"}, "note": {"reasoning": "", "rejected": ["x!0x20: bounded"], "open_questions": doubts}})
+    assert front.show(layout, "uftpd") == 0
+    out = capsys.readouterr().out
+    assert "## 열린 의심" in out and "p0001: x!0x10" in out and "x!0x20" not in out
+
+
 def test_report_and_status_by_target_and_ambiguity(tmp_path: Path, capsys):
     layout = Layout(tmp_path)
     _make_run(
