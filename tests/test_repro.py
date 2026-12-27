@@ -36,15 +36,14 @@ def test_target_never_started():
     assert observe('10 execve("/usr/bin/bash", ["bash"], ["A=1"]) = 0\n', T, MARK)["target_started"] is False
 
 
-def test_preload_is_seen():
-    log = f'10 execve("{T}", ["{T}"], ["LD_PRELOAD=/tmp/x.so"]) = 0\n'
-    assert observe(log, T, MARK)["preload"] is True
-
-
-def test_low_process_numbers_are_padded():
-    """strace fills process numbers below 10000 up to five columns: soon after a boot nothing was recognised."""
-    log = START.replace("10 ", "10    ").replace("11 execve", "11    execve")
-    assert "\n11    execve" in log
+def test_short_process_numbers_are_padded():
+    """strace writes them five wide; every fresh machine starts with such numbers."""
+    log = START.replace("10 execve", "10    execve").replace("10 fork", "10    fork").replace("11 execve", "11    execve")
     log += "11    --- SIGSEGV {si_signo=SIGSEGV, si_code=SEGV_MAPERR, si_addr=0x41} ---\n11    +++ killed by SIGSEGV +++\n"
     seen = observe(log, T, MARK)
     assert seen["target_started"] and [e["event"] for e in seen["events"]] == ["crash"]
+
+
+def test_preload_is_seen():
+    log = f'10 execve("{T}", ["{T}"], ["LD_PRELOAD=/tmp/x.so"]) = 0\n'
+    assert observe(log, T, MARK)["preload"] is True
