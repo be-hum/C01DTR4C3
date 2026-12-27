@@ -317,10 +317,49 @@ class Edge:
 | E32 | gate2 → enumerate | 사람 거절 | `discard_kb_pending`, `record_result(<최종 등급>)` — Q-02 |
 | E33 | {summarize, reason, dup_checker, poc_writer, recorder} → enumerate | `commit_failed == true` | `record_result(error)` — Q-04 (노드마다 한 행: E33a~E33e) |
 | E34 | enumerate → coverage | 큐 빔 AND `graph.coverage` | — |
-| E35 | coverage → END | 항상 | `set_coverage`, `finish(done)` |
+| E35 | coverage → END | E70, E84가 아님 | `set_coverage`, `finish(done)` |
 | E38 | prove → dup_checker | `verdict ∈ {confirmed, danger_possible}` AND `other_defect` 있음 (이때 E24는 거짓) | `set_grade_from_body`, `note_other` |
 | E39 | dup_checker → recorder | 현재 경로가 다른 버그로 증명됨 (이때 E19, E20은 거짓). 등급은 그대로 둔다 | — |
 | E40 | reason → enumerate | 이 run의 앞선 경로가 이미 다룬 버그(`defect_site`와 `cwe`가 같음; 이때 E11은 거짓) | `record_result(same_defect)` |
+| E41 | reason → steer | `verdict == no_issue` AND `graph.steer` (이때 E10은 거짓) | `stage` |
+| E42 | reason → handoff | E40의 조건 AND 다시 묻기 전 가설이 있음(`kept`; 이때 E40은 거짓) | `restore` |
+| E43 | check → steer | E36의 조건 AND `graph.steer` (이때 E36은 거짓) | `note_check`, `grade_hint`, `stage` |
+| E44 | check → handoff | E14의 조건 AND `kept` 있음 (이때 E14는 거짓) | `restore` |
+| E45 | emulate → steer | E15 또는 E37의 조건 AND `graph.steer` (이때 둘 다 거짓) | `grade_hint`, `stage` |
+| E46 | emulate → handoff | E17의 조건 AND `kept` 있음 (이때 E17은 거짓) | `restore` |
+| E47 | steer → reason | `choice == ask` | `follow_up`, `ask` |
+| E48 | steer → handoff | 다시 묻지 않음 AND 가설 | `follow_up`, `choose` |
+| E49 | steer → enumerate | 다시 묻지 않음 AND `no_issue` AND `kept` 없음 | `follow_up`, `record_result(no_issue)` |
+| E50 | steer → handoff | 다시 묻지 않음 AND `no_issue` AND `kept`가 재현됨 | `follow_up`, `restore` |
+| E51 | steer → enumerate | 다시 묻지 않음 AND `no_issue` AND `kept`가 재현 안 됨 | `follow_up`, `record_result(withdrawn)` |
+| E33f | reason → handoff | `commit_failed == true` AND `kept` 있음 (이때 E33b는 거짓) | `restore` |
+
+`graph.stages`가 켜지면(7.6) 아래 행이 더해지고, 횟수로 정하던 E13, E14, E16, E17, E24, E25, E26, E27, E31, E44, E46은 거짓이 된다. `증명 있음`은 `current.proof`가 있다는 뜻이다(증명을 판단한 뒤 되돌린 경로).
+
+| ID | from → to | guard | effect |
+|---|---|---|---|
+| E52 | check → steer | E36의 앞 조건 AND 재현 안 됨 | `note_check`, `refuted(check)`, `stage` |
+| E53 | emulate → steer | `no_trigger` AND 재현 안 됨 | `refuted(emulate)`, `stage` |
+| E54 | prove → steer | `other_defect`로 증명된 것이 아님 | `stage(proof)` |
+| E55 | recorder → steer | 항상 | `stage(notes)` |
+| E57 | reason → recorder | E40의 조건 AND `kept` 없음 AND 증명 있음 (이때 E40은 거짓) | `restore_proof` |
+| E47 | steer → reason | `choice ∈ {ask, fix_repro}`, 또는 `deeper` AND 가설 단계 | `follow_up`, `ask` |
+| E60 | steer → handoff | `go_on` AND 탈락한 가설 AND `kept` 있음 | `follow_up`, `restore` |
+| E61 | steer → enumerate | `go_on` AND 탈락한 가설 AND `kept`도 증명도 없음 | `follow_up`, `record_result(rejected)` |
+| E62 | steer → recorder | `go_on` AND 증명 있음 AND 새 가설이 탈락했거나 거둬들여짐 | `follow_up`, `restore_proof` |
+| E63 | steer → summarize | `choice == summary` | `follow_up`, `ask` |
+| E64 | steer → recorder | `go_on` AND 증명 단계 | `follow_up`, `settle` |
+| E65 | steer → poc_writer | `choice ∈ {redo, deeper}` AND 증명 단계 | `follow_up`, `redo` |
+| E66 | steer → gate2 | `go_on` AND 기록 단계 | `noted` |
+| E67 | steer → recorder | `redo` AND 기록 단계 | `redo` |
+| E70 | coverage → survey | 보지 못한 위험 호출이나 한도 때문에 열지 못한 곳이 있음 AND 처음 AND `only_sink` 없음 (이때 E35는 거짓) | `set_coverage` |
+| E71, E72 | survey → enumerate, END | 추가한 경로가 있음, 없음(기다리는 후보도 없음) | `survey` (`finish(done)`) |
+| E80, E81 | gate1, gate2 → enumerate | 아직 답이 없음(`wait`, runner만 쓴다) | `set_aside` |
+| E82, E83 | enumerate → gate1, gate2 | 기다리던 후보에 사람이 답함 | `take_up` |
+| E84, E85 | coverage, survey → enumerate | 끝낼 수 있지만 답을 기다리는 후보가 있음 (이때 E35, E72는 거짓) | `set_coverage`, `survey` |
+| E86 | enumerate → order | 큐를 방금 만들었고 경로가 둘 이상 AND `N_FIRST > 0` AND `only_sink` 없음 (이때 E06, E07은 거짓) | `take_queue` |
+| E87 | order → enumerate | 항상 | `order` |
+| E33g~j | reason·poc_writer → recorder, summarize → reason, recorder → gate2 | `commit_failed == true` AND 되돌리기 전 결과가 있음 | 그 결과가 남는다 |
 
 **버그와 판정을 맞추기 (2026-12-24, 사용자 승인)**: uftpd에서 PORT 넘침 가설의 PoC가 경로 탈출로 실행을 통제했는데 PORT 넘침이 `confirmed`로 기록됐다.
 - poc_writer는 `proves`(`hypothesis` | `other`)를 반드시 적고, `other`면 `other_defect {cwe, defect_site, summary, explanation}`를 적는다. LLM의 신고이므로 거짓이거나 빠뜨리면 코드가 알 수 없다. 관문 2가 PoC 설명을 보여 준다.
@@ -368,7 +407,7 @@ loop:
 출력(한 줄 JSON, stdout):
 ```json
 {"run":"r...","action":"call_agent","agent":"reason","in":"runs/.../in.json","out":"runs/.../out.json","then":"vh commit reason"}
-{"run":"r...","action":"await_gate","gate":"gate1","review":"runs/.../p0006/gate1/review.md","answer":"type `accept` or `reject` ...","human_cmd":"cd <저장소> && .venv/bin/vh gate approve gate1 --run r..."}
+{"run":"r...","action":"await_gate","gate":"gate1","review":"runs/.../p0006/gate1/review.md","answer":"type `accept` or `reject` ...","human_cmd":"cd <저장소> && .venv/bin/vh gate approve gate1 --run r... --path p0006", "waiting":[...]}
 {"run":"r...","action":"ask_user","question":"...","options":[...]}
 {"run":"r...","action":"end","summary":{"paths":42,"no_issue":30,"rejected":9,"confirmed":1,"crash_only":1,"duplicate":1}}
 {"run":"r...","action":"error","node":"prove","error":"..."}
@@ -377,6 +416,62 @@ loop:
 ### 7.5 replay (`vh replay --run ID`)
 - 각 노드의 저장된 봉투(`runs/<id>/<path_id>/<node>/a<k>/out.json`)를 history 순서대로 다시 먹이며 **전이 표만** 다시 평가한다. 노드를 재실행하지 않는다.
 - 재생한 `(from, to, edge)` 수열이 저장된 history와 같으면 `ok`, 다르면 첫 불일치 지점을 출력한다. 시각 필드는 비교에서 뺀다.
+
+### 7.6 Orchestrator의 판단 (`steer`, `survey`, 사용자 요청 2026-12-27)
+사용자: "가설이 불분명하다 같은 판단을 오케스트레이터가 해주어야 존재의의가 생긴다", "코드 규칙에 맞추는 것보단 Orchestrator가 각 단계별 목적에 맞는 결과 값을 받았는지 못받았는지에 따라 단계를 이전시키는 방안은 어때", "각 단계가 실패하지 않았는지 실패한 이유가 무엇인지 파악하는걸 오케스트레이터가 해주는 방식".
+
+전에는 코드가 실패 여부만 보고 정해진 횟수만큼 같은 단계를 되풀이했다. 원인이 그 단계 밖에 있으면 되풀이해도 같은 실패가 나온다(pppd는 설정 파일이 없어 시작하지 못하는 PoC에 38분을 썼다). 그래서 코드는 **무슨 일이 있었는지**를 정하고, Orchestrator는 **왜 그랬는지와 어디로 돌아갈지**를 정한다.
+
+- **언제**: 가설(통과, 탈락, `no_issue`), 증명, 기록이 나올 때마다. 요약은 따로 판단하지 않는다. 요약의 부족함은 가설에 써 봐야 드러나므로 가설과 함께 본다. 코드 분석은 같은 입력에 같은 결과를 내므로 다시 하지 않고, 실행이 끝날 때 한 번(`survey`) 보지 못한 위험 호출 가운데 볼 곳을 추가한다.
+- **판단의 내용**: `finding`(`fulfilled` 목적을 이룸 | `wrong` 결과가 틀림 | `incomplete` 모자람 | `not_tested` 시험이 성립하지 않음), `cause`, 근거 ID. `not_tested`를 따로 둔 이유: 대상이 시작되지 않은 시험은 결함이 있다는 증거도 없다는 증거도 아니다. 원인은 `results[].cause`와 `kb/records`에 근거 글과 함께 남고, 관문, 보고서, recorder가 본다. 코드가 탈락시킨 가설과 실패한 증명에는 `fulfilled`를 쓸 수 없다.
+- **보는 것** (`vh/nodes/steer.py`): 기록뿐이다. 주장별 대조와 실제 값, 재현 스크립트와 **각 실행이 출력한 글**, 에뮬레이션이 멈춘 곳, 증명의 실행별 사실, 메모의 의문에 ID를 붙여 `evidence`로 준다. 출력까지 주는 이유: 2026-12-27 재시험에서 코드는 "대상이 시작되지 않았다"고 했지만 출력에는 대상이 죽은 기록이 있었고, 판단하는 쪽은 그 출력을 받지 못해 원인을 짚을 수 없었다. `ghidra_log.jsonl`이 있으면 reason이 열지 않은 함수를 `not_opened`로 준다.
+- **고를 수 있는 것**: 그때 가능한 이동만 `task.moves`에 결과와 함께 적어 준다.
+
+| 단계 | `go_on` | 되돌리기 |
+|---|---|---|
+| 가설 | 통과했으면 관문 1 쪽으로, 탈락했으면 `rejected` | `fix_repro` 재현 스크립트만, `ask` 가설부터, `summary` 지목한 함수의 요약부터 |
+| `no_issue` | 확정 | `ask`, `summary` |
+| 증명 | 가장 많은 것을 보인 증명으로 확정 | `redo` PoC만, `ask` 가설부터(대조, 관문 1을 다시 지난다) |
+| 기록 | 관문 2 | `redo` 기록만 |
+
+- **코드에 남는 것**: 형식, 바이너리 대조, 재현과 증명의 판정, 두 관문, 도구 접근, 한도. 탈락했고 재현되지 않은 가설을 증명으로 보내는 전이, 통과한 가설을 버리는 전이, 판정을 바꾸는 전이는 없다. 답이 끝내 형식에 맞지 않으면 `go_on`으로 본다.
+- **`fix_repro`**: reason이 `{"repro": ...}`만 내면 코드가 앞 결과의 가설과 주장을 그대로 붙인다. 대조와 에뮬레이션은 다시 돈다.
+- **한도**: 되돌리기는 경로마다 모두 합쳐 `N_RETURN`번, 그 안에서 `N_ASK`(가설과 요약), `N_FIX`, `N_PROVE`(가설 하나의 PoC 시도), `N_NOTE`. 추가 경로는 경로마다 `N_FOLLOW_UP`개, run 전체에서 순위 큐의 `EXTRA_SHARE`까지, `survey`에서 `N_SURVEY`개이고, 추가된 경로는 다시 경로를 추가하지 못하며 `survey`는 run마다 한 번이다. 그래서 run은 반드시 끝난다.
+- **잃지 않기**: 다시 묻기 전 가설은 `kept`에, 판단한 증명은 `proof`에 둔다. 새 결과가 탈락, 형식 오류, 철회, 중복, 관문 거절로 끝나거나 덜 보여 주면 이전 것이 남는다. 어느 출력이 결과의 근거인지는 `current.basis`와 `results[].basis`가 가리키고, handoff, 관문, 기록, 보고서, `vh eval`은 마지막 출력이 아니라 그것을 쓴다. 증명이 없고 재현도 안 된 가설을 reason이 거둬들이면 `withdrawn`으로 끝나 보고서의 "확인할 경로"에 남는다.
+- **추가된 경로**: `path.focus {from_path, site, what}`가 붙는다. 그 호출로 끝나는 경로가 큐에 있으면 앞으로 옮기고 한도에 넣지 않는다(어차피 볼 경로다).
+- **추가 경로와 순위 큐**: 추가 경로를 모두 앞에 놓으면 후보 30개가 120개로 늘 수 있고 순위 큐가 밀린다. 그래서 둘이 한 개씩 번갈아 나온다. run 전체의 추가 경로는 순위 큐의 `EXTRA_SHARE`(4분의 1, 최소 `N_FOLLOW_UP`개)까지다. 25%는 측정값이 아니라 비용을 묶는 값이다. 넘친 곳은 state의 `unopened`에 남아 `survey`에서 Orchestrator가 다시 보고 고르며, 그래도 남은 것은 보고서에 적힌다.
+- **`survey`의 경로**: `survey`가 지목한 곳은 한도 없이 경로를 다시 찾고, 없으면 그 함수만 `source: unknown`으로 넣는다. 원인이 다른 결함이 같은 호출에서 터질 수 있으므로, 추가된 경로는 자기를 부른 경로와 위치와 종류가 같아도 `same_defect`로 끝내지 않는다.
+- **모델**: 창 전체를 Opus 5.6으로 띄운다. 판단만 따로 떼면 판단하는 쪽이 메인이 아니라 또 하나의 서브에이전트가 된다. 판단이 틀려도 앞선 결과가 남으므로 위험은 비용이다.
+- **이전 run**: 설정에 `graph.stages`나 `graph.steer`가 없으면 그때의 규칙으로 이어지고 replay된다.
+- **확인한 것과 못 한 것**: 전이와 기록은 모델 답을 손으로 쓴 시험으로 확인했다(`tests/test_steer.py`). 실제 모델은 이전 판(가설 판단만)으로 한 번 돌았다. 단계별 판단의 품질은 아직 실제 모델로 확인하지 못했다.
+
+---
+
+### 7.7 답을 기다리는 후보 (`defer_gates`, 사용자 요청 2026-12-27)
+전에는 관문 하나가 run 전체를 멈췄다. 후보마다 두 번 멈추므로 사람이 자리를 비우면 남은 후보가 분석되지 않는다. 관문은 그 후보에 대한 결정이지 다른 후보에 대한 것이 아니므로, 답이 없는 후보만 옆에 두고 다음 경로를 분석한다.
+
+- **옆에 두기**: 관문에 도착하면 `review.md`를 쓰고, 답이 없으면 `current`와 관문 정보를 state의 `waiting`으로 옮긴다. `vh next`의 `notice`가 이것을 한 번 알린다.
+- **답하기**: 언제든 된다. `accept p0003`, `reject p0004 이유`, `accept p0003 p0005`, 또는 한 줄에 하나씩. 후보가 하나뿐이면 경로 없이 `accept`만 써도 된다. 여럿인데 경로가 없거나 하나라도 틀리면 아무것도 기록하지 않는다. 터미널에서는 `vh gate ... --path`.
+- **이어 가기**: 보던 경로가 끝나면 새 경로보다 먼저 답받은 후보를 잇는다. 관문 2가 관문 1보다 먼저다(곧 끝난다). 경로 중간에 끼어들지 않는 이유: 상태의 `current`는 하나이고, 하던 단계를 버리게 된다.
+- **멈추기와 끝내기**: 큐가 비면 coverage와 `survey`까지 마친 뒤 `await_gate`로 멈추고 후보를 모두 보여 준다. 설명은 후보마다 한 번만 전문으로 나오고, 새 창에서는 다시 나온다. `waiting`이 비지 않으면 END로 가는 전이가 없다. 상태는 파일에 있으므로 창을 닫아도 이어진다.
+- **건너뛰지 않기**: `wait`는 승인도 거절도 아니며, 관문을 지나는 전이(E21, E22, E28, E32)는 여전히 사람의 `decision.json`이 있어야 한다. 답은 보여 준 review의 sha256에 묶인다. 다르면 답을 버리고 review를 다시 써서 다시 묻는다.
+- **중복**: 기다리는 후보의 결함도 `found_in_this_run`에 들어가므로 다른 경로가 다시 내지 않는다.
+- **이전 run**: 설정에 `graph.defer_gates`가 없으면 관문마다 멈춘다.
+
+### 7.8 가장 위협적인 것부터 (`attacker`, `deeper`, `order`, 사용자 요청 2026-12-27)
+사용자: "가장 크리티컬한 취약점을 빠르게 찾아서 제보하는 것이 보다 가치있지 않을까? 다른 가설들은 후순위로 미뤄도 되잖아", "결국 공격자가 얻어낼 수 있는 결과까지를 보일 수 있어야 PoC로써 의미가 있지", "한도를 두고 볼 것이 아니라, 그냥 위험해 보인다 - 뭘 할 수 있지? - 여기까지 문제가 되네? 이 루트가 맞다고 생각해".
+
+전에는 대기 목록이 도착한 순서였고 보고서는 판정 순서였다. 판정은 무엇이 재현됐는지를 말할 뿐 공격자가 무엇을 얻는지는 말하지 않는다. 그래서 크래시가 나지 않는 결함(권한, 링크, 유출)은 결과가 커도 아래로 내려갔다.
+
+- **`attacker`**: Orchestrator는 가설과 증명을 판단할 때마다 공격자가 얻는 결과(`gains`, `what`), 조건(`needs`, `conditions`), 근거의 확실함(`firm`), 실제로 본 것(`reached`), 더 가지 못하는 이유(`stop`)를 적는다. 한 번 붙이고 끝나는 이름표가 아니라 단계마다 새로 쓴다. 가설과 증명의 판(`kept`, `proof`)과 함께 움직이고 `results[].attacker`에 남는다.
+- **순서** (`vh/graph/gain.py`): `gains`(`code` > `rights` > `change` > `read` > `unclear` > `stop` > `none`), 다음 `needs`, 다음 `firm`. 재현 여부는 결과와 조건이 같은 후보 사이에서만 순서를 가른다. 아직 적히지 않은 후보는 `unclear`로 보아 중단뿐인 결함보다 위에 둔다. 대기 목록, 관문 설명, 답받은 후보를 잇는 순서(관문 2 먼저는 그대로), 보고서가 이 순서를 쓴다. 보고서에서는 반대 증거가 있는 결과(증명 실패, 탈락, 철회, 거절, 중복)가 그 뒤에 온다. 순서는 아무것도 숨기지 않는다.
+- **바로 보여 주기**: `code`나 `rights`이고 결함에 근거가 있는 후보, `change`나 `read`이고 결과까지 확인된 후보는 `notice`에 전문을 싣는다. 나머지는 한 줄로 알린다.
+- **`deeper`**: 효과가 보이면 그 효과로 무엇을 할 수 있는지 같은 경로에서 이어 묻는다. 증명 뒤에는 PoC 단계로, vh가 재현한 가설은 가설 단계로 간다. 한 번의 시도 안에서 어디까지 가 볼지는 poc-writer가, 다음 시도를 할지는 Orchestrator만 정한다. 더 해 볼 것이 있고(`stop.by = not_yet`) 한도도 남았으면 증명 단계를 `go_on`으로 끝낼 수 없다.
+- **비용 한도**: `deeper`도 `N_RETURN`, `N_PROVE`, `N_ASK` 안에서 센다. 한도 때문에 끝나면 `attacker.cost_stop`이 남고, 관문과 보고서가 "여기까지가 피해의 끝이라는 뜻이 아니다"라고 적는다.
+- **`order`**: 큐를 만든 직후 한 번, Orchestrator가 프로그램의 import와 문자열, 전체 큐를 보고 먼저 볼 경로를 `N_FIRST`개까지 고른다. 코드는 그것을 앞으로 옮길 뿐이고 나머지는 원래 순서로 남는다. 상한은 추측이 틀렸을 때 순위 큐가 밀리는 정도를 묶는다.
+- **코드가 확인하는 것**: vh가 효과를 본 적이 없으면 `firm = shown`을 거절하고, 결과가 확인되지 않았으면 `stop.by = end`를 거절한다. `gains`가 옳은지는 코드가 알 수 없으므로 보고서에 오케스트레이터의 판단이라고 적는다. 판정은 바뀌지 않는다.
+- **이전 run**: 설정에 `N_FIRST`가 없으면 `order`가 없다. `attacker`가 없는 결과도 읽고 replay한다.
+- **확인하지 못한 것**: 실제 모델이 고른 순서와 `attacker`의 품질, `deeper`가 더 큰 결과에 이르는 비율.
 
 ---
 
@@ -625,17 +720,17 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 
 ### 10.4 모델 배정과 라우팅 (D-17, 사용자 지시 2026-12-21)
 
-원칙: **깊은 추론이 필요한 노드만 Claude(reason은 Opus 5.6, effort high. dup_checker는 검색 때문에 Claude)**, 나머지는 **OpenCode Go의 DeepSeek v4.1 flash**.
+원칙: **깊은 추론이 필요한 노드만 Claude(Orchestrator는 Opus 5.6, reason은 Sonnet 5.6, effort high. dup_checker는 검색 때문에 Claude)**, 나머지는 **OpenCode Go의 DeepSeek v4.1 flash**.
 
 | 주체 | 모델 (`model:`) | effort | 이유 |
 |---|---|---|---|
-| reason | `claude-opus-5-6` (사용자 지시 2026-12-23, 처음엔 `claude-sonnet-5-5`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 파이프라인에서 유일하게 판단이 결과를 좌우하는 노드 |
+| reason | `claude-sonnet-5-6` (사용자 지시 2026-12-27: Orchestrator를 Opus로 높이고 가설을 낮춘다. 그 전에는 `claude-opus-5-6`) | high | 호출 그래프를 따라 가설을 세우고 검증 가능한 주장으로 쪼개는, 판단이 결과를 좌우하는 노드. 빈틈은 Orchestrator가 되묻는다(7.6) |
 | summarize | `deepseek-v4.1-flash` | — | 디컴파일 결과를 사실 위주로 옮겨 적기. 취약 판단 금지 |
 | poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
 | normal_use | `claude-sonnet-5-6` | — | 대상의 정상 기능을 폭넓게 알아야 한다. 빠뜨리면 잘못된 `confirmed`가 남으므로 PoC를 쓴 모델과 다른 모델을 쓴다 |
 | dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
 | recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
-| Orchestrator(메인 세션) | `deepseek-v4.1-flash` | — | `vh next` → 에이전트 호출 → `vh commit` 반복뿐. `.claude/settings.local.json`의 `model`로 지정. Agent 도구 호출이 불안정하면 `claude-sonnet-5-5`로 올리는 것을 보고하고 묻는다 |
+| Orchestrator(메인 세션) | `claude-opus-5-6` (사용자 지시 2026-12-27, 그 전에는 `deepseek-v4.1-flash`) | — | `vh next` → 에이전트 호출 → `vh commit` 반복과 `decide`의 판단(7.6). `COLDTRACE_ORCHESTRATOR_MODEL`로 바꾼다 |
 
 **라우팅 구조** (이전 프로젝트 `~/projects/snitch`의 ADR 0019와 `infra/model_router.py`를 가져온다):
 - Claude Code는 서브에이전트마다 엔드포인트를 다르게 줄 수 없다(frontmatter에 base URL 칸이 없음). 그래서 세션 전체의 `ANTHROPIC_BASE_URL`을 로컬 라우터(`http://127.0.0.1:8787`)로 두고, 라우터가 **요청의 `model` 이름**으로 업스트림을 고른다.
@@ -657,7 +752,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 
 **M6 실측 (2026-12-23, 실제 세션)**: f3를 두 번 돌려 두 번째 run에서 summarize 생략(E07)과 관련 기록 주입(같은 함수, `no_issue`, 점수 7)을 확인. f1은 두 번째부터 E07, dup_checker `distinct`(같은 함수 이름·결함 유형의 공개 데모를 찾아 제품·길이 필드 차이로 구별). f4 `not_found`(질의 4건 모두 실제 검색). f2는 reason이 envelope 칸을 `envelope` 아래에 넣거나 텍스트 값을 hex로 쓰지 않아 두 경로 모두 `error` → 지침 예시·오류 문구·오류 누적으로 고쳤고, 재실행(`r20261223041306-0c40a1`)은 재시도 없이 gate1까지 도달.
 
-**D-19 Orchestrator 세션 분리 (M2)**: 라우터 주소와 Orchestrator 모델은 `.claude/orchestrator.settings.json`에만 두고 `bin/coldtrace`(→ `claude --settings … --model deepseek-v4.1-flash`)로 띄운 세션에만 적용한다. 같은 저장소에서 여는 개발 세션은 영향을 받지 않는다. 실행 스크립트는 라우터를 확인(`--ensure`, 포트 8788)하고 `COLDTRACE_MCP_TOKEN`을 내보낸다. MCP 토큰은 서비스를 다시 띄워도 바뀌지 않는다.
+**D-19 Orchestrator 세션 분리 (M2)**: 라우터 주소와 Orchestrator 모델은 `.claude/orchestrator.settings.json`에만 두고 `bin/coldtrace`(→ `claude --settings … --model claude-opus-5-6`)로 띄운 세션에만 적용한다. 같은 저장소에서 여는 개발 세션은 영향을 받지 않는다. 실행 스크립트는 라우터를 확인(`--ensure`, 포트 8788)하고 `COLDTRACE_MCP_TOKEN`을 내보낸다. MCP 토큰은 서비스를 다시 띄워도 바뀌지 않는다.
 
 **M2 실측 (2026-12-21, Claude Code 2.1.353)**:
 - Claude가 아닌 모델 이름(`deepseek-v4.1-flash`)이 요청에 그대로 실려 OpenCode로 간다(`unrecognized_model` 경고만).
@@ -781,7 +876,7 @@ else:                                                -> failed
 - **poc_writer의 호출 상한**: 시도마다 `sh`, `set_scene`, `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
 - **기본 도구 `/tools`** (2026-12-24): valgrind(크래시가 없어도 힙 오류를 보고)와 gef. 컴퓨터마다 한 번 `infra/lab_fetch.py tools work/_lab_tools`로 받는다. 있을 때만 `sh` 설명에 나온다. Docker에서 도는 poc_writer의 실험실에는 없다: valgrind는 함께 받은 libc 기호와 맞는 libc에서만 돌고, 이미지의 libc는 날짜가 고정되어 다르다. 쓸지는 LLM이 정하고, 판정은 읽지 않는다.
-- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
+- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. strace는 짧은 프로세스 번호를 빈칸으로 다섯 자리까지 채우므로 그 빈칸을 모두 건너뛰고 읽는다(2026-12-27까지는 하나만 건너뛰어, 번호가 작은 컴퓨터에서는 대상이 시작되지 않았다고 잘못 보았다). 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
 - **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
 - 실험실에서 그냥 본 것은 어떤 전이, 검증기, 판정도 읽지 않는다. 기록: 시도 폴더의 `lab_log.jsonl`.
 - **prove에 붙는 라이브러리** (`vh/lab/attach.py`): 대상의 DT_NEEDED를 따라가며, 시스템에 없고 배포판 공식 패키지(`pkgs/debs`)에 있으며 아키텍처가 같은 것만 코드가 고른다. handoff의 `runner.attached_libs`에 이름·경로·sha256을 적어 관문 1에서 보이고, prove가 해시를 다시 확인해 `/target/.attached`에 넣고 `LD_LIBRARY_PATH`에 더한다. 그 뒤 poc_writer가 받은 것도 같은 기준으로 고르고 prove 요약에 이름을 남긴다. LLM이 만들었거나 다른 곳에서 받은 파일은 들어가지 못하므로 조건 4가 유지된다. 펌웨어는 자기 라이브러리를 쓰므로 해당 없다. prove의 샌드박스에도 같은 기본 `/etc`가 읽기 전용으로 있다.
@@ -891,7 +986,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 |---|---|
 | 1 관문 명령 | Bash 명령을 셸 토큰으로 파싱해 `vh gate`가 어디든(파이프·`;`·`$( )`·`sh -c` 안 포함) 나타나면 차단. 별개로 `vh gate approve|reject`는 **TTY가 아니면 거부**하고, 확인 문자열(`<run_id>/<path_id>`)을 직접 입력받는다 (D-14). |
 | 2 Write 범위 | 서브에이전트의 Write/Edit/NotebookEdit 대상 = `state.pending.out`과 **정확히 같은 경로**만 허용. 나머지(kb/, vh/, .claude/, state.json 포함) 전부 차단 |
-| 3 Orchestrator 제한 | 메인 세션: Bash는 `vh `로 시작하는 단일 명령만(관문 제외), `mcp__ghidra__*` 차단, Read는 `runs/**`의 json/md와 `AGENTS.md`만, bwrap/qemu/gdb 등 실행 차단 |
+| 3 Orchestrator 제한 | 메인 세션: Bash는 `vh `로 시작하는 단일 명령만(관문 제외), `mcp__ghidra__*` 차단, Read는 `runs/**`의 json/md와 `AGENTS.md`만, Write는 기다리는 `decide`의 `out`만, bwrap/qemu/gdb 등 실행 차단 |
 | 4 지시 외 호출 | Agent(Task) 도구 호출의 `subagent_type`이 `state.pending.agent`와 같고 `status == awaiting_agent`일 때만 허용 |
 | 5 poc_writer Bash | 서브에이전트의 Bash는 전부 차단(지§6.4). reason과 poc_writer가 명령을 실행할 곳은 실험실의 `mcp__lab__sh`뿐이다(11.8) |
 | (M5) 1·3 구현 방식 | 금지어 찾기가 아니라 **허용 목록**: 메인의 Bash는 `vh <gate 아닌 하위 명령> <평범한 인자>` 한 줄과 정확히 맞을 때만 통과(따옴표·치환·리다이렉션·구분자 문자가 있으면 전부 거부). 목록에 없는 도구도 거부 |
@@ -905,7 +1000,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 ### 13.3 관문
 - `vh next`가 관문에서 `runs/<id>/<path_id>/<gate>/review.md`(사람이 볼 요약)와 그 sha256을 기록한다.
 - **설명 (2026-12-24, 사용자 지시)**: review.md의 앞부분은 무엇을 찾았는지 한국어로 설명하는 글이고(`vh/graph/explain.py`), `vh next`의 `explain`에도 같은 글이 들어간다. Orchestrator는 이것을 고치지 않고 보여 준다. 코드가 저장된 결과로 만들며, 버그 설명(`hypothesis.explanation`)과 교훈 설명(recorder의 `explanation`)만 LLM이 쓴 글을 인용으로 넣는다. 맞지 않는 주장, 꾸민 부분, 버그가 아니라 정상 기능으로 만들었을 수 있는 표식은 "주의해서 볼 점"에 코드가 적는다.
-- `vh gate approve gate1 --run R [--note]`: TTY 확인 → `decision.json {decision, note, review_sha256, at, user=getpass.getuser()}` 작성.
+- `vh gate approve gate1 --run R [--path P] [--note]`: TTY 확인 → `decision.json {decision, note, review_sha256, at, user=getpass.getuser()}` 작성.
 - `vh next`는 `decision.json`의 `review_sha256`이 현재 review.md와 같을 때만 전이한다(본 것과 승인한 것이 같아야 함 — 이전 프로젝트 인사이트 9).
 - **세션 안에서 결정 (사용자 요청 2026-12-23)**: ColdTrace 세션의 입력창에 `accept` 또는 `reject`(`승인`, `거절`도 됨, 뒤에 이유를 붙일 수 있음)만 입력하면 `UserPromptSubmit` 훅이 활성 run의 대기 중인 관문에 `decision.json`을 쓴다(`vh/graph/gates.py`). 입력 전체가 그 형식일 때만 결정으로 본다. 대기 중인 관문이 없거나 이미 결정했으면 거부하고 이유를 보여 준다. 사람만 연다는 원칙은 그대로다: 이 이벤트는 백그라운드 에이전트의 완료 보고나 다른 세션의 메시지에도 발생하고 출처 칸이 없지만, 그런 글은 틀에 싸여 온다(에이전트가 `accept`라고만 답한 경우를 실측: `<task-notification>…`). 그래서 앞뒤에 아무것도 없는 입력만 인정한다. 다른 세션의 메시지는 실측하지 않았다. 메인 세션의 도구 허용 목록에는 프롬프트를 예약하거나 보내는 도구가 없다.
 - 다른 방법: 별도 터미널의 `vh gate`. Claude Code의 `!` 접두는 TTY가 없을 수 있으므로 쓰지 않는 것으로 안내.
@@ -932,7 +1027,7 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 - (2026-12-23) 다른 LLM 도구도 읽는 표준 이름 `AGENTS.md`를 쓴다. Claude Code는 `CLAUDE.md`가 없을 때 이 파일을 읽으므로, 이 폴더나 상위 폴더에 `CLAUDE.md`나 `CLAUDE.local.md`를 만들지 않는다.
 - 너는 Orchestrator다. 반복: `vh next` → `call_agent`면 그 에이전트를 `in/out` 경로로 호출 → `vh commit <agent>` → 다시 `vh next`. `await_gate`면 멈추고 `explain`의 글을 그대로 보여 준다. `end`면 멈추고 `explain`을 그대로, `ask_user`·`error`면 출력 JSON을 그대로 보여 준다.
 - (M5, 2026-12-23 수정) 순서: `bin/coldtrace <바이너리>` 하나로 `vh run`, 세션 기동, 루프 시작까지 한다. 인자 없이 켜면 현재 run을 이어가고, 끝난 run뿐이면 빈 창으로 열려 사용자가 바이너리 경로를 말할 때까지 기다린다(`vh run`은 세션 안에서 돈다. Ghidra 서비스는 같은 포트·토큰으로 다시 뜨고 상태가 없어 MCP 연결이 유지된다). Claude Code는 시작할 때 한 번만 MCP에 연결하므로, 실행 스크립트가 `vh next`(코드 노드만 실행)와 `vh ghidra start`로 서비스를 먼저 띄운다. 이 순서가 아니면 reason이 Ghidra 없이 요약만 보고 가설을 쓴다(M5 실측).
-- 바이너리·산출물 내용을 읽고 판단하지 않는다. 결과를 요약하거나 해석하지 않는다.
+- `decide`에서만 기록을 읽고 판단한다(7.6). 바이너리는 읽지 않고, 결과를 요약하거나 해석하지 않는다.
 - (불변 원칙 한 줄 요약 9개)
 
 ### 14.2 명령
@@ -973,6 +1068,14 @@ N_EMU = 2
 N_PROVE = 3
 normal_use = true
 results_only = true       # 실행 통제와 메모리 쓰기만으로는 confirmed가 아니다 (11.6)
+steer = true
+stages = true
+N_RETURN = 4
+N_ASK = 2
+N_FIX = 2
+N_NOTE = 1
+N_FOLLOW_UP = 3
+N_SURVEY = 3
 commit_retries = 2
 
 [enumerate]

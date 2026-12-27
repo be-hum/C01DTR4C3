@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from vh.graph import gain
+
 CHANNEL = {"tcp": "네트워크(TCP)로 보낸 데이터", "file": "파일", "argv": "실행 인자", "env": "환경 변수", "stdin": "표준 입력"}
 EMULATION = {"local_trigger": "이 함수만 실행했을 때 실제로 터졌습니다.",
              "no_trigger": "이 함수만 실행했을 때는 터지지 않았습니다.",
@@ -104,6 +106,53 @@ def _sure(ho: dict[str, Any]) -> tuple[list[str], list[str]]:
         warn.append(f"재현에 실제와 다르게 꾸민 부분이 있습니다: {_line(f)}")
     if rep and rep.get("reproduced"):
         warn.append("에이전트가 적지 않은 조작이 더 있을 수 있습니다. 아래 자료의 재현 스크립트를 확인해 주세요.")
+    return [*out, ""], warn
+
+
+RESTORED = {"withdrawn": "다시 묻자 가설 단계가 거둬들였지만, vh가 재현한 적이 있어 재현된 가설로 진행했습니다.",
+            "check": "다시 물은 뒤의 가설은 주장이 맞지 않아, 대조를 통과했던 이전 가설로 진행했습니다.",
+            "emulate": "다시 물은 뒤의 가설은 실행에서 터지지 않아, 대조를 통과했던 이전 가설로 진행했습니다.",
+            "known": "다시 묻자 이미 다룬 버그를 내서, 이전 가설로 진행했습니다.",
+            "error": "다시 물은 뒤의 답이 형식에 맞지 않아, 이전 가설로 진행했습니다.",
+            "refuted": "다시 물은 뒤의 가설은 코드 확인에서 탈락해, 통과했던 이전 가설로 진행했습니다.",
+            "proof_weaker": "마지막 PoC보다 앞선 PoC가 더 많은 것을 보여서, 앞선 PoC의 결과를 씁니다.",
+            "proof_no_better": "증명 뒤 가설 단계로 돌아갔지만 더 나은 가설이 나오지 않아, 처음 증명의 결과를 씁니다.",
+            "proof_known": "증명 뒤 가설 단계로 돌아갔더니 이미 다룬 버그가 나와서, 처음 증명의 결과를 씁니다.",
+            "proof_error": "증명 뒤 다시 한 단계의 답이 형식에 맞지 않아, 앞선 증명의 결과를 씁니다.",
+            "proof_duplicate": "증명 뒤 바뀐 가설은 이미 공개된 버그라서, 처음 증명의 결과를 씁니다.",
+            "proof_gate1_rejected": "증명 뒤 바뀐 가설은 관문 1에서 거절하셔서, 처음 증명의 결과를 씁니다.",
+            "not_reproduced": "다시 물은 뒤의 가설은 재현되지 않아, 재현됐던 이전 가설로 진행했습니다."}
+
+
+STAGE = {"hypothesis": "가설", "no_issue": "문제 없음이라는 결론", "proof": "PoC", "notes": "남길 교훈"}
+FINDING = {"fulfilled": "목적을 이뤘음", "wrong": "결과가 틀렸음", "incomplete": "결과가 모자람",
+           "not_tested": "시험이 성립하지 않아 버그가 있는지 없는지 말해 주지 않음"}
+MOVE = {"go_on": "이 단계를 마침", "ask": "가설 단계에 다시 물음", "fix_repro": "재현 스크립트만 다시 만듦",
+        "summary": "함수 요약부터 다시 함", "redo": "이 단계를 다시 함",
+        "deeper": "보인 효과로 무엇까지 할 수 있는지 더 파고듦"}
+
+
+def cause_line(cause: dict[str, Any], limit: int = 800) -> str:
+    return f"{FINDING.get(cause['finding'], cause['finding'])}. 원인: {_line(cause['cause'], limit)}"
+
+
+def _judged(steer: dict[str, Any] | None, cur: dict[str, Any], gate: str) -> tuple[list[str], list[str]]:
+    ds = (steer or {}).get("decisions") or []
+    if gate == "gate2":  # the human has seen the earlier ones at gate 1
+        first = next((i for i, d in enumerate(ds) if d["stage"] == "proof"), None)
+        ds = ds[first:] if first is not None else [d for d in ds if d["stage"] == "notes"]
+    if not ds:
+        return [], []
+    out = ["## 오케스트레이터의 판단"]
+    for d in ds:
+        out.append(f"- **{STAGE[d['stage']]} → {MOVE[d['choice']]}:** {_line(d.get('question') or d['why'], 800)}"
+                   + (f" (이유: {_line(d['why'], 500)})" if d.get("question") else ""))
+        if d.get("cause"):
+            out.append(f"  - {cause_line(d)} (근거: {', '.join(d['evidence'][:8])})")
+        out += [f"- **새 경로로 추가:** `{f['site']}` {_line(f['what'], 300)}" for f in d.get("follow_up") or []]
+    warn = [RESTORED[cur["restored"]]] if cur.get("restored") else []
+    if (steer or {}).get("withdrawal"):
+        warn.append(f"가설 단계가 거둬들인 이유: {_line((steer or {})['withdrawal'], 800)}")
     return [*out, ""], warn
 
 
@@ -287,15 +336,58 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None,
     return [*out, "", *env], warn
 
 
+def reach(rated: dict[str, Any] | None, limit: int = 600) -> list[str]:
+    """What the attacker ends up with, how far that was shown and what stopped it: the Orchestrator's words, except the cost stop."""
+    if not rated:
+        return [f"- {gain.label(None)}"]
+    stop = rated["stop"]
+    end = {"end": "끝까지 확인함", "obstacle": "막는 것", "not_yet": "더 해 볼 것"}[stop["by"]]
+    return [f"- **공격자가 얻는 것:** {gain.label(rated)}. {_line(rated['what'], limit)}", f"- **필요한 조건:** {_line(rated['conditions'], limit)}",
+            f"- **지금까지 보인 것:** {_line(rated['reached'], limit)}", f"- **{end}:** {_line(stop['what'], limit)}",
+            *(["- **비용 한도 때문에 여기서 멈췄습니다.** 여기까지가 피해의 끝이라는 뜻이 아닙니다."] if rated.get("cost_stop") else [])]
+
+
+GATE = {"gate1": "관문 1 (증명해 볼까요?)", "gate2": "관문 2 (기억에 남길까요?)"}
+
+
+SEEN = {True: "vh가 재현함", False: "vh의 재현 없음"}
+
+
+def _waits(w: dict[str, Any]) -> str:
+    what = f"{w.get('cwe') or '?'}, `{w.get('defect_site') or '?'}`" + (f", 증명 결과 `{w['grade']}`" if w.get("grade") else "")
+    return f"- **{w['path_id']}** {GATE[w['gate']]}: {gain.label(w.get('attacker'))}. {what}, {SEEN[bool(w.get('reproduced'))]}" + (" (답을 받았습니다. 지금 보는 경로가 끝나면 이어 갑니다)" if w.get("decided") else "")
+
+
+def waiting_list(waits: list[dict[str, Any]], shown: list[str] | None = None) -> str:
+    """`shown`: the claims whose explanation follows this list."""
+    out = [f"## 답을 기다리는 후보 {len(waits)}개", "공격자가 얻는 결과가 큰 것부터입니다. 결과는 오케스트레이터의 판단이고, 재현이 없다는 이유로 뒤로 밀지 않습니다.", *map(_waits, waits), "",
+           f"한 개씩 `accept {waits[0]['path_id']}` 또는 `reject {waits[0]['path_id']} 이유`로, 여러 개는 한 줄에 하나씩 또는 "
+           "`accept p0001 p0002`처럼 답하시면 됩니다."]
+    rest = [w["path_id"] for w in waits if shown is not None and w["path_id"] not in shown]
+    if shown is None or rest:
+        out.append("설명은 터미널에서 " + ", ".join(f"`coldtrace report --path {p}`" for p in (rest or [w["path_id"] for w in waits])[:12]) + "로 볼 수 있습니다.")
+    return "\n".join(out)
+
+
+def set_aside(waits: list[dict[str, Any]], new: list[str], explained: bool = False) -> str:
+    return "\n".join(["답이 필요한 후보가 생겼습니다. 기다리는 동안 다음 후보를 계속 분석합니다.", *(_waits(w) for w in waits if w["path_id"] in new),
+                      f"지금 답하셔도 되고 나중에 모아서 하셔도 됩니다. 답을 기다리는 후보는 모두 {len(waits)}개입니다. "
+                      + ("위협이 큰 후보라 설명을 바로 아래에 둡니다. " if explained else f"설명: `coldtrace report --path {new[0]}`, ") + f"답: `accept {new[0]}` 또는 `reject {new[0]}`"])
+
+
 def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None]) -> str:
     """`outs`: node -> body of its latest output on this path."""
     ho = outs.get("handoff") or {}
     hyp = ho.get("hypothesis") or {}
     found = _found(hyp, cur)
     sure, warn = _sure(ho)
+    judged, doubts = _judged(outs.get("steer"), cur, gate)
+    warn = doubts + warn
+    if gate == "gate1" and cur.get("proof"):
+        warn.insert(0, f"이 경로는 관문 1에 다시 왔습니다. 앞선 증명이 `{cur['proof']['verdict']}`로 끝난 뒤 가설이 바뀌어 다시 여쭙니다.")
     if gate == "gate1":
         head = "# 관문 1: 이 버그를 증명해 볼까요?"
-        body = [*sure, *_known(outs.get("dup_checker"))]
+        body = [*sure, *judged, *_known(outs.get("dup_checker"))]
         choice = ["- `accept`: 무해한 표식만 남기는 PoC를 만들어 격리된 샌드박스에서 실행합니다.",
                   "- `reject`: 증명하지 않고 기록만 남깁니다."]
     else:
@@ -309,7 +401,7 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
                  *([*_quote(rec["explanation"]), "", "저장되는 원문:"] if rec.get("explanation") else []),
                  *_quote(kb.get("why") or "(없음)"), ""]
         known = _known(outs.get("dup_checker")) if other or cur.get("final_grade") == "duplicate" else []
-        body = [*proof, *known, *sure, *saved]
+        body = [*proof, *judged, *known, *sure, *saved]
         if other:
             sure[0] = "## 처음 가설에 대해 코드가 확인한 것"
             found = ["## 무엇을 찾았나", "**처음 가설과 다른 버그로 증명했습니다.** 아래 판정은 이 버그에 대한 것입니다.", "",
@@ -321,4 +413,5 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     for g in (cur.get("path") or {}).get("guessed") or []:
         warn.append(f"경로 중 `{g['caller']}` → `{g['callee']}` 호출은 함수 포인터로 추정한 것입니다.")
     caution = ["## 주의해서 볼 점", *(f"- {w}" for w in warn), ""] if warn else []
-    return "\n".join([head, "", *found, *caution, *body, "## 선택", *choice, "", "`승인`이나 `거절`이라고 입력해도 되고, 뒤에 이유를 덧붙여도 됩니다."])
+    result = ["## 공격자가 얻는 결과 (오케스트레이터의 판단)", *reach(cur.get("attacker")), ""]
+    return "\n".join([head, "", *result, *found, *caution, *body, "## 선택", *choice, "", "`승인`이나 `거절`이라고 입력해도 되고, 뒤에 이유를 덧붙여도 됩니다."])

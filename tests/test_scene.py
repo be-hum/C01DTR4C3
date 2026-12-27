@@ -201,6 +201,7 @@ def test_judge_goal(t1, t2, ben, verdict):
 
 
 def test_shown_crash_is_not_tried_again(cfg):
+    cfg["graph"]["stages"] = False  # with it the Orchestrator decides
     dead = {"signal": "SIGSEGV", "pc": 0x401000, "insn": "mov (%rax),%eax", "fault_addr": 0, "maps": []}
 
     def edge(kind: str, ben: dict[str, Any]) -> str:
@@ -270,7 +271,7 @@ def test_comparison_comes_before_the_proof(tmp_path, cfg, monkeypatch):
     write_json(case.d / "victim_sent.json", [["b'SET \\x01k {{SECRET}}'"]])
 
     def after(node: str, b: dict[str, Any]) -> str:
-        facts = runner._commit_facts(case.layout, case.state, node, {"body": b, "attempt": 1}) or {}
+        facts = runner._commit_facts(case.layout, case.state, node, {"body": b, "attempt": 1}, cfg) or {}
         return select(case.state, node, {**b, "_vh": facts}, cfg).dst
 
     assert after("poc_writer", poc) == "normal_use" and after("poc_writer", body("pc_control")) == "prove"

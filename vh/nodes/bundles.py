@@ -34,8 +34,24 @@ def latest_out(layout: Layout, run_id: str, scope: str, node: str) -> Path | Non
     return None
 
 
+def basis_out(layout: Layout, state: dict[str, Any], node: str) -> Path | None:
+    """The output the current path goes on with. After the Orchestrator asked again that is not always the newest one."""
+    cur = state["current"]
+    basis = cur.get("basis")
+    if basis is not None and (node in basis or node in ("reason", "check", "emulate")):
+        ref = basis.get(node)
+        return layout.abs(ref) if ref else None
+    return latest_out(layout, state["run_id"], cur["path_id"], node)
+
+
 def _ref(layout: Layout, p: Path) -> dict[str, str]:
     return {"path": layout.rel(p), "sha256": sha256_file(p)}
+
+
+def _counts(layout: Layout, cur: dict[str, Any], out: Path) -> bool:
+    """False for an attempt after the one the path's result rests on: the recorder takes the last attempt it is given."""
+    ref = (cur.get("basis") or {}).get(out.parent.parent.name)
+    return not ref or int(out.parent.name[1:]) <= int(layout.abs(ref).parent.name[1:])
 
 
 def _inputs(layout: Layout, state: dict[str, Any], node: str) -> list[Path]:
@@ -46,7 +62,8 @@ def _inputs(layout: Layout, state: dict[str, Any], node: str) -> list[Path]:
     if node == "reason":
         found += [store.summary_path(layout, h) for h in cur.get("path", {}).get("fn_hashes", [])
                   if store.has_summary(layout, h)]
-        found.append(latest_out(layout, rid, pid, "reason"))  # a retry sees what it said before
+        # a retry sees what it said before, and what code found when it checked that
+        found += [latest_out(layout, rid, pid, "reason"), latest_out(layout, rid, pid, "check")]
     elif node == "dup_checker":
         found.append(latest_out(layout, rid, pid, "poc_writer" if cur.get("other_defect") else "handoff"))
     elif node == "poc_writer":
@@ -54,7 +71,8 @@ def _inputs(layout: Layout, state: dict[str, Any], node: str) -> list[Path]:
         found += [latest_out(layout, rid, pid, "handoff"), latest_out(layout, rid, pid, "poc_writer")]
     elif node == "recorder":
         pdir = layout.run_dir(rid) / pid
-        found += sorted(p for p in pdir.glob("*/a*/out.json") if p.parent.parent.name != "recorder")
+        found += sorted(p for p in pdir.glob("*/a*/out.json") if p.parent.parent.name != "recorder" and _counts(layout, cur, p))
+        found.append(latest_out(layout, rid, pid, "recorder"))  # only when the notes are written again
     return [p for p in found if p is not None]
 
 
@@ -82,10 +100,14 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
                 if src not in seen:  # one note covers a whole summarize batch
                     seen.add(src)
                     items.append(("summarize", src[2], rec.get("note")))
+        focus = cur.get("path", {}).get("focus")
+        if focus and (p := latest_out(layout, rid, focus["from_path"], "reason")):
+            items.append(("reason", int(p.parent.name[1:]), read_json(p).get("note")))
         earlier("reason")
     elif node == "poc_writer":
-        earlier("reason")
-        items = items[-1:]  # the hypothesis that got here; notes on refuted ones only lead away from it
+        # the hypothesis that got here; notes on refuted ones only lead away from it
+        p = basis_out(layout, state, "reason")
+        items = [("reason", int(p.parent.name[1:]), read_json(p).get("note"))] if p else []
         earlier("poc_writer")
     return [{"from": n, "attempt": k, "verified": False, "note": note} for n, k, note in items
             if note and any(note.get(x) for x in ("reasoning", "rejected", "open_questions"))]
@@ -94,15 +116,22 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
 def found_here(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
     """Defects earlier paths of this run already took as far as the web search, one entry each."""
     out = []
-    for r in state.get("results") or []:
-        pid = r["path_id"]
-        if latest_out(layout, state["run_id"], pid, "handoff") is None:
+    aside = [{"path_id": w["current"]["path_id"], "basis": w["current"].get("basis"), "verdict": f"waits for a human at {w['gate']}"}
+             for w in state.get("waiting") or []]
+    for r in [*(state.get("results") or []), *aside]:
+        pid, basis = r["path_id"], r.get("basis") or {}
+        hp = layout.abs(basis["handoff"]) if "handoff" in basis else latest_out(layout, state["run_id"], pid, "handoff")
+        if hp is None:
             continue
-        rp, pp = (latest_out(layout, state["run_id"], pid, n) for n in ("reason", "prove"))
-        hyp = (read_json(rp)["body"].get("hypothesis") if rp else None) or {}
+        pp = latest_out(layout, state["run_id"], pid, "prove")
+        hyp = read_json(hp)["body"].get("hypothesis") or {}
         other = read_json(pp)["body"].get("other_defect") if pp else None
-        for d, verdict in ((hyp, None if other else r["verdict"]), (other or {}, r["verdict"])):
-            if d.get("defect_site"):
+        # the Orchestrator can go back from a proof: then the path has handed on more than one hypothesis
+        rest = [read_json(p)["body"].get("hypothesis") or {} for p in sorted(hp.parent.parent.glob("a*/out.json")) if p != hp]
+        seen = set()
+        for d, verdict in ((hyp, None if other else r["verdict"]), (other or {}, r["verdict"]), *((x, None) for x in rest)):
+            if d.get("defect_site") and (d["defect_site"], d["cwe"]) not in seen:
+                seen.add((d["defect_site"], d["cwe"]))
                 out.append({"path_id": pid, "verdict": verdict or "not proved", "cwe": d["cwe"], "defect_site": d["defect_site"],
                             "summary": d["summary"][:600]})
     return out
@@ -111,7 +140,9 @@ def found_here(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
 def same_as(layout: Layout, state: dict[str, Any], hyp: dict[str, Any]) -> str | None:
     """The earlier path of this run with the same place and kind of defect."""
     key = (hyp.get("defect_site"), hyp.get("cwe"))
-    return next((d["path_id"] for d in found_here(layout, state) if (d["defect_site"], d["cwe"]) == key), None)
+    # A path opened for another cause that an earlier path named may well end at the same call: that is no repetition.
+    sibling = ((state["current"].get("path") or {}).get("focus") or {}).get("from_path")
+    return next((d["path_id"] for d in found_here(layout, state) if (d["defect_site"], d["cwe"]) == key and d["path_id"] != sibling), None)
 
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9._+-]{2,39}")
@@ -192,8 +223,10 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
     if node == "summarize":
         return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
     if node == "reason":
+        prev = latest_out(layout, state["run_id"], cur["path_id"], "reason") if cur.get("only") else None
         return {"path": cur["path"], "related_records": select.related(layout, state),
-                "found_in_this_run": found_here(layout, state)}
+                "found_in_this_run": found_here(layout, state),
+                **({"only": cur["only"], "previous": layout.rel(prev)} if prev else {})}
     if node == "dup_checker":
         # Search clues only, never host paths (SPEC 10.2). Clues from inside the binary only when they may be searched.
         path = cur["path"]
@@ -213,7 +246,7 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
     if node == "poc_writer":
         ho = latest_out(layout, state["run_id"], cur["path_id"], "handoff")
         found = read_json(ho)["body"] if ho else {}
-        prev = latest_out(layout, state["run_id"], cur["path_id"], "poc_writer")
+        prev = latest_out(layout, state["run_id"], cur["path_id"], "poc_writer") if cur["attempt"]["prove"] else None
         runner = found.get("runner") or {}
         fixed = runner.get("fixed_launch")
         env = scene.find(layout, state["run_id"], cur["path_id"], int(out.parent.name[1:]))

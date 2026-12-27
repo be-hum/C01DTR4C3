@@ -40,16 +40,18 @@ def cmd_gate(layout: Layout, a: argparse.Namespace) -> dict:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise runner.Refused("vh gate needs an interactive terminal: run it yourself in a separate terminal")
     st = runner.status(layout, rid)
-    pending = st["pending"] or {}
-    if pending.get("gate") != a.gate:
-        raise runner.Refused(f"run {rid} is not waiting at {a.gate}")
-    print(f"review: {layout.abs(pending['review'])}", file=sys.stderr)
-    pid = runner.load(layout, rid)["current"]["path_id"]
+    hits = [w for w in st["waiting"] if w["gate"] == a.gate and a.path in (None, w["path_id"])]
+    if not hits:
+        raise runner.Refused(f"run {rid} is not waiting at {a.gate}" + (f" for {a.path}" if a.path else ""))
+    if len(hits) > 1:
+        raise runner.Refused(f"several paths wait at {a.gate}: add --path with one of {', '.join(w['path_id'] for w in hits)}")
+    pid = hits[0]["path_id"]
+    print(f"review: {layout.abs(hits[0]['review'])}", file=sys.stderr)
     want = f"{rid}/{pid}"
     typed = input(f"type '{want}' to {a.decision} {a.gate}: ").strip()
     if typed != want:
         raise runner.Refused("confirmation did not match; nothing recorded")
-    return runner.write_decision(layout, rid, a.gate, a.decision, a.note, getpass.getuser())
+    return runner.write_decision(layout, rid, a.gate, a.decision, a.note, getpass.getuser(), pid)
 
 
 def cmd_ghidra(layout: Layout, a: argparse.Namespace) -> dict:
@@ -97,6 +99,8 @@ def parser() -> argparse.ArgumentParser:
     for name in ("next", "status", "replay"):
         sp = sub.add_parser(name)
         sp.add_argument("--run")
+        if name == "next":
+            sp.add_argument("--before-window", action="store_true", help="nobody sees the answer: what it explains is explained again")
 
     c = sub.add_parser("commit")
     c.add_argument("node")
@@ -106,6 +110,7 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("decision", choices=("approve", "reject"))
     g.add_argument("gate", choices=("gate1", "gate2"))
     g.add_argument("--run", required=True)
+    g.add_argument("--path", help="which claim, when several wait at this gate")
     g.add_argument("--note")
 
     gh = sub.add_parser("ghidra")
@@ -122,7 +127,7 @@ def parser() -> argparse.ArgumentParser:
 
 HANDLERS = {
     "run": cmd_run,
-    "next": lambda L, a: runner.next_(L, _run_id(L, a.run)),
+    "next": lambda L, a: runner.next_(L, _run_id(L, a.run), seen=not a.before_window),
     "commit": lambda L, a: runner.commit(L, _run_id(L, a.run), a.node),
     "status": lambda L, a: runner.status(L, _run_id(L, a.run)),
     "replay": lambda L, a: runner.replay(L, _run_id(L, a.run)),

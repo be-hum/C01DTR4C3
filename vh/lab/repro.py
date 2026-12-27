@@ -19,7 +19,7 @@ from vh.lab.box import Box
 
 CALLS = "execve,execveat,clone,clone3,fork,vfork,kill,tkill,tgkill,rt_sigqueueinfo,rt_tgsigqueueinfo"
 FATAL = "SEGV,BUS,ILL,FPE,ABRT,SYS"
-LINE = re.compile(r"(\d+) (.*)")
+LINE = re.compile(r"(\d+) +(.*)")  # strace pads process numbers below 10000
 EXEC = re.compile(r'execve(?:at)?\((?:[^"]*, )?"((?:[^"\\]|\\.)*)", \[(.*?)\](?:, \[(.*))?')
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 CHILD = re.compile(r"\) += (\d+)(?: /\* (\d+) in strace's PID NS \*/)?")

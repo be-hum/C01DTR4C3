@@ -41,7 +41,10 @@ def run_line(root: Path = ROOT) -> str:
     pid = (s.get("current") or {}).get("path_id")
     running = pid and not any(r["path_id"] == pid for r in results)
     where = f"{pid} {s['node']}" if running else s["node"]
-    if status == "awaiting_gate":
+    aside = [w["current"]["path_id"] for w in s.get("waiting") or []]
+    if status == "awaiting_gate" and aside:
+        parts.append(f"{BOLD}{YELLOW}{', '.join(aside[:6])}: type accept <path>(승인) or reject <path>(거절){R}")
+    elif status == "awaiting_gate":
         parts.append(f"{BOLD}{YELLOW}{where}: type accept(승인) or reject(거절){R}")
     elif status == "done":
         parts.append(f"{GREEN}finished{R} {DIM}coldtrace report{R}")
@@ -52,7 +55,9 @@ def run_line(root: Path = ROOT) -> str:
     else:
         parts.append(f"{BLUE}{where}{R} {DIM}{_since(f.stat().st_mtime)}{R}")
     if s.get("path_queue") is not None:
-        parts.append(f"paths {len(results)}/{len(results) + len(s['path_queue']) + bool(running)}")
+        parts.append(f"paths {len(results)}/{len(results) + len(s['path_queue']) + bool(running) + len(aside)}")
+    if aside and status != "awaiting_gate":
+        parts.append(f"{YELLOW}{len(aside)} waiting for your answer{R}")
     if results:
         parts.append(f"{DIM}{', '.join(f'{k} {n}' for k, n in Counter(r['verdict'] for r in results).most_common())}{R}")
     return f" {DIM}│{R} ".join(parts)

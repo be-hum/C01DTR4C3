@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/steer/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["choice", "why", "evidence"],
+  "properties": {
+    "finding": {"enum": ["fulfilled", "wrong", "incomplete", "not_tested"]},
+    "cause": {"type": "string", "minLength": 1, "maxLength": 20000},
+    "choice": {"enum": ["go_on", "deeper", "ask", "fix_repro", "summary", "redo"]},
+    "attacker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gains", "what", "needs", "conditions", "firm", "reached", "stop"],
+      "properties": {
+        "gains": {"enum": ["code", "rights", "change", "read", "unclear", "stop", "none"]},
+        "what": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "needs": {"enum": ["usual", "special"]},
+        "conditions": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "firm": {"enum": ["shown", "inferred", "open"]},
+        "reached": {"type": "string", "minLength": 1, "maxLength": 20000},
+        "stop": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["by", "what"],
+          "properties": {
+            "by": {"enum": ["end", "obstacle", "not_yet"]},
+            "what": {"type": "string", "minLength": 1, "maxLength": 20000}
+          }
+        }
+      }
+    },
+    "why": {"type": "string", "minLength": 1, "maxLength": 20000},
+    "evidence": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "maxLength": 200}},
+    "question": {"type": "string", "minLength": 1, "maxLength": 20000},
+    "functions": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "maxLength": 200}},
+    "follow_up": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "what"],
+        "properties": {
+          "site": {"type": "string", "pattern": "^[A-Za-z0-9._@+-]+!0x[0-9a-f]+$"},
+          "what": {"type": "string", "minLength": 1, "maxLength": 20000}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"choice": {"const": "go_on"}}},
+     "then": {"not": {"required": ["question"]}},
+     "else": {"required": ["question"]}},
+    {"if": {"properties": {"choice": {"const": "summary"}}},
+     "then": {"required": ["functions"]},
+     "else": {"not": {"required": ["functions"]}}},
+    {"if": {"required": ["finding"], "properties": {"finding": {"enum": ["wrong", "incomplete", "not_tested"]}}},
+     "then": {"required": ["cause"]},
+     "else": {"not": {"required": ["cause"]}}}
+  ]
+}

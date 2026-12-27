@@ -151,7 +151,8 @@ What in.json holds:
 - `task.runner`: arch, bits, endian, target_path, marker_rules, marker_addrs, and `attached_libs`: libraries vh adds to the
   target's library path by itself; do not set a path for them.
 - `task.channel_rules`, `task.program_hints` (strings and imports; clues for arguments and port).
-- on a retry: `task.previous` (what you handed in) and `feedback` (what each run did). Start from those.
+- on a retry: `task.previous` (what you handed in) and `feedback`: `items.cause` is why the last proof fell short, `items.question` what
+  to change, `result` what each run did. Start from those.
 - `task.found_in_this_run`: defects earlier paths of this run already handed in. Proving one of them again is worth nothing: if
   only such a defect reaches the marker, hand in the strongest evidence for the finding itself.
 - `prior_notes`: unverified remarks by earlier agents. Hints only; the verified claims win.
