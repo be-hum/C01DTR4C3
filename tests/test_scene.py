@@ -18,7 +18,7 @@ from vh.jsonio import write_json
 from vh.lab import server as lab
 from vh.lab import trial
 from vh.nodes import NodeContext, poc_rules, prove, scene
-from vh.sandbox import docker, dockerfile, elf_user, marker
+from vh.sandbox import docker, dockerfile, elf_user, envimage, leftovers, marker
 
 HEAD = """\
 import hashlib, hmac, os, socket
@@ -75,6 +75,9 @@ def files(**kw: Any) -> dict[str, Any]:
                       {"path": "/srv/private/key", "text": "{{SECRET}}", "mode": "600"}], **kw}
 
 
+BUILT = Path()
+
+
 class Case:
     """One path that waits for poc_writer, on a run directory that holds just what is read."""
 
@@ -88,10 +91,8 @@ class Case:
         self.d = self.layout.node_dir(self.rid, self.pid, "poc_writer", 1)
         write_json(self.d / "in.json", {"task": {"runner": ho["runner"], "finding": ho}})
         write_json(self.layout.run_dir(self.rid) / "config.json", self.cfg)
-        kept = tmp.parent / "env"  # finished build steps, for all tests of this run
-        kept.mkdir(exist_ok=True)
         self.layout.work.mkdir(parents=True, exist_ok=True)
-        (self.layout.work / "_env").symlink_to(kept)
+        (self.layout.work / "_env").symlink_to(BUILT / "_env")
         self.state = {"target": t, "current": {"path_id": self.pid}, "run_id": self.rid, "status": "awaiting_agent",
                       "pending": {"in": self.layout.rel(self.d / "in.json"), "dir": self.layout.rel(self.d), "attempt": 1, "agent": "poc_writer"}}
 
@@ -106,6 +107,17 @@ class Case:
         d = self.layout.node_dir(self.rid, self.pid, "prove", 1)
         d.mkdir(parents=True)
         return prove.run(NodeContext(self.layout, self.rid, self.state, self.cfg, self.pid, 1, d))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _built(tmp_path_factory):
+    """Finished build steps, kept for all tests of this file and then removed."""
+    global BUILT
+    BUILT = tmp_path_factory.mktemp("built")
+    (BUILT / "_env").mkdir()
+    yield
+    if envimage.stores(BUILT):
+        leftovers.clean(BUILT, lambda _: True)
 
 
 @pytest.fixture(autouse=True)

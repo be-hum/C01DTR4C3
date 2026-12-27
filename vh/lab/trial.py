@@ -53,7 +53,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
     runner = runner or prove.make_runner(layout.work, cfg)
     launch = prove.fixed_launch(layout, s["target"]) or sc["launch"]
     try:
-        sc = scene.build(sc, layout.work / "_env", {**config.DEFAULTS["lab"], **cfg.get("lab", {})}["fetch"])
+        sc = scene.build(sc, envimage.store(layout.work, s["run_id"]), {**config.DEFAULTS["lab"], **cfg.get("lab", {})}["fetch"])
         sid, launch, _ = prove.snapshot(ctx, ho, launch, runner, sc)
         used, extra = prove.in_scene(sc, launch, prove.program_hashes(ho, s["target"]))
         n = marker.new_nonce()

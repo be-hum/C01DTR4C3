@@ -97,9 +97,44 @@ def _bind(src: Path | str, dst: str, ro: bool = True) -> list[str]:
     return ["--mount", f"type=bind,source={src},target={dst}" + (",readonly" if ro else "")]
 
 
+_work: Path | None = None
+
+
+def work_for(work: Path) -> None:
+    """The folder whose runs the containers of this process belong to, for vh/sandbox/leftovers.py."""
+    global _work
+    _work = work
+
+
+def folder_id(work: Path) -> str:
+    """Not the same for a folder of the same name on another system that shares this Docker (two WSL distributions do)."""
+    m = Path("/etc/machine-id")
+    work.mkdir(parents=True, exist_ok=True)
+    return hashlib.sha256(f"{m.read_text() if m.is_file() else ''} {work.resolve()} {work.stat().st_ino}".encode()).hexdigest()[:32]
+
+
+def _started(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def alive(process: str) -> bool:
+    pid, _, started = process.partition(":")
+    return _started(int(pid)) == started  # a number alone can belong to another process by now
+
+
+def labels() -> list[str]:
+    a = ["--label", "coldtrace=poc"]
+    if _work is not None:
+        a += ["--label", f"coldtrace.work={folder_id(_work)}", "--label", f"coldtrace.process={os.getpid()}:{_started(os.getpid())}"]
+    return a
+
+
 def common(name: str, network: str) -> list[str]:
     """Options every container of the PoC stage gets: no outside network, no capability, an ordinary user."""
-    a = ["--name", name, "--label", "coldtrace=poc", "--init", "--network", network, "--user", f"{os.getuid()}:{os.getgid()}",
+    a = ["--name", name, *labels(), "--init", "--network", network, "--user", f"{os.getuid()}:{os.getgid()}",
          "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={CONTEXT / 'seccomp.json'}",
          "--pids-limit", "4096", "--ulimit", "core=0", "--ulimit", "fsize=4294967296"]
     for f in ("passwd", "group", "nsswitch.conf", "protocols", "services"):  # programs look names up in them
@@ -405,7 +440,7 @@ class Around:
 def fetch_command(script: Path, args: list[str], pkgs: Path) -> list[str]:
     """infra/lab_fetch.py inside the image: packages fit the image's distribution, and what it already has is known.
     The one container with a network. It holds the script and the package folder, nothing of the target or the run."""
-    return ["docker", "run", "--rm", "--name", new_name("fetch"), "--label", "coldtrace=poc", "--init",
+    return ["docker", "run", "--rm", "--name", new_name("fetch"), *labels(), "--init",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--env", "HOME=/tmp", *_bind(script, "/fetch.py"), *_bind(pkgs, "/out", ro=False), image(),
             "/usr/bin/python3", "-I", "/fetch.py", *args, "/out"]

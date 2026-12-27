@@ -24,7 +24,8 @@ from vh.sandbox.dockerfile import PLAIN_ENV, Plan, Step, as_dict, parse
 ARCHIVES = ("archive.ubuntu.com", "security.ubuntu.com", "old-releases.ubuntu.com", "snapshot.ubuntu.com",
             "deb.debian.org", "security.debian.org", "archive.debian.org", "snapshot.debian.org", "dl-cdn.alpinelinux.org",
             "dl.fedoraproject.org", "dl.rockylinux.org", "repo.almalinux.org", "vault.centos.org")
-BUILD_S, MAX_BYTES, OUT_CHARS, KEEP = 900, 6 << 30, 3000, "336h"
+BUILD_S, MAX_BYTES, OUT_CHARS = 900, 6 << 30, 3000
+REPO = "coldtrace-env"
 # Changing these cannot steer a package manager. After any other change, what it installs counts as made by the build.
 ASIDE = re.compile(r"/(?:srv|opt|data|var/www)(?:/.*)?|/etc/apt/(?:sources\.list(?:\.d(?:/.*)?)?|preferences(?:\.d(?:/.*)?)?)")
 VERSION = "2"  # part of every step's name: raise it when a step is carried out differently
@@ -47,7 +48,7 @@ def caps(root: bool, *more: str) -> list[str]:
 
 
 def limits(name: str, network: str, user: str) -> list[str]:
-    return ["--name", name, "--label", "coldtrace=poc", "--init", "--network", network, "--user", user, "--cap-drop", "ALL",
+    return ["--name", name, *docker.labels(), "--init", "--network", network, "--user", user, "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", "4096", "--memory", "4g", "--ulimit", "core=0",
             "--ulimit", "fsize=4294967296"]
 
@@ -91,7 +92,7 @@ class _Way:
             return "none", ""
         if self._got is None:
             net, gate = docker.new_name("buildnet"), docker.new_name("gateway")
-            docker.cli("network", "create", "--internal", "--label", "coldtrace=poc", net)
+            docker.cli("network", "create", "--internal", *docker.labels(), net)
             self.stack.callback(docker.cli, "network", "rm", net, check=False)
             self.stack.callback(docker.remove, gate)
             docker.cli("create", *limits(gate, "bridge", NOBODY), "--read-only", *docker._bind(Path(gateway.__file__), "/gateway.py"),
@@ -144,18 +145,27 @@ def _carry_out(s: Step, img: str, st: dict[str, Any], way: _Way, end: float, sta
     return name, [x for x in paths if x not in parents]
 
 
+def store(work: Path, run_id: str) -> Path:
+    """Notes on the finished steps of a run, one file per image. vh/sandbox/leftovers.py removes the images by them."""
+    return work / "_env" / run_id
+
+
+def stores(work: Path) -> list[Path]:
+    return [d for d in (work / "_env").glob("*") if d.is_dir()]
+
+
 def build(text: str, store: Path, fetch: bool) -> dict[str, Any]:
-    """The finished image with what vh has to know about it. `store`: folder for the notes on finished steps."""
+    """The finished image with what vh has to know about it. Steps are reused within one `store` only, so every run starts
+    from the base image and today's packages."""
     plan: Plan = parse(text)
     end = time.monotonic() + BUILD_S
-    docker.cli("image", "prune", "-a", "-f", "--filter", "label=coldtrace=env", "--filter", f"until={KEEP}", check=False)
     base = _base(plan.base, fetch)
     conf = base.get("Config") or {}
     st: dict[str, Any] = {"env": dict(x.split("=", 1) for x in conf.get("Env") or []), "workdir": conf.get("WorkingDir") or "",
                           "user": "", "made": []}
     st["base_env"] = dict(st["env"])
-    img, key = base["Id"], hashlib.sha256(f"{VERSION} {base['Id']}".encode()).hexdigest()
     store.mkdir(parents=True, exist_ok=True)
+    img, key = base["Id"], hashlib.sha256(f"{VERSION} {base['Id']} {docker.folder_id(store)}".encode()).hexdigest()
     with ExitStack() as stack:
         way = _Way(stack, fetch)
         for s in plan.steps:
@@ -167,13 +177,13 @@ def build(text: str, store: Path, fetch: bool) -> dict[str, Any]:
                 st["workdir"] = s.path  # docker makes the folder when it is missing
             if s.kind not in ("RUN", "COPY"):
                 continue
-            tag, note = f"coldtrace-env:{key[:32]}", store / f"{key[:32]}.json"
+            tag, note = f"{REPO}:{key[:32]}", store / f"{key[:32]}.json"
             done = _inspect(tag) if note.is_file() else None
             if done is None:
                 name, made = _carry_out(s, img, st, way, end, stack)
+                note.write_text(json.dumps(made))  # before the image, so that none is ever without a note
                 docker.cli("commit", "--change", "LABEL coldtrace=env", "--change", "ENTRYPOINT []", "--change", "CMD []", name, tag, timeout=600)
                 docker.remove(name)
-                note.write_text(json.dumps(made))
                 done = _inspect(tag)
                 assert done is not None
                 if done.get("Size", 0) > MAX_BYTES:

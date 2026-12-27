@@ -43,6 +43,7 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
     if s.get("status") != "awaiting_agent" or p.get("agent") not in AGENTS:
         raise NoLab("vh is not waiting for an agent that has a lab")
     cfg = run_config(layout, rid)
+    docker.work_for(layout.work)
     box = box_for(layout, s, docker.DockerBox if p["agent"] == "poc_writer" and uses_docker(cfg) else Box)
     if isinstance(box, docker.DockerBox):
         sc = scene.find(layout, rid, s["current"]["path_id"], p["attempt"])

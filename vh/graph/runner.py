@@ -43,6 +43,8 @@ from vh.nodes import (
     prepare_agent,
     scene,
 )
+from vh.nodes.prove import uses_docker
+from vh.sandbox import leftovers
 
 FINISHED = ("done", "failed", "ask_user")
 
@@ -82,6 +84,17 @@ def _summary(s: dict[str, Any]) -> dict[str, Any]:
             **({"coverage": s["coverage"]} if s.get("coverage") else {})}
 
 
+def _clean_docker(layout: Layout, cfg: dict[str, Any]) -> None:
+    def ended(run_id: str) -> bool:
+        if not layout.state_file(run_id).is_file():
+            return True
+        status = load(layout, run_id)["status"]
+        return status in FINISHED and not (status == "failed" and run_id == active_run(layout))  # `vh next` goes on with that one
+
+    if uses_docker(cfg):
+        leftovers.clean(layout.work, ended)
+
+
 # ---- vh run -------------------------------------------------------------------------------------------------------
 def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[str, Any] | None = None,
                force_switch: bool = False) -> dict[str, Any]:
@@ -113,6 +126,7 @@ def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[
     with transaction(layout, run_id, cfg["state"]["lock_timeout_s"], create=init) as t:
         t.state, _, _ = step(t.state, "START", {}, cfg, at=utc_now())
     set_active(layout, run_id)
+    _clean_docker(layout, cfg)
     return {"run": run_id, "action": "created", "node": "classify"}
 
 
@@ -237,6 +251,8 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                 out["problem"] = problem
             break
         t.state = s
+    if out["action"] == "end":
+        _clean_docker(layout, cfg)
     return {"run": run_id, **out}
 
 

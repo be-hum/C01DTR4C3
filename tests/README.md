@@ -21,6 +21,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `test_ghidra.py` | 실제 바이너리의 경로, 주장, 에뮬레이션 | Ghidra |
 | `test_prove.py` | 직접 쓴 PoC의 샌드박스 판정 | bubblewrap 0.11, gdb, root가 아닌 사용자. 같은 사례를 Docker로도 돌리며, 이때는 Docker와 PoC 이미지 |
 | `test_scene.py` | 시나리오 환경에 넣을 수 있는 것, 빼낸 값을 써야 인정하는 판정, Dockerfile로 만든 환경 | 규칙 시험은 없음. 컨테이너 시험은 Docker와 PoC 이미지. `network` 표시가 있는 것은 Docker Hub와 Ubuntu 저장소 |
+| `test_leftovers.py` | 분석 뒤에 vh가 만든 Docker 이미지, 컨테이너, 네트워크만 지워지는지 | 규칙 시험은 없음. 나머지는 Docker와 PoC 이미지, Docker Hub |
 
 ## 예제 프로그램
 

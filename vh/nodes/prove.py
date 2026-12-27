@@ -323,6 +323,7 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
 
 
 def make_runner(work: Path, cfg: dict[str, Any]) -> ElfUserRunner:
+    docker.work_for(work)
     return (docker.DockerRunner if uses_docker(cfg) else ElfUserRunner)(work, prove_cfg(cfg))
 
 
