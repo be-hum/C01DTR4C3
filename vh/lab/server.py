@@ -18,6 +18,7 @@ from typing import Any
 from vh import config
 from vh.graph.runner import run_config
 from vh.graph.state import Layout, active_run, find_root, load
+from vh.lab import calls
 from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir, tools_dir
 from vh.nodes import scene
 from vh.nodes.handoff import sandbox_path
@@ -84,22 +85,15 @@ def _log(d: Path, **rec: Any) -> None:
         f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def _spent(d: Path) -> int:
-    """Calls of this attempt that ran something so far. A draft refused before it ran is not one."""
-    f = d / "lab_log.jsonl"
-    recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
-    return sum(r["tool"] == "sh" or (r["tool"] == "try_poc" and "errors" not in r) or (r["tool"] == "set_scene" and "ok" in r) for r in recs)
-
-
 def _calls_left(cfg: dict[str, Any], d: Path) -> int | None:
     """None: no limit (reason explores freely). poc_writer only has to trigger what was found."""
     n = {"poc_writer": cfg["poc_calls"], "normal_use": cfg.get("normal_calls")}.get(d.parent.name)
-    return None if n is None else max(0, n - _spent(d))
+    return None if n is None else max(0, n - calls.spent(d))
 
 
 def _need_call(cfg: dict[str, Any], d: Path) -> None:
     if _calls_left(cfg, d) == 0:
-        raise NoLab(f"all {_spent(d)} lab calls in this attempt's budget are used. What is in the out file is what "
+        raise NoLab(f"all {calls.spent(d)} lab calls in this attempt's budget are used. What is in the out file is what "
                     "counts now: write your best version there, with what you learned in note, and reply")
 
 
@@ -210,7 +204,7 @@ def main() -> None:
 
     @mcp.tool()
     def set_scene(scene: dict[str, Any]) -> str:
-        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock} as described in
+        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock, guarded, local} as described in
         your instructions. vh checks it, builds the images, starts the real target in it once, lets the victim use it, and keeps it when the
         target runs normally. Fixed from the first try_poc on."""
         return answer(do_scene, scene)

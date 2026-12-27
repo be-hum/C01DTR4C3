@@ -24,7 +24,9 @@ DEFAULTS: dict[str, Any] = {
     "graph": {"N_CHECK": 2, "N_EMU": 2, "N_PROVE": 3, "commit_retries": 2, "summarize_batch": 8,
               "coverage": True, "open_claims": True,
               # another agent tries to get what a PoC brought back without the defect (SPEC 11.12)
-              "normal_use": True},
+              "normal_use": True,
+              # control over the target alone is a step, not what the attacker has from it: danger_possible (SPEC 11.6)
+              "results_only": True},
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,

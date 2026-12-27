@@ -92,16 +92,22 @@ def loot(ex: Path, scene: dict[str, Any], channel: str, maps: list[list[Any]] | 
     """What came back of the values planted for this execution. A PoC that talks to the target reports it; otherwise it can
     only show in what the target itself prints, since the PoC is over before the target starts."""
     secret, goal = scene["secret"].encode(), scene["goal"].encode()
-    if channel == "tcp":
+    if channel == "local":
+        seen_s, seen_g = _read(ex / "result" / "out.secret"), _read(ex / "result" / "out.goal")
+    elif channel == "tcp":
         seen_s, seen_g = _read(ex / "out" / "secret"), _read(ex / "out" / "goal")
     else:
         seen_s = seen_g = _read(ex / "result" / "target.out")
     return {"secret": scene["secret"], "goal": scene["goal"], "address": marker.address(_read(ex / "out" / "address"), maps), "got_secret": secret in seen_s, "got_goal": goal in seen_g}
 
 
-def exchanged(ex: Path, channel: str, ev: Evidence) -> dict[str, Any]:
+def exchanged(ex: Path, channel: str, ev: Evidence, start: str | None = None) -> dict[str, Any]:
     """Did the client that only uses normal functions really deal with the target? `ok` needs something in both directions. With
     the channels that are over before the target starts, that is an input it left and a target that ran with it."""
+    if channel == "local":
+        did = _read(ex / "result" / "out.talk").decode("ascii", "replace").split()
+        n = {k: did.count(k) for k in ("target", "connect", "file")}
+        return {"ok": bool(n["target"]) if start == "attacker" else any(n.values()), **n}
     if channel != "tcp":
         gave = [n for n in ("argv.json", "env.json", "input.bin", "stdin.bin") if _read(ex / "out" / n).strip() not in (b"", b"[]", b"{}")]
         return {"ok": bool(gave) and not ev["launch_error"] and not ev["env_error"], "gave": gave}
@@ -115,7 +121,7 @@ def own_work(ev: Evidence, scene: dict[str, Any], loaded: list[str]) -> None:
     """Code that the environment brought along itself must not run under the target: it could leave the marker or give the
     secret away. What the distribution delivered may."""
     made = {*(scene.get("built") or {}).get("made", []), *(f["path"] for f in scene.get("files") or [])}
-    for c in ev["commands"]:
+    for c in [*ev["commands"], *(ev.get("door") or [])]:
         if c["exec"] in made or made.intersection(c.get("argv") or []):
             c["made"] = True  # marker.by_command does not count it
     foreign = sorted(made.intersection(loaded))
@@ -255,7 +261,7 @@ class ElfUserRunner:
             raise EnvError(f"unknown snapshot {snapshot_id}")
         target, root = self._snap[snapshot_id]
         scene = poc.extra.get("scene")
-        if scene and not self.scenes and any(scene.get(k) for k in ("files", "peers", "victim", "lock")):
+        if scene and not self.scenes and any(scene.get(k) for k in ("files", "peers", "victim", "lock", "local", "guarded")):
             raise EnvError("this scenario needs containers (prove.backend = \"docker\")")
         tools = self.tools(target)
         base = self.work / target.name / "exec"
@@ -264,12 +270,14 @@ class ElfUserRunner:
         try:
             for d in ("poc", "out", "result", "marker"):
                 (ex / d).mkdir()
-            if run_kind == "normal_use" and poc.channel == "tcp":
+            if run_kind == "normal_use" and poc.channel in ("tcp", "local"):
                 shutil.copyfile(HERE / "talk.py", ex / "poc" / "poc.py")
                 (ex / "poc" / "client.py").write_text(poc.code)
             else:
                 (ex / "poc" / "poc.py").write_text(poc.code)
             job = {**self.job(target, poc, nonce, tools), "kind": run_kind}
+            if "local" in job:
+                job["local"].update(absent=run_kind == "absent", first_look=run_kind == "scene")
             if scene:
                 (ex / "scene.json").write_text(json.dumps(scene))  # for the host side only; nothing mounts it
             (ex / "job.json").write_text(json.dumps(job, sort_keys=True))
@@ -280,8 +288,8 @@ class ElfUserRunner:
             rp = ex / "result" / "result.json"
             if not rp.is_file():
                 raise EnvError(f"sandbox produced no result (exit {p.returncode}): {p.stderr}")
-            r = {**json.loads(rp.read_text()), **p.seen}
-            gdb_log = (ex / "result" / "gdb.log").read_text(errors="replace") if (ex / "result" / "gdb.log").is_file() else ""
+            r = {**json.loads(_read(rp, 1 << 26)), **p.seen}
+            gdb_log = _read(ex / "result" / "gdb.log", 1 << 26).decode("utf-8", "replace")
             # The host lists the marker directory itself; the driver's own listing is only a cross-check.
             files = sorted(f.name for f in (ex / "marker").iterdir())
             ev = self._evidence(r, run_kind, nonce, snapshot_id, files, gdb_log)
@@ -290,7 +298,7 @@ class ElfUserRunner:
                 ev["loot"] = loot(ex, scene, poc.channel, ev["maps"])
                 ev["around"] = r.get("around", {})
                 if run_kind == "normal_use":
-                    ev["exchanged"] = exchanged(ex, poc.channel, ev)
+                    ev["exchanged"] = exchanged(ex, poc.channel, ev, (scene.get("local") or {}).get("start"))
                 own_work(ev, scene, r.get("loaded") or [])
             return ev
         finally:
@@ -307,6 +315,7 @@ class ElfUserRunner:
             "target_event": t.get("event"), "still_running": r.get("still_running", False),
             "marker_files": files, "marker_dir_empty_before": r.get("marker_dir_empty_before"),
             "mem_hits": r.get("mem_hits", []), "commands": r.get("commands", []), "ready": r.get("ready"),
+            **{k: r[k] for k in ("door", "attacker", "changed") if k in r},
             "launch_error": r.get("launch_error"), "env_error": r.get("env_error"),
             "poc": r.get("poc", {}), "poc_violations": r.get("poc_violations", []),
             "launch_used": r.get("launch"), "stdout_tail": r.get("stdout_tail", ""),

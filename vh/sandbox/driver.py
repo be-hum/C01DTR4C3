@@ -330,6 +330,26 @@ class Driver:
         self.mark("victim ready")
         return "launch_error" not in self.r
 
+    def changed(self):
+        """The guarded places of the scenario in which this execution's nonce stands now, as content or as a name."""
+        nonce, hits = self.j["poc_env"]["SNITCH_NONCE"], []
+        for top in self.j.get("guarded") or []:
+            found = [(os.path.dirname(top), [], [os.path.basename(top)])] if not os.path.isdir(top) or os.path.islink(top) else os.walk(top)
+            for n, (d, dirs, names) in enumerate(found):
+                if n > 2000 or len(hits) >= 20:
+                    break
+                for name in [*dirs, *names]:
+                    p, text = os.path.join(d, name), b""
+                    try:
+                        if not os.path.islink(p) and os.path.isfile(p):
+                            with open(p, "rb") as f:
+                                text = f.read(16 << 20)
+                    except OSError:
+                        pass
+                    if nonce in name or nonce.encode() in text:
+                        hits.append(p)
+        return hits
+
     # -- main -----------------------------------------------------------------------------------------------------
     def run(self):
         j = self.j
@@ -370,6 +390,7 @@ class Driver:
         own = os.path.realpath(self.argv[0])  # the target starting itself again is not a command
         self.r["commands"] = [h for h in hits + qemu_commands(QEMU_EXECS, self.j.get("qemu"))
                               if "exec" in h and h["exec"] != own][:200]
+        self.r["changed"] = self.changed()
         self.r["marker_files_driver"] = sorted(os.listdir(MARKER_DIR))
         self.r["stdout_tail"] = tail(T_OUT)
         if os.path.exists(T_OUT):  # all of it, for values the target gives away there
@@ -382,10 +403,10 @@ class Driver:
                 shutil.copy(name, os.path.join(RESULT, os.path.basename(name)))
 
 
-def main():
+def main(kind=Driver):
     with open(JOB) as f:
         job = json.load(f)
-    d = Driver(job)
+    d = kind(job)
     try:
         d.run()
     except Exception as e:  # noqa: BLE001 - everything unexpected is an environment error, reported, not hidden

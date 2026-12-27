@@ -90,7 +90,9 @@ def ran_command():
     try:
         with open(p + "cmdline", "rb") as f:
             argv = f.read().rstrip(b"\0").decode("utf-8", "replace").split("\0")
-        return {"exec": os.path.realpath(p + "exe"), "argv": argv}
+        with open(p + "status") as f:
+            uid = next((int(x.split()[2]) for x in f if x.startswith("Uid:")), None)  # the effective one
+        return {"exec": os.path.realpath(p + "exe"), "argv": argv, "uid": uid}
     except OSError:
         return None
 

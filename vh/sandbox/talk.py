@@ -1,12 +1,14 @@
 """Runs the normal-use client (/poc/client.py) and writes down how much it exchanged with the target, so that a script that tried
 nothing is not taken for a comparison (SPEC 11.12). Belongs to vh, standard library only, x86_64 and aarch64 Linux.
 The numbers are the kernel's own count for each connection to the target's port, so TLS and every way to read or write are included.
-Result in /out/talk: a line per connection, `sent received`."""
+Result in /out/talk: a line per connection, `sent received`. For a client with an account on the target's system (SNITCH_TARGET is set, SPEC
+11.13) there are also the words target, connect and file: it started the target, reached a socket, opened a file of the system."""
 import atexit
 import os
 import runpy
 import socket
 import struct
+import sys
 import weakref
 
 PORT = int(os.environ.get("SNITCH_PORT") or 0)
@@ -59,5 +61,24 @@ def _rest():
         s._count()
 
 
+TARGET, _done = os.environ.get("SNITCH_TARGET"), set()
+OWN = ("/tmp", "/out", "/poc", "/proc", "/sys", "/dev", "/usr", "/lib", "/bin", "/snitch")
+
+
+def _watch(event, args):
+    what = None
+    if event in ("subprocess.Popen", "os.exec", "os.posix_spawn", "os.system") and TARGET.rsplit("/", 1)[1] in repr(args[:2]):
+        what = "target"
+    elif event == "socket.connect" and "snitch_door" not in repr(args[1]):
+        what = "connect"
+    elif event == "open" and isinstance(args[0], (str, bytes)) and not os.path.abspath(os.fsdecode(args[0])).startswith(OWN):
+        what = "file"
+    if what and what not in _done:
+        _done.add(what)
+        _write(what)
+
+
+if TARGET:
+    sys.addaudithook(_watch)
 socket.socket = Counted
 runpy.run_path("/poc/client.py", run_name="__main__")

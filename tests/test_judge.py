@@ -35,18 +35,20 @@ def verdict(t1: dict, t2: dict, ben: dict, kind: str = "pc_control", **kw: Any) 
     return judge([ev(0, **t1), ev(1, **t2)], ev(2, **ben), kind, bits=64, endian="le", **kw)["verdict"]
 
 
-def test_controlled_jump_is_confirmed():
-    assert verdict({"crash": jumped(N[0])}, {"crash": jumped(N[1])}, {}) == "confirmed"
+def test_controlled_jump_is_a_step():
+    runs = {"crash": jumped(N[0])}, {"crash": jumped(N[1])}, {}
+    assert verdict(*runs) == "danger_possible"
+    assert verdict(*runs, steps_count=True) == "confirmed"  # a run from before
 
 
 def test_command_run_by_the_target_is_confirmed():
     assert verdict(ran(N[0]), ran(N[1]), {}, "cmd_exec") == "confirmed"
 
 
-def test_memory_written_by_the_target_is_confirmed():
+def test_memory_written_by_the_target_is_a_step():
     hit = [{"mem_hits": [{"value": marker.mem_value(n, "le").hex(), "by_target": True}]} for n in N]
-    assert verdict(hit[0], hit[1], {}, "mem_write") == "confirmed"
-    assert verdict(hit[0], hit[1], hit[2], "mem_write") != "confirmed"
+    assert verdict(hit[0], hit[1], {}, "mem_write") == "danger_possible"
+    assert verdict(hit[0], hit[1], hit[2], "mem_write") == "failed"
 
 
 @pytest.mark.parametrize("t1, t2, ben, kind", [

@@ -29,7 +29,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 
 | 프로그램 | 결함 | 취약한 쪽 | `_safe` |
 |---|---|---|---|
-| `stack_copy` | 스택 넘침 (CWE-121) | `local_trigger`, `confirmed` | `no_trigger`, `failed` |
+| `stack_copy` | 스택 넘침 (CWE-121) | `local_trigger`, `danger_possible` | `no_trigger`, `failed` |
 | `cmd_env` | 명령 주입 (CWE-78) | `local_trigger`, `confirmed` | `no_trigger`, `failed` |
 | `heap_copy` | 힙 넘침 (CWE-122) | `local_trigger`, `danger_possible` | `no_trigger`, `failed` |
 | `null_read` | NULL 읽기 (CWE-476) | `crash_only` | |
@@ -38,8 +38,10 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `file_get` | 경로 탈출로 비밀키 읽기 (CWE-22). 설정 파일과 상대 서버가 있어야 시작 | `confirmed` | `_fixed`: `failed` |
 | `open_store` | 범위 밖 읽기 (CWE-125). 이름을 아는 누구나 값을 읽을 수 있는 저장소 | `goal`은 정상 사용으로도 얻으므로 `failed`, `mem_read`는 `confirmed` | `_fixed`: `failed` |
 | `root_get` | `file_get`과 같은 결함. root로만 시작하고 기본 시스템에 없는 라이브러리가 필요 | `confirmed` (Dockerfile로 만든 환경에서) | `_fixed`: `failed` |
+| `run_as` | 부른 사람의 PATH로 도우미를 찾는 setuid root 프로그램 (CWE-426) | `rights`와 `goal`로 `confirmed` | `_fixed`: `failed` |
+| `tidy` | root가 돌리는 정리 작업이 링크를 따라감 (CWE-59) | `change`로 `confirmed` | `_fixed`: `failed` |
 
-뒤의 두 개는 PoC 단계만 시험하므로 평가 사례가 없고, 고친 쪽 이름이 `_fixed`입니다.
+`leak_read`부터는 PoC 단계만 시험하므로 평가 사례가 없고, 고친 쪽 이름이 `_fixed`입니다.
 
 바이너리도 커밋합니다. 다시 빌드하면 주소가 바뀌어 `eval/cases`의 주소와 어긋날 수 있기 때문입니다. 소스를 고치면 `make -C tests/fixtures` 뒤에 사례의 주소도 고치세요. 어긋난 주소는 `test_ghidra.py`가 알려 줍니다.
 

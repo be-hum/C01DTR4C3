@@ -2,7 +2,7 @@
 # the addresses, so update eval/cases/*/case.json afterwards (`pytest -m ghidra` says which ones no longer fit).
 CFLAGS = -O0 -g0 -no-pie -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE -Wall
 PAIRS = stack_copy heap_copy cmd_env
-SCENES = leak_read file_get root_get open_store
+SCENES = leak_read file_get root_get open_store run_as tidy
 ALL = $(PAIRS) $(PAIRS:%=%_safe) $(SCENES) $(SCENES:%=%_fixed) upload null_read copies
 
 all: $(ALL:%=bin/%) bin/switch_table

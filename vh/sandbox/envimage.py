@@ -47,9 +47,10 @@ def caps(root: bool, *more: str) -> list[str]:
     return [x for c in ((*ROOT_CAPS, *more) if root else ()) for x in ("--cap-add", c)]
 
 
-def limits(name: str, network: str, user: str) -> list[str]:
+def limits(name: str, network: str, user: str, more_rights: bool = False) -> list[str]:
+    """`more_rights`: programs may give the rights of their owner (setuid), up to the ones root has in the same container."""
     return ["--name", name, *docker.labels(), "--init", "--network", network, "--user", user, "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges", "--pids-limit", "4096", "--memory", "4g", "--ulimit", "core=0",
+            *(() if more_rights else ("--security-opt", "no-new-privileges")), "--pids-limit", "4096", "--memory", "4g", "--ulimit", "core=0",
             "--ulimit", "fsize=4294967296"]
 
 
@@ -196,6 +197,13 @@ def build(text: str, store: Path, fetch: bool) -> dict[str, Any]:
 
 ASK = """import json,os
 print(json.dumps({"uid":os.getuid(),"gid":os.getgid(),"preload":os.path.exists("/etc/ld.so.preload"),"sh":os.path.exists("/bin/sh")}))"""
+
+
+def account(img: str, user: str) -> dict[str, Any]:
+    try:
+        return _who(img, user)
+    except BuildError:
+        raise BuildError(why=f"local: the image has no account {user}; make it in the dockerfile (for example useradd -m -u 2001 {user})") from None
 
 
 def _who(img: str, user: str) -> dict[str, Any]:

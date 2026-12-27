@@ -16,6 +16,7 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 import posixpath
 import re
 from pathlib import Path
@@ -29,14 +30,14 @@ from vh.sandbox.base import env_violations
 
 SECRET, GOAL = "{{SECRET}}", "{{GOAL}}"
 # System programs and libraries, what vh itself puts into the container, and what Docker mounts over
-CLOSED = ("usr", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev", "tmp", "run", "job", "snitch", "snitch_marker", "poc", "out")
+CLOSED = ("usr", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev", "tmp", "run", "job", "snitch", "snitch_marker", "snitch_door", "snitch_run", "poc", "out")
 CLOSED_FILES = {"/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/protocols", "/etc/services", "/etc/hosts",
                 "/etc/hostname", "/etc/resolv.conf"}
 LISTENS = re.compile(r"\b(?:bind|listen|create_server|start_server|socketserver|http\.server|AF_UNIX|socketpair)\b")
 
 
 def needs_docker(sc: dict[str, Any] | None) -> bool:
-    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock", "dockerfile"))
+    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock", "dockerfile", "local", "guarded"))
 
 
 def _content(f: dict[str, Any]) -> bytes:
@@ -72,6 +73,24 @@ def _file_errors(i: int, f: dict[str, Any], rootfs: str | None) -> list[str]:
     return []
 
 
+def _local_errors(sc: dict[str, Any]) -> list[str]:
+    here = sc.get("local")
+    if here is None:
+        return []
+    errs = []
+    if "dockerfile" not in sc:
+        errs.append("local: needs a dockerfile, which makes the system, the attacker's account and the user the target belongs to")
+    if (here["start"] == "service") != ("port" in sc["launch"]) and sc["launch"]["ready"] == "port":
+        errs.append("launch/port: only a service (local.start) listens on one")
+    if here["start"] == "attacker" and "install" not in here:
+        errs.append("local/install: a program that the attacker starts has more rights only by its owner and mode (setuid or setgid)")
+    if here["start"] != "attacker" and "install" in here:
+        errs.append("local/install: only for a program that the attacker starts; otherwise USER in the dockerfile is who runs it")
+    if here["start"] != "meanwhile" and "times" in here:
+        errs.append("local/times: only for start `meanwhile`")
+    return errs
+
+
 def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[str]:
     errs = schemas.errors("scene", sc)
     if errs:
@@ -99,6 +118,10 @@ def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[s
            for c in [p.get("code", ""), p.get("dockerfile", ""), *p.get("command", [])]):
         errs.append("peers: a peer gets neither SECRET nor GOAL: the PoC could ask it instead of the target. Put them into files, "
                     "launch or victim")
+    errs += _local_errors(sc)
+    for p in sc.get("guarded") or []:
+        if posixpath.normpath(p) != p or p == "/" or p.split("/")[1] in CLOSED[5:]:
+            errs.append(f"guarded: {p} must be a plain absolute path outside of vh's own and temporary folders")
     if sc.get("victim"):
         codes.append(("victim", sc["victim"]["code"]))
         if "port" not in launch:
@@ -116,8 +139,9 @@ def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[s
     if sc.get("lock") and not secret:
         errs.append(f"lock: nothing in the scenario holds SECRET, so nobody could open it. Put {SECRET} into a file or let the "
                     "victim hand over SNITCH_SECRET")
-    if (secret or goal) and not sc.get("protected"):
-        errs.append("protected: say why normal use of the target does not give SECRET or GOAL to the attacker (a human reads it)")
+    if (secret or goal or sc.get("local") or sc.get("guarded")) and not sc.get("protected"):
+        errs.append("protected: say why normal use of the target does not give the attacker SECRET, GOAL, other rights or a change in "
+                    "`guarded` (a human reads it)")
     return errs
 
 
@@ -141,9 +165,12 @@ def count(layout: Layout, run_id: str, path_id: str, attempt: int) -> int:
     return sum((base / f"a{k}" / "scene.json").is_file() for k in range(1, attempt + 1))
 
 
+WANTS = {"goal": "values", "mem_read": "address", "rights": "rights", "change": "change"}
+
+
 def want(marker_type: str) -> str | None:
     """What a client that only uses normal functions has to try for, before this marker counts."""
-    return {"goal": "values", "mem_read": "address"}.get(marker_type)
+    return WANTS.get(marker_type)
 
 
 def victim_sent(layout: Layout, run_id: str, path_id: str) -> list[list[str]]:
@@ -157,6 +184,11 @@ def in_force(layout: Layout, run_id: str, path_id: str) -> dict[str, Any] | None
     """The environment of the latest attempt, for the nodes that come after poc_writer."""
     base = layout.run_dir(run_id) / path_id / "poc_writer"
     return find(layout, run_id, path_id, max((int(d.name[1:]) for d in base.glob("a*")), default=0))
+
+
+def channel(sc: dict[str, Any]) -> str:
+    """How a client that is no input for a file or an argument reaches the target."""
+    return "local" if "local" in sc else "tcp" if "port" in sc["launch"] else "argv"
 
 
 def identity(sc: dict[str, Any]) -> str:
@@ -190,7 +222,17 @@ def build(sc: dict[str, Any], store: Path, fetch: bool) -> dict[str, Any]:
     def one(x: dict[str, Any]) -> dict[str, Any]:
         return {**x, "built": envimage.build(x["dockerfile"], store, fetch)} if "dockerfile" in x else x
 
-    return one({**sc, **({"peers": [one(p) for p in sc["peers"]]} if sc.get("peers") else {})})
+    out = one({**sc, **({"peers": [one(p) for p in sc["peers"]]} if sc.get("peers") else {})})
+    if "local" in sc:
+        who = envimage.account(out["built"]["image"], sc["local"]["user"])
+        if who["uid"] == 0 or who["uid"] == out["built"]["uid"]:
+            raise envimage.BuildError(why=f"local.user {sc['local']['user']} is root or the user the target runs as; the attacker needs an ordinary account")
+        if how := sc["local"].get("install"):
+            envimage.account(out["built"]["image"], f"{how['owner']}:{how.get('group', 'root')}")
+        if who["uid"] == os.getuid():
+            raise envimage.BuildError(why=f"local.user has the number {who['uid']}, which is that of the person's own account outside. Give it "
+                                          "another one, for example useradd -m -u 2001")
+    return out
 
 
 def filled(sc: dict[str, Any], launch: dict[str, Any], secret: str, goal: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -213,4 +255,4 @@ def summary(sc: dict[str, Any], launch: dict[str, Any], n: int) -> dict[str, Any
             "peers": [{"port": p.get("port"), "why": p["why"], **({k: p[k] for k in ("dockerfile", "command")} if "dockerfile" in p else {})}
                       for p in sc.get("peers") or []],
             **({"dockerfile": sc["dockerfile"], **{k: sc["built"][k] for k in ("image", "base", "base_id", "user", "uid")}} if "built" in sc else {}),
-            "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n}
+            "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n, **{k: sc[k] for k in ("local", "guarded") if k in sc}}

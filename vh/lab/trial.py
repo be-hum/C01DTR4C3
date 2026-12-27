@@ -52,7 +52,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
         return {"errors": errs, "hint": "nothing was started and no call was used; fix these and call again"}
     cfg = run_config(layout, s["run_id"])
     if scene.needs_docker(sc) and not prove.uses_docker(cfg):
-        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no dockerfile, files, peers, victim or lock"]}
+        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no dockerfile, files, peers, victim, lock, local or guarded"]}
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
     ho = read_json(bundles.latest_out(layout, s["run_id"], s["current"]["path_id"], "handoff"))["body"]
     runner = runner or prove.make_runner(layout.work, cfg)
@@ -62,7 +62,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
         sid, launch, _ = prove.snapshot(ctx, ho, launch, runner, sc)
         used, extra = prove.in_scene(sc, launch, prove.program_hashes(ho, s["target"]))
         n = marker.new_nonce()
-        poc = PocSpec(marker_type="crash", channel="tcp" if "port" in launch else "argv", code="", launch=used, extra=extra)
+        poc = PocSpec(marker_type="crash", channel=scene.channel(sc), code="", launch=used, extra=extra)
         r = runner.run(sid, poc, n, "scene")
     except envimage.BuildError as e:
         return {"ok": False, "build_error": e.info, "next": "correct the Dockerfile and call again; the steps before this one are kept"}

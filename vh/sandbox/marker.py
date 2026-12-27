@@ -9,7 +9,9 @@ import re
 import secrets
 from typing import Any
 
-MARKER_TYPES = ("pc_control", "mem_write", "cmd_exec", "goal", "mem_read", "crash")
+MARKER_TYPES = ("pc_control", "mem_write", "cmd_exec", "goal", "mem_read", "rights", "change", "crash")
+# These show control over the target, not yet what an attacker has from it (SPEC 11.6)
+STEPS = {"pc_control": "execution_controlled", "mem_write": "memory_written"}
 
 PC_BASE_64 = 0x0000133700000000
 PC_MASK_64 = 0xFFFFFFF0
@@ -76,6 +78,10 @@ def marker_ok(ev: dict[str, Any], marker_type: str, nonce: str, *, bits: int, en
         return (ev.get("loot") or {}).get("got_goal") is True
     if marker_type == "mem_read":
         return ((ev.get("loot") or {}).get("address") or {}).get("ok") is True
+    if marker_type == "rights":
+        return bool(gained(ev))
+    if marker_type == "change":
+        return bool(ev.get("changed"))
     if marker_type == "crash":
         return bool(ev.get("crash"))
     raise ValueError(marker_type)
@@ -88,7 +94,7 @@ def marker_any(ev: dict[str, Any], marker_type: str, nonces: list[str], *, bits:
     if marker_type == "goal":  # a normal use that breaks off, or already gives the secret away, is no comparison
         return bool((ev.get("loot") or {}).get("got_secret") or ev.get("crash") or (ev.get("poc") or {}).get("exit") != 0
                     or marker_ok(ev, marker_type, "", bits=bits, endian=endian))
-    if marker_type == "mem_read":
+    if marker_type in ("mem_read", "rights", "change"):
         return bool(ev.get("crash") or (ev.get("poc") or {}).get("exit") != 0 or marker_ok(ev, marker_type, "", bits=bits, endian=endian))
     return any(marker_ok(ev, marker_type, n, bits=bits, endian=endian) for n in nonces)
 
@@ -105,6 +111,8 @@ def controlled(ev: dict[str, Any], marker_type: str, nonce: str, *, bits: int) -
         return bool((ev.get("loot") or {}).get("goal"))  # made up by vh for this execution; the PoC is not told it
     if marker_type == "mem_read":
         return True  # that the address is a new one in every execution takes two of them: moved()
+    if marker_type in ("rights", "change"):
+        return True  # the kernel's word, or this execution's nonce in a place only the target can write
     if marker_type == "crash":
         return False  # a crash shows no control, whatever else holds
     raise ValueError(marker_type)
@@ -134,8 +142,18 @@ def moved(runs: list[dict[str, Any]]) -> bool:
 
 def by_normal_use(ev: dict[str, Any], marker_type: str) -> bool:
     """Did the client that only uses normal functions get what the PoC is praised for?"""
+    if marker_type in ("rights", "change"):
+        return marker_ok(ev, marker_type, "", bits=64, endian="le")
     got = ev.get("loot") or {}
     return bool((got.get("address") or {}).get("ok") if marker_type == "mem_read" else got.get("got_secret") or got.get("got_goal"))
+
+
+def gained(ev: dict[str, Any]) -> list[dict[str, Any]]:
+    """Programs that knocked at vh's door with another user's or group's rights than the attacker's. The target itself does not
+    count, it has those rights anyway, and neither does a program that the scenario brought along."""
+    me = ev.get("attacker") or {}
+    own = {(ev.get("launch_used") or {}).get("argv", [""])[0]}
+    return [d for d in ev.get("door") or [] if me and (d["uid"], d["gid"]) != (me["uid"], me["gid"]) and d["exec"] not in own and not d.get("made")]
 
 
 def by_command(ev: dict[str, Any], nonce: str) -> bool:
@@ -213,9 +231,15 @@ Markers (checked by vh on the host, never by the PoC):
   is known either), and vh compares it with where the target's memory really is. Addresses below 4 GB do not count: a program
   linked to a fixed place and its heap lie there, so take one of a library, the stack or a large mapping. For targets where
   anyone may read any value.
+- rights: a command of yours runs with another user's rights (channel `local` only). Let it run `/snitch/prove $SNITCH_NONCE`, or
+  connect to the unix socket SNITCH_DOOR itself and send the nonce and a newline: vh asks the kernel which user is there. A shell
+  may give up rights that are only effective (uid 1000, euid 0); take them on fully first. `goal` fits when you get to read what
+  only the other user may read.
+- change: SNITCH_NONCE stands in one of the scene's `guarded` places, as content or as a file name, where the attacker may not write.
 - crash: the target dies, for defects whose whole effect is that the service is gone. Ends as `crash_only`.
+- pc_control and mem_write are steps: they show control, not yet what the attacker has from it, and give `danger_possible`.
 - benign must use the same launch and must not produce any marker.
-Grades: `confirmed` = marker. `danger_possible` = no marker, but both trigger runs (and not benign) show that a dangerous
+Grades: `confirmed` = a marker that is a result. `danger_possible` = one of the two steps, or no marker, but both trigger runs (and not benign) show that a dangerous
 action is possible: the stack protector or the allocator found overwritten memory, the target jumped to or wrote to a bad
 address, (path defects) wrote a file outside what its launch opens, or SECRET came back but was not used to reach GOAL. `crash_only` = it dies, nothing more is shown.
 """

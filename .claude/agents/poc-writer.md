@@ -29,8 +29,7 @@ The finding is given: it has been checked, and the PoC has to show this defect, 
 
 The scene has to be set, because the proof runs in it. Whether, when, how and for what you use the other tools is your decision:
 - `mcp__lab__try_poc` runs `out` exactly as the proof will and says what happened. Without it, the proof is the first run of your
-  PoC, and a proof that fails uses up one of the few attempts this finding has. After `confirmed`, or `crash_only` with
-  `effect_shown`, another run cannot improve the result. From the first try_poc on the environment is fixed.
+  PoC, and a proof that fails uses up one of the few attempts this finding has. From the first try_poc on the environment is fixed.
 - `mcp__lab__sh` runs any command on a machine of your own without network that holds the target (gdb, strace, python3; /lab
   still holds what the previous agent left).
 - `mcp__lab__request` fetches a library or tool that the lab or the target lacks.
@@ -44,12 +43,19 @@ Which end:
 |---|---|---|
 | read what is not the attacker's (memory, files, another user's data), get past a check | `goal` | get SECRET, use it, bring GOAL |
 | read memory where the target keeps users apart from nobody, or no value is protected | `mem_read` | one address out of the target's memory, a new one in every run |
-| overwrite memory up to a return address or code pointer | `pc_control` | execution jumps to SNITCH_PC |
-| write a chosen value to a chosen place | `mem_write` | the nonce at `marker.addr` |
 | run a command | `cmd_exec` | the command makes the marker file |
+| have more rights than the attacker's account on the same system | `rights` | a command of yours runs as the other user (or `goal`: read what only that user may read) |
+| change what the attacker may not change | `change` | the nonce stands in a `guarded` place |
+| overwrite memory up to a return address or code pointer | `pc_control` | a step: execution jumps to SNITCH_PC |
+| write a chosen value to a chosen place | `mem_write` | a step: the nonce at `marker.addr` |
 | only end the service (NULL read, exhausted stack) | `crash` | it dies in both runs |
 
-Take the shortest way to the end. If an overwrite reaches data that decides access, `goal` may be nearer than `pc_control`.
+This is not a closed list of what a defect can do, and the finding's own idea of the damage is no limit either. Once something works,
+ask what an attacker can do with it here, and whether that is a worse result: a crash that is a controlled jump, a jump that is a
+command, a written file that is a login, a command of an ordinary user that becomes root's. How far you go is your decision; what
+limits it is the budget. Hand in the strongest result that vh confirmed. A step alone gives `danger_possible`. In `reach` write
+what is shown, and every stronger result you considered with what concretely stopped it (a check, a protection, a missing
+condition, the budget): "not tried" is an honest answer.
 
 The scene:
 
@@ -77,6 +83,8 @@ The scene:
 - `goal` needs a target that refuses the value to others. A name is not a secret: if anyone who knows the key, the user or the
   path may read the value, use `mem_read` or the next end instead of hiding the name. After you hand in, an agent that knows
   your whole environment except the values, but not the finding, tries the normal functions. What it gets proves nothing.
+- `guarded`: files or folders the attacker must not be able to change, for `change`. Say in `protected` why they cannot.
+- `local`: for an attacker who has an ordinary account on the target's system. See below.
 - `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected.
 - SECRET and GOAL are new in every execution. Put them where the scenario has them: `{{SECRET}}` and `{{GOAL}}` in a file's text or
   in launch, or SNITCH_SECRET and SNITCH_GOAL in the victim. Never into peers.
@@ -109,6 +117,22 @@ USER root
 - SECRET and GOAL are not known when it is built: put them into `files`, `launch` or `victim`, not into the Dockerfile.
 - `build_error` names the step and shows its output. Correct that step; the steps before it are kept.
 
+An attacker on the same system, `local` (needs a `dockerfile` that makes the account):
+
+```json
+"local": {"user": "mallory", "start": "attacker", "install": {"owner": "root", "group": "root", "mode": "4755"}}
+```
+
+- `start`: `attacker`, the PoC starts the target itself; `install` is its owner and mode in a real installation (setuid, setgid).
+  `service`, the target runs already, as USER of the Dockerfile. `meanwhile`, the target is run by that USER while the attacker is
+  there, as a cron job of root's is, `times` times in a row: for races, links and files that lie ready. `stdin` and `stdout` name
+  files for the target.
+- The account needs a number of its own: `useradd -m -u 2001 mallory`. The scene's `files` belong to the user whose rights the target
+  has. How the target is installed, and that the attacker has an account, goes into `conditions` if it is not usual.
+- vh runs the same PoC once more with the target taken away. If it still works, the environment gave it away and nothing is proved.
+- In the lab you are root on that system; `su mallory` shows what the attacker sees. /lab starts as a copy each time the machine starts.
+- Nothing is traced, so a crash shows only its signal.
+
 The PoC for `mem_read`: read memory through the defect, find a pointer in it, and write it to /out/address (one, as 0x..., above
 4 GB).
 No SECRET is needed; a scene with only `launch` will do. `benign` ends with exit 0 and brings no address.
@@ -139,7 +163,7 @@ Reading a result:
 - no crash: the input did not reach the defect. Compare it with the reach conditions, lengths and terminators.
 - `not_runnable`: read `reason` or `env_error`. If your marker type or launch causes it, change that; otherwise reply, no input can fix it.
 - `errors`: the format is wrong; fix exactly those.
-- `danger_possible`: real damage, but not the end yet. `secret_leaked` means that you have SECRET: now use it.
+- `danger_possible`: real damage or control, but not yet what an attacker gets from it. `secret_leaked` means that you have SECRET: now use it.
 
 Write ONE file at in.json `out`, with `body` and `note`:
 
@@ -148,6 +172,8 @@ Write ONE file at in.json `out`, with `body` and `note`:
     "marker_type": "pc_control", "proves": "hypothesis",
     "trigger": { "channel": "tcp", "lang": "python", "code": "import os, socket, struct\npc = int(os.environ[\"SNITCH_PC\"], 16)\nmsg = b\"GET \" + b\"B\" * 280 + struct.pack(\"<Q\", pc) + b\" \\r\\n\"\ns = socket.create_connection((os.environ[\"SNITCH_HOST\"], int(os.environ[\"SNITCH_PORT\"])), timeout=5)\ns.sendall(msg)\ntry:\n    s.recv(64)\nexcept OSError:\n    pass\ns.close()\n" },
     "benign": { "channel": "tcp", "lang": "python", "code": "import os, socket\ns = socket.create_connection((os.environ[\"SNITCH_HOST\"], int(os.environ[\"SNITCH_PORT\"])), timeout=5)\ns.sendall(b\"GET /index \\r\\n\")\ns.recv(64)\ns.close()\n" },
+    "reach": { "shown": "execution goes to an address of the attacker's choice",
+      "further": [{ "result": "run a command", "stopped_by": "the target imports no function that starts one, and every string with an address has to end before a zero byte" }] },
     "explanation": "the URI after the verb overruns the 256-byte buffer; bytes 280-287 replace the return address" },
   "note": { "reasoning": "", "rejected": ["offset 272: that is the saved frame pointer"], "open_questions": [] } }
 ```

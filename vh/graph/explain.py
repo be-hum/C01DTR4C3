@@ -14,7 +14,7 @@ EMULATION = {"local_trigger": "이 함수만 실행했을 때 실제로 터졌�
 KNOWN = {"not_found": "공개된 기록을 찾지 못했습니다.", "distinct": "비슷한 공개 기록은 있지만 다른 버그로 보입니다.",
          "duplicate": "이미 공개된 버그입니다.", "unverifiable": "검색으로 확인하지 못했습니다. 이미 공개된 버그일 수 있습니다."}
 GRADE = {"confirmed": "증명됨: 공격 입력 두 번에서 모두 표식이 나왔고 정상 입력에서는 나오지 않았습니다.",
-         "danger_possible": "위험 행동 가능: 단순한 크래시를 넘는 손상을 두 번 모두 확인했지만, 공격자가 실행을 통제하는 것까지는 보이지 못했습니다.",
+         "danger_possible": "위험 행동 가능: 단순한 크래시를 넘는 손상을 두 번 모두 확인했지만, 공격자가 그것으로 얻는 결과까지는 보이지 못했습니다.",
          "crash_only": "크래시만 확인됨: 프로그램이 죽지만, 공격자가 실행을 통제한다는 증거는 없습니다.",
          "failed": "증명 실패: 공격 입력으로 아무 일도 일어나지 않았습니다.",
          "launch_error": "증명 실패: 샌드박스에서 프로그램이 제대로 시작되지 않았습니다.",
@@ -22,18 +22,26 @@ GRADE = {"confirmed": "증명됨: 공격 입력 두 번에서 모두 표식이 �
          "duplicate": "이미 공개된 버그라 증명하지 않았습니다.", "gate1_rejected": "관문 1에서 거절하셔서 증명하지 않았습니다."}
 REACHED = ("증명됨: 공격자가 시나리오에서 노리는 값을 두 번 모두 가져왔고, 시도한 정상 사용으로는 나오지 않았습니다. "
            "이 값은 실행마다 바뀌며 PoC는 미리 알 수 없습니다.")
+RIGHTS = ("권한 상승 증명됨: 일반 계정으로 들어온 공격자의 명령이 두 번 모두 다른 사용자의 권한으로 실행됐습니다. 사용자 번호는 커널이 알려 준 것이고, "
+          "대상을 빼면 같은 공격이 통하지 않았습니다.")
+CHANGED = "데이터 변조 증명됨: 공격자가 쓸 수 없어야 하는 곳에 공격자의 값이 두 번 모두 들어갔습니다. 값은 실행마다 바뀝니다."
 ENDS = ("서비스 중단 확인: 공격 입력 두 번에서 모두 프로그램이 죽었고 정상 입력에서는 죽지 않았습니다. "
         "이 결함으로 할 수 있는 일은 여기까지라고 보고 더 시도하지 않았습니다.")
 EXPOSED = ("메모리 노출 증명됨: 실행 중인 프로그램의 내부 주소를 두 번 모두 빼냈습니다. 주소는 실행마다 바뀌어 미리 알 수 없습니다. "
            "프로그램이 답해서는 안 되는 메모리를 읽었다는 뜻이고, 다른 사용자의 데이터가 유출된다는 증명은 아닙니다.")
+PROVEN = {"goal": REACHED, "mem_read": EXPOSED, "rights": RIGHTS, "change": CHANGED}
 MARKER = {"pc_control": "실행 위치를 매번 바뀌는 주소로 옮기기", "mem_write": "지정한 메모리에 매번 바뀌는 값 쓰기",
           "cmd_exec": "매번 바뀌는 이름의 파일을 만드는 명령 실행시키기",
           "goal": "시나리오에서 공격자가 노리는 값까지 가져오기", "mem_read": "실행마다 바뀌는 내부 메모리 주소 빼내기",
+          "rights": "공격자의 명령을 다른 사용자의 권한으로 실행시키기", "change": "지켜야 할 곳에 매번 바뀌는 값 써넣기",
           "crash": "서비스가 죽는 것 보이기"}
+KIND = {"trigger": "공격", "benign": "정상", "absent": "대상을 뺀"}
 DANGER = {"stack_overwritten": "스택의 버퍼 밖을 덮어쓴 것을 스택 보호장치가 발견했습니다. 이 보호장치를 피하지 못하면 피해는 프로그램 중단에 그칩니다.",
           "heap_corrupted": "힙 관리 정보가 망가진 것을 메모리 할당기가 발견했습니다.",
           "jump_to_bad_address": "프로그램이 엉뚱한 주소로 실행을 옮겼습니다.",
           "write_to_bad_address": "프로그램이 엉뚱한 주소에 값을 쓰려고 했습니다.",
+          "execution_controlled": "프로그램의 실행 위치를 공격자가 정한 곳으로 옮겼습니다. 중간 단계이며, 이것으로 명령을 실행하거나 값을 빼내는 것까지는 보이지 못했습니다.",
+          "memory_written": "공격자가 정한 메모리에 정한 값을 썼습니다. 중간 단계이며, 이것으로 얻는 결과까지는 보이지 못했습니다.",
           "secret_leaked": "프로그램이 지키던 비밀값을 공격자가 빼냈습니다. 그 값으로 얻는 것까지는 보이지 못했습니다.",
           "not_compared": "공격은 두 번 모두 성공했지만, 정상 사용으로도 같은 것을 얻을 수 있는지 비교하지 못했습니다.",
           "file_written_outside": "실행 설정에서 열어 주지 않은 폴더에 파일을 썼습니다."}
@@ -122,6 +130,13 @@ def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
     if built:
         out += [f"- **운영체제:** 에이전트가 쓴 Dockerfile로 만든 이미지 (`{env.get('base')}`, 이미지 `{str(env.get('image'))[7:19]}`). 전문은 아래에 있습니다.",
                 f"- **대상을 실행한 사용자:** `{env.get('user')}`" + (" (컨테이너 안의 root)" if env.get("uid") == 0 else "")]
+    if here := env.get("local"):
+        how, start = here.get("install"), {"attacker": "공격자가 직접 실행", "service": "공격 전부터 실행 중", "meanwhile": "공격자가 있는 동안 대상이 자기 권한으로 실행됨"}
+        out.append(f"- **공격자의 위치:** 같은 시스템의 일반 계정 `{here['user']}`. 대상은 {start[here['start']]}")
+        if how:
+            out.append(f"- **대상의 소유자와 권한 비트:** `{how['owner']}:{how.get('group', 'root')}`, `{how['mode']}`")
+    if env.get("guarded"):
+        out.append("- **공격자가 바꿀 수 없어야 하는 곳:** " + _line(", ".join(f"`{f}`" for f in env["guarded"]), 1500))
     if env.get("files"):
         out.append("- **넣은 파일:** " + _line(", ".join(f"`{f}`" for f in env["files"]), 1500))
     for p in env.get("peers") or []:
@@ -141,8 +156,10 @@ def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
         warn.append("대상을 root로 실행했습니다. 실제로도 root로 실행되는 프로그램인지 봐 주세요.")
     if (env.get("versions") or 1) > 1:
         warn.append(f"시도하는 동안 환경을 {env['versions']}번 새로 정했습니다. 판정은 마지막 환경에 대한 것입니다.")
+    if (env.get("local") or {}).get("install"):
+        warn.append("대상의 소유자와 권한 비트는 에이전트가 정한 것입니다. 실제 설치에서도 그런지 봐 주세요.")
     if env.get("protected"):
-        warn.append("비밀값이나 목표 값을 정상 기능으로도 얻을 수 있는 환경이라면 이 증명은 의미가 없습니다. 위의 이유와 정상 사용으로 시도한 목록을 봐 주세요.")
+        warn.append("공격으로 얻은 것을 정상 기능으로도 얻을 수 있는 환경이라면 이 증명은 의미가 없습니다. 위의 이유와 정상 사용으로 시도한 목록을 봐 주세요.")
     contents, sent = env.get("contents") or [], env.get("sent")
     if contents or sent or env.get("victim") and "contents" in env:
         out += ["", "### 코드가 기록한 환경의 내용", "에이전트의 설명이 아니라 실제로 넣고 보낸 내용입니다. `<00>`처럼 적힌 것은 화면에 보이지 않는 글자이고, "
@@ -194,17 +211,41 @@ def _steps(runs: list[dict[str, Any]]) -> list[str]:
             out.append(f"| {'공격' if r.get('kind') == 'trigger' else '정상'} {r.get('run')} | `{a.get('value')}` | "
                        f"{'예, ' + _line((a.get('region') or [0, 0, ''])[2] or '이름 없는 영역', 100) if a.get('ok') else '아니오'} |")
         return out
+    out = []
+    if any(r.get("door") for r in runs):
+        out = ["", "### 누구의 권한으로 실행됐나", "공격 코드가 실행시킨 명령이 ColdTrace가 연 소켓에 접속했을 때, 커널이 알려 준 사용자 번호입니다. 0은 컨테이너 안의 root입니다.", "",
+               "| 실행 | 공격자의 사용자/그룹 | 명령의 사용자/그룹 | 명령 |", "|---|---|---|---|"]
+        for r in runs:
+            me = r.get("attacker") or {}
+            out += [f"| {KIND.get(str(r.get('kind')), '')} {r.get('run')} | {me.get('uid')}/{me.get('gid')} | {d['uid']}/{d['gid']} | "
+                    f"`{_line(' '.join(d.get('argv') or []) or d['exec'], 150).replace('|', ' ').replace('`', chr(39))}` |" for d in (r.get("door") or [])[:5]]
+    if any(r.get("changed") for r in runs):
+        out += ["", "### 공격이 바꾼 곳", *(f"- {KIND.get(str(r.get('kind')), '')} {r.get('run')}: " + _line(", ".join(f"`{p}`" for p in r["changed"]), 600)
+                                       for r in runs if r.get("changed"))]
+    if any(r.get("ran_as_uid") for r in runs):
+        out += ["", "- **명령을 실행한 사용자 번호 (0은 컨테이너 안의 root):** " + ", ".join(str(u) for u in sorted({u for r in runs for u in r.get("ran_as_uid") or []}))]
     if not any((r.get("planted") and (r.get("got") or {}).get("secret")) or (r.get("got") or {}).get("goal") for r in runs):
-        return []
-    out = ["", "### 공격이 가져온 것", "비밀값과 목표 값은 ColdTrace가 실행마다 새로 만든 가짜 값이고, PoC에는 알려 주지 않습니다.", "",
+        return out
+    out += ["", "### 공격이 가져온 것", "비밀값과 목표 값은 ColdTrace가 실행마다 새로 만든 가짜 값이고, PoC에는 알려 주지 않습니다.", "",
            "| 실행 | 심어 둔 비밀값 | 빼냈나 | 심어 둔 목표 값 | 가져왔나 |", "|---|---|---|---|---|"]
     for r in runs:
         p, g = r.get("planted") or {}, r.get("got") or {}
-        out.append(f"| {'공격' if r.get('kind') == 'trigger' else '정상'} {r.get('run')} | `{p.get('secret')}` | "
+        out.append(f"| {KIND.get(str(r.get('kind')), '정상')} {r.get('run')} | `{p.get('secret')}` | "
                    f"{'예' if g.get('secret') else '아니오'} | `{p.get('goal')}` | {'예' if g.get('goal') else '아니오'} |")
     says = next((r["poc_says"] for r in runs if r.get("kind") == "trigger" and r.get("poc_says")), [])
     if says:
         out += ["", "공격 과정 (PoC가 출력한 말):", *_quote("\n".join(says), 2000)]
+    return out
+
+
+def _reach(reach: dict[str, Any] | None) -> list[str]:
+    """How far the attack went. A result that nobody showed may still be possible."""
+    if not reach:
+        return []
+    out = ["", "### 어디까지 갔고 무엇이 막았나", f"- **보인 것 (에이전트):** {_line(reach['shown'], 800)}"]
+    out += [f"- **보이지 못한 것 (에이전트):** {_line(f['result'], 400)}. 막은 것: {_line(f['stopped_by'], 600)}" for f in reach["further"]]
+    if reach["budget"]["spent"]:
+        out.append(f"- **비용 한도에서 멈춤 (코드):** 이 시도에 허용된 호출 {reach['budget']['of']}번을 다 썼습니다. 더 큰 결과가 가능한지는 정해지지 않았습니다.")
     return out
 
 
@@ -215,8 +256,8 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None,
     mt = prove.get("marker_type")
     for d in prove.get("danger") or []:
         out.append(f"- **확인한 손상:** {DANGER.get(d, d)}")
-    if grade == "confirmed" and mt in ("goal", "mem_read"):
-        out[1] = f"**`{grade}`** {REACHED if mt == 'goal' else EXPOSED}"
+    if grade == "confirmed" and mt in PROVEN:
+        out[1] = f"**`{grade}`** {PROVEN[mt]}"
     if prove.get("effect_shown"):
         out[1] = f"**`{grade}`** {ENDS}"
     env, more = _scene(prove.get("environment"))
@@ -228,8 +269,9 @@ def _proof(grade: Any, prove: dict[str, Any] | None, poc: dict[str, Any] | None,
     for r in prove.get("runs") or []:
         what = f"신호 {r['signal']}로 죽음" if r.get("signal") else "죽지 않음"
         mark = "표식 있음" if r.get("marker_found") else "표식 없음"
-        out.append(f"- {'공격' if r.get('kind') == 'trigger' else '정상'} 입력: {what}, {mark}")
+        out.append(f"- {KIND.get(str(r.get('kind')), '정상')} {'실행' if r.get('kind') == 'absent' else '입력'}: {what}, {mark}")
     out += _steps(prove.get("runs") or [])
+    out += _reach(prove.get("reach"))
     same, more = _normal_use(prove.get("normal_use"))
     out += same
     warn += more

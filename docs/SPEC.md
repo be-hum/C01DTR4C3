@@ -303,7 +303,7 @@ class Edge:
 | E21 | gate1 → poc_writer | 사람 승인 | — |
 | E22 | gate1 → recorder | 사람 거절 | — |
 | E23 | poc_writer → prove | 비교할 것이 없음 | — |
-| E90 | poc_writer → normal_use | 표식이 `goal`이나 `mem_read`이고 이 환경에서 비교한 적이 없음(11.12) | — |
+| E90 | poc_writer → normal_use | 표식이 `goal`, `mem_read`, `rights`, `change`이고 이 환경에서 비교한 적이 없음(11.12) | — |
 | E91 | normal_use → prove | 항상 | — |
 | E33z | normal_use → prove | `commit_failed == true`. 비교가 없으므로 `confirmed`가 될 수 없다 | — |
 | E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
@@ -721,6 +721,8 @@ host vh
 | `cmd_exec` | 파일 `/snitch_marker/<nonce>` | 대상이 띄운 명령의 인자에 nonce가 있고(11.6), 실행 후 호스트의 marker_dir에 정확히 그 이름의 파일 존재. 다른 이름(이전 nonce 등)은 무효 |
 | `goal` | 시나리오의 GOAL(11.10). 실행마다 새로 만들고 PoC에는 알려 주지 않는다 | PoC가 `/out/goal`에 쓴 것(tcp가 아니면 대상의 출력)에 GOAL이 있음. benign은 끝까지 실행되고(exit 0) SECRET도 GOAL도 얻지 못해야 한다 |
 | `mem_read` | 대상의 주소 하나. 이 표식에서만 ASLR을 켜므로 실행마다 바뀐다 | PoC가 `/out/address`에 쓴 주소가 대상의 읽을 수 있는 메모리에 있고, 다른 trigger 실행에서는 그 영역이 그 자리에 없었음. 4 GB 미만의 주소와 4 GB 넘게 매핑한 대상은 추측할 수 있으므로 인정하지 않는다. tcp와 x86_64만. 등급은 `confirmed`이고 사람에게는 **메모리 노출**로 보인다: 다른 사용자의 데이터가 유출된다는 증명은 아니다 |
+| `rights` | 이 실행의 nonce | nonce를 말하며 vh의 소켓(`/snitch_door/door`)에 접속한 프로그램의 유효 사용자나 그룹이 공격자의 것과 다름. 번호는 커널이 준다(`SO_PEERCRED`). 대상 프로그램 자신과 환경이 만든 프로그램은 세지 않는다. `local` 환경에서만 (11.13) |
+| `change` | 이 실행의 nonce | 실행이 끝났을 때 시나리오의 `guarded` 안에 nonce가 내용이나 파일 이름으로 있음 |
 | `crash` | 없음. 서비스가 죽는 것이 전부인 결함용 | `confirmed`가 될 수 없다. 두 trigger가 죽고 benign이 살면 `crash_only`에 `effect_shown`을 붙이고 재시도하지 않는다. 메모리를 덮거나 명령을 실행하는 CWE에는 쓸 수 없다(commit이 거부) |
 
 - nonce는 `secrets.token_hex(4)`, 발급 기록을 `runs/<id>/<path_id>/prove/a<k>/nonces.json`에 남김. 확인은 **그 실행에 발급한 nonce**와만 대조 → 이전 nonce 재사용은 자동 무효(M4 테스트).
@@ -735,14 +737,18 @@ c1 = all(marker_ok(r) for r in trig)                 # 2회 모두
 c2 = not marker_found(ben)                           # benign에 표식 없음 (benign의 '어떤' nonce 표식도 없어야)
 c3 = c1 and marker_type의 통제 조건 성립 (11.5)
 c4 = 표식이 대상 프로세스 쪽에서만 관찰 가능한 위치에서 확인됨 (구성상 참, 구성 검사로 판정: inner에 marker bind 없음)
-if c1 and c2 and c3 and c4 and 표식이 goal이나 mem_read:  정상 사용과 비교 (11.12)
+if c1 and c2 and c3 and c4 and 표식이 pc_control이나 mem_write: -> danger_possible (중간 단계)
+if c1 and c2 and c3 and c4 and 표식이 goal, mem_read, rights, change:  정상 사용과 비교 (11.12)
 if c1 and c2 and c3 and c4:                         -> confirmed
 elif c4 and all(danger(r) for r in trig) and not danger(ben): -> danger_possible
 elif any(r.crash for r in trig):                     -> crash_only
 else:                                                -> failed
 ```
 - **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 파일 경로 계열 CWE에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`), 시나리오의 SECRET이 나왔지만 GOAL까지는 못 감(`secret_leaked`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
+- **중간 단계와 결과 (2026-12-27, 사용자 지시 "결국 공격자가 얻어낼 수 있는 결과까지를 보일 수 있어야 PoC로써 의미가 있지")**: `pc_control`과 `mem_write`는 대상을 통제한다는 것까지만 보이고, 공격자가 그것으로 무엇을 얻는지는 보이지 않는다. 그래서 `confirmed`가 아니라 `danger_possible`(`execution_controlled`, `memory_written`)이다. `graph.results_only`가 없는 예전 run은 예전 기준으로 끝나고, 이미 나온 판정은 바뀌지 않는다.
+- **한도를 두지 않는다 (2026-12-27, 사용자 지시 "그냥 위험해 보인다 - 뭘 할 수 있지? - 여기까지 문제가 되네?")**: PoC의 끝은 가설이 적은 피해에 묶이지 않는다. 한 시도 안에서 더 갈지는 poc_writer가 정하고, 멈추게 하는 것은 비용 한도(`lab.poc_calls`)뿐이다. 제출물의 `reach`에 보인 것과, 생각한 더 큰 결과마다 막은 것을 적는다(commit이 요구). prove는 여기에 쓴 호출 수와 한도에서 멈췄는지를 코드로 더해(`reach.budget`) 관문 2에 보인다. `reach`는 기록일 뿐 판정은 읽지 않는다.
 - **cmd_exec은 명령 실행이어야 한다 (2026-12-24)**: 대상이 띄운 프로그램의 명령줄에 nonce가 있어야 c3가 참이다(native는 gdb의 exec 감시, qemu-user는 strace 기록). 대상이 스스로 쓴 파일은 인정하지 않는다. uftpd에서 정상 업로드로 만든 표식이 `confirmed`가 된 일이 있었다.
+- `cmd_exec`의 기록에는 명령마다 유효 사용자 번호(`ran_as_uid`)가 남는다.
 - benign이 크래시하면 판정은 바꾸지 않고 증거에 `benign_crashed: true` 경고를 남긴다.
 - `env_error`: 샌드박스·qemu·gdb·교차 sysroot 없음/오류처럼 재시도로 바뀌지 않는 것. 대상 자체의 크래시는 env_error가 아니다.
 - (M4 결정) **포트 대기 시간 초과와 준비 전 종료는 `launch_error`**로 판정한다. 이 절의 초안은 포트 대기 초과를 env_error로 적었지만 11.7("포트가 안 열린다 → PoC 쪽 오류")과 어긋나서 11.7을 따랐다. 피드백에 사유(`port_not_open` / `exited_before_ready`), 종료 코드, stderr 마지막 20줄, 실제로 열린 포트 목록을 넣는다.
@@ -816,7 +822,7 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 
 ### 11.12 정상 사용과의 비교 (사용자 승인 2026-12-27)
 `goal`은 "정상 사용으로는 얻을 수 없다"를 전제로 하는데, 그 전제를 확인하던 benign은 PoC를 쓴 에이전트가 같이 썼다. 그래서 benign이 쉬운 방법을 빠뜨리면 결함이 고쳐진 프로그램에서도 정상 명령만으로 `confirmed`가 나올 수 있었다. 이제 결함을 모르는 에이전트가 따로 시도한다.
-- **normal_use 노드**: PoC의 표식이 `goal`이나 `mem_read`일 때, PoC가 제출된 뒤 prove 전에 한 번 돈다. 환경의 이름과 설정은 모두 알고 값만 모른다. 이름은 비밀이 아니기 때문이다. 환경을 시험할 때 피해자가 보낸 바이트를 Python 리터럴(`victim_sent`)로 받으므로 보이지 않는 바이트가 든 이름도 그대로 쓸 수 있다. 실행 중에 정해지는 이름은 스크립트가 `/poc/victim.json`에서 읽는다. 여기에는 피해자가 실제로 보낸 바이트가 있고 SECRET과 GOAL만 가려져 있다(`watch.py`, `shown.py`). 환경(`scene.identity`)과 `want`가 같으면 재시도에서 다시 부르지 않고 앞의 스크립트를 쓴다.
+- **normal_use 노드**: PoC의 표식이 `goal`, `mem_read`, `rights`, `change`일 때, PoC가 제출된 뒤 prove 전에 한 번 돈다. 환경의 이름과 설정은 모두 알고 값만 모른다. 이름은 비밀이 아니기 때문이다. 환경을 시험할 때 피해자가 보낸 바이트를 Python 리터럴(`victim_sent`)로 받으므로 보이지 않는 바이트가 든 이름도 그대로 쓸 수 있다. 실행 중에 정해지는 이름은 스크립트가 `/poc/victim.json`에서 읽는다. 여기에는 피해자가 실제로 보낸 바이트가 있고 SECRET과 GOAL만 가려져 있다(`watch.py`, `shown.py`). 환경(`scene.identity`)과 `want`가 같으면 재시도에서 다시 부르지 않고 앞의 스크립트를 쓴다.
 - **격리**: 결함에 관한 것은 입력에 없고, 실험실의 `/lab`도 reason, poc_writer와 다른 폴더다. 호출은 `lab.normal_calls`(15)번.
 - **판정은 코드가 한다**: trigger와 benign만으로 `confirmed`나 `secret_leaked`일 때 그 스크립트를 prove에서 한 번 실행한다.
 
@@ -834,6 +840,16 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 - **한계**: `held`는 시도한 방법으로 얻지 못했다는 뜻이지 방법이 없다는 뜻이 아니다. 그래서 시도 목록을 사람에게 보인다. 피해자의 바이트는 Python의 `socket`으로 보낸 것만 기록한다. `pc_control`, `mem_write`, `cmd_exec`은 정상 사용으로 나올 수 없는 결과를 직접 보므로 비교하지 않는다.
 
 ---
+
+### 11.13 대상과 같은 시스템의 공격자 (사용자 지시 2026-12-27)
+권한 상승은 일반 계정의 공격자와 권한이 더 높은 대상이 한 시스템에 있어야 보일 수 있다. 이전에는 PoC가 늘 다른 컨테이너에 있었고, tcp가 아니면 대상보다 먼저 끝났으며, `no-new-privileges`가 setuid를 막았고, 명령의 사용자를 기록하지 않았다.
+- **scene의 `local`**: `user`(공격자의 계정), `start`, `install`(대상의 소유자와 모드), `stdin`, `stdout`, `times`. 계정과 시스템은 `dockerfile`이 만든다. `start`는 `attacker`(공격자가 setuid 대상을 직접 실행), `service`(이미 도는 대상), `meanwhile`(공격자가 준비하고 `/out/ready`를 만들면 대상이 자기 권한으로 돌고, 끝나면 `/out/done`. 경쟁 상태와 링크용)이다.
+- **실행** (`vh/sandbox/local.py`): 채널은 `local`이고 표식은 `rights`, `goal`, `change`다. PoC는 대상의 컨테이너에서 그 계정으로 돈다. gdb를 붙이지 않는다. 추적하면 setuid가 듣지 않고 경쟁 상태의 시간이 달라지기 때문이다.
+- **대상을 뺀 실행**: 공격을 한 번 더, 대상을 실행할 수 없게 한 상태로 돌린다. 그래도 표식이 나오면 환경이 권한을 내준 것이므로 인정하지 않는다.
+- **정상 사용과의 비교** (11.12): 그 계정으로 도는 스크립트가 대상을 실행하거나, 소켓에 접속하거나, 시스템의 파일을 연 것이 있어야 비교로 센다(`talk.py`).
+- **컨테이너에서 풀어 준 것은 `no-new-privileges` 하나이고 `local` 환경에서만이다.** 없으면 setuid 프로그램이 권한을 얻지 못해 시험 자체가 성립하지 않는다. 호스트와 나누는 것은 그대로다: 얻을 수 있는 권한의 상한(capability bounding set)은 `USER root` 환경의 root와 같고 `SYS_ADMIN`, `NET_ADMIN`, `SYS_MODULE`, `MKNOD`가 없다. seccomp가 mount와 새 네임스페이스를 막는다. 네트워크, Docker 소켓, 호스트 폴더가 없고, 쓸 수 있는 호스트 폴더는 결과를 받는 하나(0700)뿐이며 호스트는 거기서 링크를 따라가지 않는다. 공격자의 사용자 번호는 vh를 돌리는 사람의 것과 달라야 한다. 실험실은 `/lab`의 사본을 쓴다.
+- **남는 위험**: 다른 컨테이너와 마찬가지로 커널을 호스트와 함께 쓴다. 커널 자체의 결함을 쓰는 코드는 컨테이너로 막을 수 없으므로 커널 익스플로잇은 이 환경의 대상이 아니다.
+- **한계**: x86_64와 Docker만. 대상이 죽으면 신호만 남는다. 소유자와 모드가 실제 설치와 같은지는 코드가 모르므로 관문 2에서 사람이 본다.
 
 ## 12. 외부 기억 (kb/)
 
@@ -956,6 +972,7 @@ N_CHECK = 2
 N_EMU = 2
 N_PROVE = 3
 normal_use = true
+results_only = true       # 실행 통제와 메모리 쓰기만으로는 confirmed가 아니다 (11.6)
 commit_retries = 2
 
 [enumerate]

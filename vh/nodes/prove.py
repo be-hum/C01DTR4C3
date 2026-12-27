@@ -11,7 +11,7 @@ from typing import Any
 from elftools.elf.elffile import ELFFile
 
 from vh.jsonio import read_json, sha256_file, write_json
-from vh.lab import attach
+from vh.lab import attach, calls
 from vh.nodes import bundles, scene
 from vh.sandbox import docker, marker
 from vh.sandbox.base import (
@@ -31,10 +31,12 @@ STDERR_LINES = 20
 
 # -- judgement (pure) ------------------------------------------------------------------------------------------------
 def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits: int, endian: str,
-          cwe: str | None = None, launch: dict[str, Any] | None = None, normal: str | None = None) -> dict[str, Any]:
+          cwe: str | None = None, launch: dict[str, Any] | None = None, normal: str | None = None,
+          absent: Evidence | None = None, steps_count: bool = False) -> dict[str, Any]:
     """SPEC 11.6. Deterministic over the evidence; no clock, no randomness. `normal`: what became of the attempt to get the same
-    by normal use (SPEC 11.12): "held", "reached" or "unchecked"; None when it does not matter or does not decide yet."""
-    runs = trig + ([ben] if ben else [])
+    by normal use (SPEC 11.12): "held", "reached" or "unchecked"; None when it does not matter or does not decide yet.
+    `absent`: the attack in the same system without the target. `steps_count`: runs from before a step alone stopped being a proof."""
+    runs = trig + ([ben] if ben else []) + ([absent] if absent else [])
     conds = {"c1": False, "c2": False, "c3": False, "c4": False}
     if any(r.get("launch_error") for r in runs):
         return {"verdict": "launch_error", "conditions": conds}
@@ -44,18 +46,22 @@ def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits:
         raise ValueError("judge needs every run unless one hit a launch or environment error")
     nonces = [r["nonce"] for r in runs]
     c1 = all(marker.marker_ok(r, marker_type, r["nonce"], bits=bits, endian=endian) for r in trig)
-    c2 = not marker.marker_any(ben, marker_type, nonces, bits=bits, endian=endian)
+    c2 = not marker.marker_any(ben, marker_type, nonces, bits=bits, endian=endian) and not (absent and marker.by_normal_use(absent, marker_type))
     c3 = (c1 and len(set(nonces)) == len(nonces)
           and all(marker.controlled(r, marker_type, r["nonce"], bits=bits) for r in trig)
           and (marker_type != "mem_read" or marker.moved(trig)))
     c4 = all((r.get("config_check") or {}).get("inner_sees_marker") is False
              and (r.get("config_check") or {}).get("inner_binds_marker") is False for r in runs)
     conds = {"c1": c1, "c2": c2, "c3": c3, "c4": c4}
+    if c1 and c2 and c3 and c4 and marker_type in marker.STEPS and not steps_count:
+        return {"verdict": "danger_possible", "conditions": conds, "danger": [marker.STEPS[marker_type]]}
     if c1 and c2 and c3 and c4 and normal in (None, "held"):
         return {"verdict": "confirmed", "conditions": conds}
     if c1 and c2 and c3 and c4 and normal == "unchecked":
         return {"verdict": "danger_possible", "conditions": conds, "danger": ["not_compared"]}
-    seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in runs]
+    seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in trig + [ben]]
+    if absent and marker.by_normal_use(absent, "goal"):
+        seen = [None if x == "secret_leaked" else x for x in seen]
     if normal == "reached":  # what anyone can have is no damage; other damage still counts
         seen = [None if x == "secret_leaked" else x for x in seen]
     if c4 and all(seen[:-1]) and not seen[-1]:
@@ -151,6 +157,12 @@ def run_summary(i: int, r: Evidence, marker_type: str, bits: int, endian: str) -
     }
     if marker_type == "pc_control":
         out["expected_pc"] = hex(marker.derive_pc(r["nonce"], bits))
+    if marker_type == "cmd_exec":
+        out["ran_as_uid"] = sorted({c["uid"] for c in r.get("commands") or [] if c.get("uid") is not None and any(r["nonce"] in a for a in c["argv"])})
+    if r.get("attacker"):
+        out["attacker"], out["door"] = r["attacker"], r.get("door") or []
+    if marker_type == "change":
+        out["changed"] = r.get("changed") or []
     if marker_type == "mem_read":
         out["address"] = (r.get("loot") or {}).get("address")
         out["poc_says"] = _last_lines((r.get("poc") or {}).get("stdout_tail", ""))
@@ -190,6 +202,8 @@ def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, en
                  dir_empty_before=r.get("marker_dir_empty_before"))
     elif marker_type in ("goal", "mem_read"):
         m.update(r.get("loot") or {})
+    elif marker_type in ("rights", "change"):
+        m.update({k: r.get(k) for k in ("attacker", "door", "changed")})
     elif marker_type == "crash":
         m.update(signal=(rec.get("crash") or {}).get("signal"))
     else:
@@ -229,6 +243,18 @@ NORMAL_SAYS = {
     "reached": "normal use: an agent that did not know the finding got the same with normal functions of the target, so what this PoC "
                "brought back proves nothing in this environment",
     "unchecked": "normal use: there is no usable comparison (none was made, it failed, or it exchanged nothing with the target), so `confirmed` is not possible"}
+
+
+def reach_says(reach: dict[str, Any], j: dict[str, Any]) -> list[str]:
+    """How far the attack got and what stopped it. The verdict part is code's, the rest is what the agent handed in."""
+    out = []
+    if set(j.get("danger") or []) & set(marker.STEPS.values()):
+        out.append("reach: this is control over the target, a step. What an attacker has from it (a command, data, rights) is not shown")
+    out.append("reach: the agent says that it showed: " + reach["shown"])
+    out += [f"reach: not shown: {f['result']}; stopped by: {f['stopped_by']}" for f in reach["further"]]
+    if reach["budget"]["spent"]:
+        out.append(f"reach: the attempt ended at its limit of {reach['budget']['of']} lab calls, so more may be possible")
+    return out
 
 
 def normal_run(run: Any, code: str, mt: str) -> tuple[str, dict[str, Any], Evidence]:
@@ -323,13 +349,17 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
         except EnvError as e:
             return {"run_kind": kind, "nonce": n, "env_error": str(e), "snapshot_id": sid}
 
-    plan = ["trigger"] * TRIGGER_RUNS + ["benign"]
+    plan = ["trigger"] * TRIGGER_RUNS + ["benign"] + (["absent"] if sc and "local" in sc else [])
+    absent: Evidence | None = None
+    steps_count = not ctx.cfg["graph"].get("results_only")
     for i, kind in enumerate(plan, 1):
-        r = one(kind, pw["trigger" if kind == "trigger" else "benign"])
+        r = one(kind, pw["benign" if kind == "benign" else "trigger"])
         n = r["nonce"]
         write_evidence(ev_dir, i, r, mt, bits, endian)
         if kind == "trigger":
             trig.append(r)
+        elif kind == "absent":
+            absent = r
         else:
             ben = r
         if r.get("launch_error") or r.get("env_error"):
@@ -341,7 +371,7 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     if missed:
         j = {"verdict": "crash_only" if trig[0].get("crash") else "failed", "conditions": {f"c{i}": False for i in range(1, 5)}}
     else:
-        j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch)
+        j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, absent=absent, steps_count=steps_count)
         if sc and scene.want(mt) and ctx.cfg["graph"].get("normal_use") and (j["verdict"] == "confirmed" or j.get("danger") == ["secret_leaked"]):
             ref = scene.compared(ctx.layout, ctx.run_id, pid, sc, scene.want(mt))
             normal, seen = "unchecked", {}
@@ -353,16 +383,21 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
                 seen["tried"] = nu["tried"]
                 base["inputs"]["normal_use"] = ctx.layout.rel(ref)
             if ref or not quick:
-                j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, normal=normal)
+                j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, normal=normal, absent=absent, steps_count=steps_count)
             base["normal_use"] = {"result": normal if ref or not quick else "comes after you hand in", **seen}
     if other:  # the verdict is about that one; the hypothesis keeps what the lab showed for it
         base.update(other_defect=other, hypothesis_grade="crash_only" if (ho.get("repro") or {}).get("reproduced") else "failed")
-    runs = [run_summary(i, r, mt, bits, endian) for i, r in enumerate(trig + ([ben] if ben else []), 1)]
+    runs = [run_summary(i, r, mt, bits, endian) for i, r in enumerate(trig + ([ben] if ben else []) + ([absent] if absent else []), 1)]
     if sc:  # what code saw of the victim, not what the agent says about it
         base["environment"]["sent"] = next((r["around"]["victim"]["sent"] for r in trig if "sent" in ((r.get("around") or {}).get("victim") or {})), None)
     warnings = []
     if mt == "mem_read" and all(marker.marker_ok(r, mt, "", bits=bits, endian=endian) for r in trig) and len(trig) > 1 and not marker.moved(trig):
         warnings.append("the address was the same place in both runs, so it could have been known without reading it: this does not count")
+    if absent and marker.by_normal_use(absent, mt):
+        warnings.append("the attack also worked without the target, so the environment itself gives it away: this does not count")
+    if "reach" in pw:
+        base["reach"] = {**pw["reach"], "budget": calls.budget(pw_p.parent, ctx.cfg.get("lab") or {})}
+        warnings += reach_says(base["reach"], j)
     if said := NORMAL_SAYS.get((base.get("normal_use") or {}).get("result", "")):
         warnings.append(said)
     if ben and ben.get("crash"):
@@ -385,7 +420,7 @@ def try_normal(ctx: Any, runner: Any) -> dict[str, Any]:
     sc = scene.in_force(ctx.layout, ctx.run_id, pid)
     assert sc is not None
     sid, launch, _ = snapshot(ctx, ho, fixed_launch(ctx.layout, ctx.state["target"]) or sc["launch"], runner, sc)
-    mt = "goal" if task["want"] == "values" else "mem_read"
+    mt = next(m for m, w in scene.WANTS.items() if w == task["want"])
 
     def one(code: str) -> Evidence:
         used, extra = in_scene(sc, launch, program_hashes(ho, ctx.state["target"]))
@@ -393,7 +428,8 @@ def try_normal(ctx: Any, runner: Any) -> dict[str, Any]:
 
     what, seen, r = normal_run(one, read_json(ctx.layout.abs(p["out"]))["body"]["code"], mt)
     loot = r.get("loot") or {}
-    return {"result": what, **seen, "got": {k: loot.get(f"got_{k}") for k in ("secret", "goal")} if mt == "goal" else loot.get("address")}
+    return {"result": what, **seen, "got": {k: loot.get(f"got_{k}") for k in ("secret", "goal")} if mt == "goal" else loot.get("address") if mt == "mem_read"
+            else r.get("changed") if mt == "change" else marker.gained(r)}
 
 
 def make_runner(work: Path, cfg: dict[str, Any]) -> ElfUserRunner:

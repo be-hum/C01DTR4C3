@@ -229,7 +229,7 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
         poc = read_json(latest_out(layout, state["run_id"], cur["path_id"], "poc_writer"))["body"]
         assert sc is not None
         return {"want": scene.want(poc["marker_type"]), "identity": scene.identity(sc), "channel": poc["trigger"]["channel"],
-                "environment": {k: sc[k] for k in ("protected", "launch", "files", "peers", "victim", "lock", "dockerfile") if k in sc},
+                "environment": {k: sc[k] for k in ("protected", "launch", "files", "peers", "victim", "lock", "dockerfile", "local", "guarded") if k in sc},
                 "victim_sent": scene.victim_sent(layout, state["run_id"], cur["path_id"]),
                 "target": {k: t.get(k) for k in ("product", "version", "arch")},
                 "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state)}
