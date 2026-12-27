@@ -11,6 +11,12 @@ Paths from input, ranking and all later nodes are the same for every viewpoint.
 (ghidra/loop_writes.py), unless every such loop counts between constants, and reads into memory outside the stack
 whose length is not constant (stack buffers are sinks already, read_bounds.py). Names of functions play no part in it
 except for the reads.
+
+`names`: a name that stands for something else than the program believes. Places are functions that hand names of files to the
+system more than once, or check one and use one.
+`rights`: who may do what. Places are functions that change or check users, rights, passwords or certificates.
+`queries`: input becomes part of a query or pattern that another program or library interprets.
+These three are found by the names of library functions (`CALLS`) and break no memory.
 """
 from __future__ import annotations
 
@@ -31,7 +37,39 @@ QUESTION = {
              "at the terminating zero, when the number is negative or wraps, and on a second round? Size and stop are "
              "often set by different functions: read the callers as well. A loop that input cannot lengthen, or whose "
              "stop holds for every input, is no defect.",
+    "names": "Can someone make a name on this function's way mean another file than the program believes? `spots` lists the calls that "
+             "take names. Who can change what lies there: the input itself (an archive, a request), or another user of the machine? "
+             "For each name: may a part of it be a link; does the check speak about the same file as the use, also when something "
+             "is exchanged in between; is what was decided earlier (owner, rights, type, size) applied to what is there now; what is "
+             "left behind when a call fails? A name that only the caller chooses, with the caller's own rights, is no defect.",
+    "rights": "Does this function give, keep or check rights wrongly? `spots` lists the calls. For each: who asks and how does the "
+              "program know that; does the check happen on every way to what it protects, before it, and about the same thing; is "
+              "a failure noticed and what happens then; are rights given up completely and in the right order; does something get "
+              "more rights than its source had, or get them too early? A wrong right that nobody else can use is no defect.",
+    "queries": "Can input change the meaning of what is built here, not only its data? `spots` lists the calls that hand a query, "
+               "pattern or command line to something that interprets it. Follow how the text is put together: which characters are "
+               "special there, where are they escaped, and by the same rules?",
 }
+# library functions (without a leading `__` and a trailing `64` or `_2`) by what they mean for a viewpoint
+CHECKS = frozenset(("access", "faccessat", "euidaccess", "eaccess", "stat", "lstat", "fstatat", "newfstatat", "xstat", "lxstat", "fxstatat",
+                    "statx", "readlink", "readlinkat", "realpath", "canonicalize_file_name"))
+USES = frozenset(("open", "openat", "creat", "fopen", "freopen", "opendir", "unlink", "unlinkat", "remove", "rmdir", "rename", "renameat",
+                  "renameat2", "link", "linkat", "symlink", "symlinkat", "mkdir", "mkdirat", "mknod", "mknodat", "xmknod", "mkfifo",
+                  "chmod", "fchmodat", "chown", "lchown", "fchownat", "truncate", "utime", "utimes", "utimensat", "setxattr", "lsetxattr",
+                  "chdir", "chroot", "mount", "execve", "execv", "execvp", "mktemp", "tmpnam", "tempnam"))
+CALLS = {
+    "rights": frozenset(("setuid", "seteuid", "setreuid", "setresuid", "setgid", "setegid", "setregid", "setresgid", "setgroups", "initgroups",
+                         "setfsuid", "setfsgid", "capset", "cap_set_proc", "chmod", "fchmod", "fchmodat", "chown", "fchown", "lchown",
+                         "fchownat", "acl_set_file", "acl_set_fd", "chroot", "crypt", "crypt_r", "pam_authenticate", "pam_acct_mgmt",
+                         "pam_setcred", "getspnam", "getpeereid", "SSL_CTX_set_verify", "SSL_set_verify",
+                         "SSL_get_verify_result", "X509_verify_cert", "X509_check_host", "gnutls_certificate_verify_peers2",
+                         "gnutls_certificate_verify_peers3", "HMAC_Final", "EVP_DigestVerifyFinal", "RSA_verify", "gss_accept_sec_context")),
+    "queries": frozenset(("sqlite3_exec", "sqlite3_prepare", "sqlite3_prepare_v2", "sqlite3_prepare_v3", "mysql_query", "mysql_real_query",
+                          "mysql_stmt_prepare", "PQexec", "PQsendQuery", "PQprepare", "SQLExecDirect", "SQLPrepare", "ldap_search_ext",
+                          "ldap_search_ext_s", "ldap_search_s", "xmlXPathEval", "xmlXPathEvalExpression", "wordexp", "lua_load",
+                          "luaL_loadstring", "luaL_loadbufferx", "PyRun_SimpleString", "PyRun_String")),
+}
+CWE = {"names": ["CWE-59", "CWE-367"], "rights": ["CWE-284", "CWE-273"], "queries": ["CWE-74", "CWE-89"]}
 # how suspicious a place is: input chooses the bytes and nothing compares the position; the rest is `value`
 RISK = {("none", "data"): 0.9, ("none", "const"): 0.6, ("value", "data"): 0.6, ("value", "const"): 0.5}
 
@@ -55,7 +93,45 @@ def find_writes(program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[
     return out
 
 
-FIND = {"write": find_writes}
+def _plain(name: str | None) -> str:
+    """`__open64_2`, `open64` and `open` are the same call. `setresuid` and `renameat2` keep their digits."""
+    n = (name or "").lstrip("_").removesuffix("_chk")
+    n = n.removesuffix("_2") if (name or "").startswith("__") else n
+    return n.removesuffix("64")
+
+
+def _calls(program: dict[str, Any], wanted: frozenset[str]) -> dict[str, dict[str, str]]:
+    """function -> {call site: library function}"""
+    thunks = {f["id"] for f in program["functions"] if f["is_thunk"]}
+    out: dict[str, dict[str, str]] = defaultdict(dict)
+    for e in program["callgraph"]:
+        if e["kind"] != "indirect" and e["caller"] not in thunks and (n := _plain(e.get("callee_name"))) in wanted:
+            out[e["caller"]][e["site"]] = n
+    return out
+
+
+def _place(view: str, fn: str, calls: dict[str, str], first: str, risk: float) -> dict[str, Any]:
+    order = sorted(calls, key=lambda s: (s != first, s))
+    return {"fn": fn, "site": first, "rule": calls[first], "callee": calls[first], "via": "view", "cwe": CWE[view], "risk": risk,
+            "spots": [{"at": s, "kind": calls[s]} for s in order[:MAX_SPOTS]]}
+
+
+def find_names(program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[dict[str, Any]]:
+    out = []
+    for fn, calls in sorted(_calls(program, CHECKS | USES).items()):
+        uses = sorted(s for s, n in calls.items() if n in USES)
+        if uses and len(calls) > 1:  # one use alone is a sink already
+            out.append(_place("names", fn, calls, uses[0], 0.7 if len(uses) < len(calls) else 0.5))
+    return out
+
+
+def find_calls(view: str) -> Callable[..., list[dict[str, Any]]]:
+    def find_them(program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[dict[str, Any]]:
+        return [_place(view, fn, calls, min(calls), 0.7) for fn, calls in sorted(_calls(program, CALLS[view]).items())]
+    return find_them
+
+
+FIND = {"write": find_writes, "names": find_names, "rights": find_calls("rights"), "queries": find_calls("queries")}
 
 
 def find(cfg: dict[str, Any], program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[dict[str, Any]]:

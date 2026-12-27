@@ -90,6 +90,8 @@
       "required": ["script", "faked"],
       "properties": {
         "script": {"type": "string", "minLength": 1, "maxLength": 200000},
+        "setup": {"type": "string", "minLength": 1, "maxLength": 200000},
+        "guarded": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^/lab/.", "maxLength": 1000}},
         "faked": {"type": "array", "items": {"type": "string", "maxLength": 20000}}
       }
     }

@@ -77,7 +77,8 @@ def test_library_loading_is_a_sink(cfg):
     assert proved_safe("dlopen", [{"literal": "libcrypto.so"}]) and not proved_safe("dlopen", [{}])
 
 
-@pytest.mark.parametrize("cwe, want", [("CWE-114", "not_emulatable"), ("CWE-22", "not_emulatable"), ("CWE-121", "no_trigger")])
+@pytest.mark.parametrize("cwe, want", [("CWE-114", "not_emulatable"), ("CWE-22", "not_emulatable"), ("CWE-367", "not_emulatable"),
+                                       ("CWE-416", "not_emulatable"), ("CWE-121", "no_trigger")])
 def test_emulation_does_not_refute_what_it_cannot_see(cfg, tmp_path, monkeypatch, cwe, want):
     from vh.ghidra import manage
     from vh.nodes import bundles, emulate

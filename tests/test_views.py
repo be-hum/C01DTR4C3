@@ -110,3 +110,31 @@ def test_shapes_in_a_real_binary(analysed: Analysed):
                    "counted": ("loop_write", "value"), "count_down": ("loop_write", "value"), "body": ("read", "value")}
     queue = enumerate_paths(analysed.program, {**marks, "sinks": marks["sinks"] + found}, analysed.cfg, RULES)
     assert {p["names"][-1] for p in queue if p.get("view") == "write"} == set(got)
+
+
+def calls(*names: str) -> dict[str, Any]:
+    """One function that calls these."""
+    return {"functions": [{"id": "x!0x1", "is_thunk": False}],
+            "callgraph": [{"caller": "x!0x1", "callee": f"{n}@?", "callee_name": n, "site": f"x!0x10{i}", "kind": "external"}
+                          for i, n in enumerate(names)]}
+
+
+@pytest.mark.parametrize("names, risk", [
+    (("lstat", "open"), 0.7), (("__lxstat64", "__open64_2"), 0.7), (("open", "chmod"), 0.5),
+    (("open",), None), (("lstat", "stat"), None), (("memcpy", "read"), None)])
+def test_names_used_twice(names, risk):
+    found = views.find_names(calls(*names), {}, None)
+    assert [s["risk"] for s in found] == ([risk] if risk else [])
+    if found:  # led by a use, not by the check
+        assert found[0]["rule"] in views.USES and len(found[0]["spots"]) == len(names)
+
+
+def test_rights_and_queries():
+    program = calls("setresuid", "sqlite3_prepare_v2", "memcpy", "chmod")
+    assert [[w["kind"] for w in s["spots"]] for s in views.FIND["rights"](program, {}, None)] == [["setresuid", "chmod"]]
+    assert [s["rule"] for s in views.FIND["queries"](program, {}, None)] == ["sqlite3_prepare_v2"]
+
+
+def test_every_viewpoint_has_its_parts(cfg):
+    from vh.graph.report import VIEWS
+    assert set(cfg["enumerate"]["views"]) == set(views.FIND) == set(views.QUESTION) == set(VIEWS)

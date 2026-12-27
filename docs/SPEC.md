@@ -509,6 +509,13 @@ exposure: { network: 1.0, nvram: 0.7, file: 0.6, env: 0.4, argv: 0.4, stdin: 0.4
 2. **자리** (`enumerate.views`): 관점마다 `max_paths`와 별도로 받는다. 관점끼리 서로 밀어내지 않는다. 0이면 찾지도 않는다.
 3. **질문** (`QUESTION`): reason의 `task.question`으로 간다. 후보만 늘리고 "이 호출이 위험한가"를 그대로 물으면 관점이 바뀌지 않기 때문이다.
 
+**메모리와 상관없는 세 관점 (사용자 지시 2026-12-27)**: 라이브러리 함수의 이름으로 찾는다(`CALLS`, `CHECKS`, `USES`). 함수마다 한 항목이다.
+- `names`(30): 이름이 프로그램이 생각한 것과 다른 파일을 가리킬 수 있는 곳. 파일 이름을 받는 호출이 둘 이상이고 그중 하나는 사용인 함수. 확인과 사용이 함께 있으면 위험도 0.7, 사용만 있으면 0.5.
+- `rights`(30): 사용자, 권한, 비밀번호, 인증서를 바꾸거나 확인하는 함수.
+- `queries`(10): 질의문이나 코드를 해석기에 넘기는 함수.
+- 자리는 상한이고 실제로는 적게 나온다. 프로그램 12개에서 셋을 합쳐 0~44개, 중앙값 21개였다. 기존 경로는 모두 그대로다.
+- 놓치는 것: 이름이 없는 자체 구현(직접 만든 비밀번호 비교, 자체 프로토콜의 권한 확인), 같은 입력을 두 곳이 다르게 읽는 결함. 뒤의 것은 모양으로 찾을 수 없어 reason의 지시문이 모든 경로에서 묻는다.
+
 **메모리 쓰기 (`write`, CWE-787)**: 크기를 넘겨 쓸 수 있는 곳. 함수마다 한 항목이고, 가장 의심되는 지점이 `sink`가 된다.
 - **반복문 쓰기 (`vh/ghidra/loop_writes.py`, op `loop_writes`)**: 반복문 안의 STORE 가운데 주소가 직전 값에서 움직이는 것. 움직임은 상수여도, 계산한 길이여도 된다. 매번 메모리에서 새로 읽는 주소(연결 리스트)는 뺀다.
 - `limit`은 코드가 그 위치를 무엇과 비교하는지다. `none`: 비교가 없어 데이터가 끝나야 멈춤. `value`: 실행 중 계산한 값. `const`: 시작과 끝이 모두 상수이며 후보에서 뺀다. `while (n--)`는 0과 비교하지만 시작값이 상수가 아니므로 `value`다.
@@ -569,6 +576,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
 - `arg_from_source`의 source가 `argv@<main>`이면 슬라이스가 `main`의 두 번째 매개변수에 닿는지 본다.
 - 결과: `verified | mismatch(actual) | unverifiable(why)`. `mismatch`만 기각 사유다. `unverifiable`은 등급을 낮춘다(2026-12-24, 7.2). 맞는 주장 타입이 없으면 주장 없이 `repro`만 낼 수 있다.
 - 피드백(`current.feedback`)은 `{from:"check", items:[{claim_id, result, actual, why}]}` 형태로, 다음 reason의 in.json에 들어간다.
+- 값이 거쳐 온 변수를 다른 호출이 포인터로 바꿨을 수 있으면(슬라이스에 `INDIRECT`) `arg_from_source`는 `unverifiable`이다(2026-12-27). 슬라이스는 그 호출 전의 값, 흔히 처음 넣은 상수만 보므로 "입력이 닿지 않는다"의 근거가 못 된다.
 - 골든 테스트: 픽스처마다 (주장 → 기대 판정) 표를 `tests/golden/check_*.json`에 두고 고정. "일부러 틀린 주장"(크기·주소·인자 번호 어긋남)도 여기 들어간다(M2 완료 기준).
 
 ### 9.6 emulate
@@ -589,7 +597,7 @@ CLAIM_TYPES: dict[str, ClaimType] = {...}   # name -> (args JSON Schema, verify 
   - `no_trigger`: 함수가 보초 리턴 주소로 정상 복귀했거나 스텝 상한 내 종료. 증거로 마지막 분기 주소들과 그 조건값을 남김 → reason 피드백.
   - `not_emulatable`: 초기화 불가(필요 필드 누락), 결함 지점의 호출이 프로그램·에뮬레이션 메모리가 아닌 주소에 씀(초기 상태가 정하지 않은 포인터, 예: 버퍼가 호출자 프레임에 있음. 트리거도 기각 근거도 아니다), 트리거 없이 끝났지만 결함 지점에 닿기 전에 스텁 없는 호출이 있었음(지어낸 0 때문일 수 있다), 힙 블록을 넘겼지만 블록 크기가 지어낸 값에서 왔을 수 있음, 스텁 불가 외부 호출 과다, 지원 안 되는 명령.
   - 빈 전역 변수(2026-12-24): 프로그램이 실행 중에 채우는 전역이 여기서는 비어 있다. 트리거 없이 끝났고 그런 전역을 읽었으면 값을 채운 상태로 최대 3번 다시 돌린다. 결함 지점이 더 많이 하면(트리거, 더 자주 도달, 더 많이 씀) `not_emulatable`이다. 채운 값은 지어낸 것이라 의심의 근거만 되고 `local_trigger`의 근거는 되지 못한다. 결과가 같으면 `no_trigger`를 유지한다.
-- 파일 결함(`FILE_CWE`, CWE-22 등)의 `no_trigger`는 `not_emulatable`로 바꾼다(2026-12-26): 에뮬레이터는 메모리와 명령만 보므로 기각 근거가 못 된다.
+- 에뮬레이터가 볼 수 있는 것은 메모리를 넘는 쓰기, 포맷, 명령뿐이다. 그 밖의 종류(`WRITE_CWE`에 없는 CWE: 링크, 권한, 경쟁, 유출, 읽기, 해제 후 사용 등)의 `no_trigger`는 `not_emulatable`로 바꾼다(2026-12-26 파일 결함만, 2026-12-27 전체): 볼 수 없는 것은 기각 근거가 못 된다.
 - 상한: `emu_max_steps`, `emu_timeout_s`.
 
 ### 9.7 handoff
@@ -760,7 +768,7 @@ elif c4 and all(danger(r) for r in trig) and not danger(ben): -> danger_possible
 elif any(r.crash for r in trig):                     -> crash_only
 else:                                                -> failed
 ```
-- **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 파일 경로 계열 CWE에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
+- **`danger_possible` (2026-12-24, 사용자 지시)**: 표식은 없지만 단순 크래시를 넘어 위험한 행동이 가능하다는 것을 두 trigger 모두(benign은 아님)에서 확인한 등급. 여기서 멈추고 recorder로 간다. `marker.danger`가 보는 것: 스택 보호장치가 덮어쓰기를 발견(`stack_overwritten`), 할당기가 힙 손상을 발견(`heap_corrupted`), 매핑되지 않은 주소로 실행 이동(`jump_to_bad_address`), 매핑되지 않은 주소에 쓰기(`write_to_bad_address`), 메모리 쓰기나 명령 계열(`WRITE_CWE`)이 아닌 결함에서 launch가 열어 주지 않은 표식 폴더에 대상이 파일을 씀(`file_written_outside`). NULL 근처(0x10000 미만) 접근, assert, 무한 재귀, 읽기 크래시, 쓰기 전에 막힌 것(`buffer overflow detected`)은 `crash_only`다.
 - **cmd_exec은 명령 실행이어야 한다 (2026-12-24)**: 대상이 띄운 프로그램의 명령줄에 nonce가 있어야 c3가 참이다(native는 gdb의 exec 감시, qemu-user는 strace 기록). 대상이 스스로 쓴 파일은 인정하지 않는다. uftpd에서 정상 업로드로 만든 표식이 `confirmed`가 된 일이 있었다.
 - benign이 크래시하면 판정은 바꾸지 않고 증거에 `benign_crashed: true` 경고를 남긴다.
 - `env_error`: 샌드박스·qemu·gdb·교차 sysroot 없음/오류처럼 재시도로 바뀌지 않는 것. 대상 자체의 크래시는 env_error가 아니다.
@@ -793,7 +801,13 @@ else:                                                -> failed
 - **poc_writer의 호출 상한**: 시도마다 `sh`와 `try_poc`를 합쳐 `lab.poc_calls`(30)번. 결과에 남은 횟수(`calls_left`)가 나온다. 형식 오류로 실행되지 않은 `try_poc`는 세지 않는다. reason에는 상한이 없다.
 - **`request(what, why)`**: `infra/lab_fetch.py`를 따로 띄운다. 배포판 패키지(`이름` 또는 `이름:amd64`, 없는 의존 패키지 포함), `pypi:<이름>`(wheel만, 설치 코드가 실행되지 않는다), https 주소(Debian·Ubuntu 공식 저장소, 소스는 github.com·ftp.gnu.org·www.kernel.org). 설치하지 않고 `/pkgs`에 풀기만 한다. 훅이 13.4의 외부 전송 규칙을 적용한다. 무엇을 찾는지는 해당 서버에 드러난다. `lab.fetch = false`면 끈다.
 - **기본 도구 `/tools`** (2026-12-24): valgrind(크래시가 없어도 힙 오류를 보고)와 gef. 컴퓨터마다 한 번 `infra/lab_fetch.py tools work/_lab_tools`로 받는다. 있을 때만 `sh` 설명에 나온다. Docker에서 도는 poc_writer의 실험실에는 없다: valgrind는 함께 받은 libc 기호와 맞는 libc에서만 돌고, 이미지의 libc는 날짜가 고정되어 다르다. 쓸지는 LLM이 정하고, 판정은 읽지 않는다.
-- **재현 (`reason`의 `body.repro`)**: `{script, faked}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 두 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)과 정보 유출은 아직 인정하지 않는다.
+- **재현 (`reason`의 `body.repro`)**: `{script, faked, setup?, guarded?}`. check 노드가 스크립트를 **새 기계**(빈 `/lab`)에서 `RUN=trigger` 두 번, `RUN=benign` 한 번 실행한다(`vh/lab/repro.py`). LLM의 말이 아니라 바깥에서 도는 strace의 기록으로 판정한다. 스크립트는 이 기록에 손댈 수 없다. 인정하는 것은 네 가지다: (a) 대상이나 그 자식이 자기 때문에 신호로 죽음(다른 프로세스가 보낸 신호는 제외), (b) 대상 아래에서 `touch`가 매번 바뀌는 `$MARK` 이름으로 실행됨, (c)와 (d)는 아래. 트리거 두 번에 모두 있고 benign에는 없어야 `reproduced`다. 멈춤(무한 반복)은 아직 인정하지 않는다.
+- **아무것도 망가뜨리지 않는 결함의 재현 (사용자 지시 2026-12-27)**: 링크, 권한, 경쟁, 해석 차이, 유출은 대상이 정상으로 끝나므로 (a), (b)로는 보일 수 없었다. PoC 단계의 시나리오(11.10)와 같은 생각을 쓴다: 장면을 먼저 정하고, 비밀값은 vh가 만들고, 결과는 코드가 비교한다.
+  - `setup`(선택): 실행마다 먼저 도는 스크립트. 어느 실행인지(`RUN`) 알려 주지 않으므로 세 번의 장면이 같다. `/lab`에 남긴 것만 이어진다.
+  - (c) `guarded`(선택): 입력이 바꿀 권리가 없는 `/lab` 아래 경로. vh가 `script` 앞뒤로 종류, 권한, 내용, 링크를 비교한다(링크는 따라가지 않는다). 달라졌고, 대상이 무언가를 바꾸는 호출에 성공했고, 대상이 아닌 프로세스가 그 이름을 직접 건드리지 않았으면 `changed`다.
+  - (d) `$SECRET`: vh가 실행마다 만들어 `setup`에만 알려 준다. 대상이 쓰거나 보낸 데이터에 들어 있으면 `leaked`이고, 어디로 나갔는지 남긴다. `sendfile`처럼 데이터가 기록에 안 보이는 호출은 비밀이 든 파일에서 옮겼는지로 본다.
+  - 추가로 추적하는 호출은 이 칸들을 쓸 때만 켠다. 쓰지 않는 재현은 이전과 같다.
+  - 한계: 그 장면이 실제 권한 경계를 나타내는지, 나간 곳을 공격자가 읽을 수 있는지는 코드가 모르며 관문에서 사람이 본다. 실험실에는 사용자가 하나뿐이라 다른 사용자의 소유권이 필요한 결함은 보일 수 없다. 압축이나 암호화를 거쳐 나간 비밀은 찾지 못한다.
 - **재현과 등급**: 재현되면 주장이 틀렸거나(E36) 에뮬레이션에서 트리거가 없어도(E37) handoff로 간다. 이때 `grade_hint`는 `lowered`다. 가짜로 끼운 것은 LLM이 `faked`에 적고, 대상에 `LD_PRELOAD`가 있었으면 vh가 스스로 적는다. LLM이 적지 않은 다른 조작까지 찾아내지는 못한다. 스크립트와 목록은 handoff에 담겨 관문 1에 보인다. **`confirmed`는 여전히 prove만 정한다**: 거기에는 LLM이 끼운 것이 들어가지 않는다.
 - 실험실에서 그냥 본 것은 어떤 전이, 검증기, 판정도 읽지 않는다. 기록: 시도 폴더의 `lab_log.jsonl`.
 - **prove에 붙는 라이브러리** (`vh/lab/attach.py`): 대상의 DT_NEEDED를 따라가며, 시스템에 없고 배포판 공식 패키지(`pkgs/debs`)에 있으며 아키텍처가 같은 것만 코드가 고른다. handoff의 `runner.attached_libs`에 이름·경로·sha256을 적어 관문 1에서 보이고, prove가 해시를 다시 확인해 `/target/.attached`에 넣고 `LD_LIBRARY_PATH`에 더한다. 그 뒤 poc_writer가 받은 것도 같은 기준으로 고르고 prove 요약에 이름을 남긴다. LLM이 만들었거나 다른 곳에서 받은 파일은 들어가지 못하므로 조건 4가 유지된다. 펌웨어는 자기 라이브러리를 쓰므로 해당 없다. prove의 샌드박스에도 같은 기본 `/etc`가 읽기 전용으로 있다.
@@ -936,7 +950,7 @@ commit_retries = 2
 max_depth = 8
 up_depth = 2
 max_paths = 200
-views = { write = 60 }
+views = { write = 60, names = 30, rights = 30, queries = 10 }
 only_sink = ""
 weights = { risk = 0.35, exposure = 0.25, length = 0.25, nocheck = 0.15, flow = 0.15 }
 

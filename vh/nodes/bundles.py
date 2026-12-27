@@ -184,7 +184,7 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
     runs = (rep or {}).get("runs") or [{}]
     return {"hypothesis": {k: v for k, v in (ho.get("hypothesis") or {}).items() if k != "explanation"},  # that is for the human
             "claims_verified": ho.get("claims_verified") or [], "claims_open": ho.get("claims_open") or [],
-            "repro": {**{k: rep.get(k) for k in ("reproduced", "script", "faked")}, "events": runs[0].get("events")} if rep else None}
+            "repro": {**{k: rep.get(k) for k in ("reproduced", "setup", "guarded", "script", "faked") if k in rep}, "events": runs[0].get("events")} if rep else None}
 
 
 def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any], out: Path) -> dict[str, Any]:
