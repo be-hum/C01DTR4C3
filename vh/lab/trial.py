@@ -10,11 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from vh import config
 from vh.graph.runner import _validate, run_config
 from vh.graph.state import Layout
 from vh.jsonio import read_json, write_json
 from vh.nodes import bundles, prove, scene
-from vh.sandbox import marker
+from vh.sandbox import envimage, marker
 from vh.sandbox.base import EnvError, PocSpec
 
 REGS_CHARS = 3000
@@ -46,17 +47,20 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
         return {"errors": errs, "hint": "nothing was started and no call was used; fix these and call again"}
     cfg = run_config(layout, s["run_id"])
     if scene.needs_docker(sc) and not prove.uses_docker(cfg):
-        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no files, peers, victim or lock"]}
+        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no dockerfile, files, peers, victim or lock"]}
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
     ho = read_json(bundles.latest_out(layout, s["run_id"], s["current"]["path_id"], "handoff"))["body"]
     runner = runner or prove.make_runner(layout.work, cfg)
     launch = prove.fixed_launch(layout, s["target"]) or sc["launch"]
     try:
-        sid, launch, _ = prove.snapshot(ctx, ho, launch, runner)
+        sc = scene.build(sc, layout.work / "_env", {**config.DEFAULTS["lab"], **cfg.get("lab", {})}["fetch"])
+        sid, launch, _ = prove.snapshot(ctx, ho, launch, runner, sc)
         used, extra = prove.in_scene(sc, launch, prove.program_hashes(ho, s["target"]))
         n = marker.new_nonce()
         poc = PocSpec(marker_type="crash", channel="tcp" if "port" in launch else "argv", code="", launch=used, extra=extra)
         r = runner.run(sid, poc, n, "scene")
+    except envimage.BuildError as e:
+        return {"ok": False, "build_error": e.info, "next": "correct the Dockerfile and call again; the steps before this one are kept"}
     except EnvError as e:
         return {"ok": False, "env_error": str(e)}
     out = {k: r[k] for k in ("launch_error", "env_error", "exit", "still_running", "around") if r.get(k)}

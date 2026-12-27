@@ -190,6 +190,10 @@ def _sub(layout: Layout, agent: Any, tool: str, ti: dict[str, Any], cwd: str) ->
         _search_mode(layout, p, tool, ti)
     elif tool == LAB + "request":  # `sh` needs no rule: the lab has no network, host files or run data
         _outbound(layout, tool, {"url": ti.get("what")})
+    elif tool == LAB + "set_scene":  # its images are built with the package archives in reach
+        for url in re.findall(r"https?://[^\s\"'\\]+", json.dumps(ti.get("scene"))):
+            if "127.0.0.1" not in url and "localhost" not in url:
+                _outbound(layout, tool, {"url": url})
     elif tool == "Write":
         want = layout.abs(p["out"])
         got = _resolve(ti.get("file_path"), cwd)

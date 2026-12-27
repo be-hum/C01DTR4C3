@@ -109,15 +109,19 @@ def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
     if not env:
         return [], []
     launch = env.get("launch") or {}
+    built = env.get("dockerfile")
     out = ["## 증명한 환경", "대상 프로그램은 분석한 그대로이고, 아래는 시나리오에 맞춰 주변에 꾸민 것입니다.", "",
            "공격 시나리오 (에이전트):", *_quote(env.get("story"), 1500), "",
            "- **실행 명령:** `" + _line(" ".join(str(a) for a in launch.get("argv") or [])) + "`"]
     if launch.get("env"):
         out.append("- **환경 변수:** " + _line(", ".join(f"`{k}={v}`" for k, v in launch["env"].items())))
+    if built:
+        out += [f"- **운영체제:** 에이전트가 쓴 Dockerfile로 만든 이미지 (`{env.get('base')}`, 이미지 `{str(env.get('image'))[7:19]}`). 전문은 아래에 있습니다.",
+                f"- **대상을 실행한 사용자:** `{env.get('user')}`" + (" (컨테이너 안의 root)" if env.get("uid") == 0 else "")]
     if env.get("files"):
         out.append("- **넣은 파일:** " + _line(", ".join(f"`{f}`" for f in env["files"]), 1500))
     for p in env.get("peers") or []:
-        out.append(f"- **꾸민 상대 서버:** 포트 {p.get('port') or '없음'}, {_line(p.get('why'))}")
+        out.append(f"- **{'함께 띄운 실제 서비스' if p.get('dockerfile') else '꾸민 상대 서버'}:** 포트 {p.get('port') or '없음'}, {_line(p.get('why'))}")
     if env.get("victim"):
         out.append("- **피해자 역할:** 공격 전에 프로그램을 정상적으로 사용했습니다.")
     if env.get("lock"):
@@ -125,6 +129,12 @@ def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
     if env.get("protected"):
         out.append(f"- **정상 사용으로는 얻을 수 없는 이유 (에이전트):** {_line(env['protected'], 800)}")
     warn = [f"이 환경에서만 확인한 조건입니다: {_line(c)}" for c in env.get("conditions") or []]
+    for title, text in [("환경의 Dockerfile", built), *((f"상대 서비스의 Dockerfile ({_line(p.get('why'), 100)})", p.get("dockerfile"))
+                                                      for p in env.get("peers") or [])]:
+        if text:
+            out += ["", f"{title}:", *_quote(text, 6000)]
+    if env.get("uid") == 0:
+        warn.append("대상을 root로 실행했습니다. 실제로도 root로 실행되는 프로그램인지 봐 주세요.")
     if (env.get("versions") or 1) > 1:
         warn.append(f"시도하는 동안 환경을 {env['versions']}번 새로 정했습니다. 판정은 마지막 환경에 대한 것입니다.")
     if env.get("protected"):

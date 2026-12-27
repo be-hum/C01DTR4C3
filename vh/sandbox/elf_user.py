@@ -99,6 +99,20 @@ def loot(ex: Path, scene: dict[str, Any], channel: str) -> dict[str, Any]:
     return {"secret": scene["secret"], "goal": scene["goal"], "got_secret": secret in seen_s, "got_goal": goal in seen_g}
 
 
+def own_work(ev: Evidence, scene: dict[str, Any], loaded: list[str]) -> None:
+    """Code that the environment brought along itself must not run under the target: it could leave the marker or give the
+    secret away. What the distribution delivered may."""
+    made = {*(scene.get("built") or {}).get("made", []), *(f["path"] for f in scene.get("files") or [])}
+    for c in ev["commands"]:
+        if c["exec"] in made or made.intersection(c.get("argv") or []):
+            c["made"] = True  # marker.by_command does not count it
+    foreign = sorted(made.intersection(loaded))
+    if foreign and not ev["env_error"]:
+        ev["launch_error"] = {"reason": "own_library_in_the_target", "files": foreign[:10],
+                              "hint": "the target may only load its own libraries and those of the distribution's packages. Install them "
+                                      "in a RUN that does nothing but call the package manager, before the steps that change the system otherwise"}
+
+
 class ElfUserRunner:
     scenes = False  # can it set up more than a launch? (vh/sandbox/docker.py can)
 
@@ -258,6 +272,7 @@ class ElfUserRunner:
             if scene:
                 ev["loot"] = loot(ex, scene, poc.channel)
                 ev["around"] = r.get("around", {})
+                own_work(ev, scene, r.get("loaded") or [])
             return ev
         finally:
             shutil.rmtree(ex, ignore_errors=True)

@@ -22,6 +22,7 @@ from typing import Any
 from vh import schemas
 from vh.graph.state import Layout
 from vh.jsonio import read_json
+from vh.sandbox import dockerfile
 from vh.sandbox.base import env_violations
 
 SECRET, GOAL = "{{SECRET}}", "{{GOAL}}"
@@ -33,7 +34,7 @@ LISTENS = re.compile(r"\b(?:bind|listen|create_server|start_server|socketserver|
 
 
 def needs_docker(sc: dict[str, Any] | None) -> bool:
-    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock"))
+    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock", "dockerfile"))
 
 
 def _content(f: dict[str, Any]) -> bytes:
@@ -79,8 +80,21 @@ def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[s
     errs += [f"launch/env: {k} is not allowed (it could plant the marker without the target)" for k in env_violations(launch["env"])]
     for i, f in enumerate(sc.get("files") or []):
         errs += _file_errors(i, f, rootfs)
-    codes = [(f"peers/{i}", p["code"]) for i, p in enumerate(sc.get("peers") or [])]
-    if any("{{" + w in c or "SNITCH_" + w in c for _, c in codes for w in ("SECRET", "GOAL")):
+    peers = sc.get("peers") or []
+    codes = [(f"peers/{i}", p["code"]) for i, p in enumerate(peers) if "code" in p]
+    images = [("dockerfile", sc["dockerfile"])] if "dockerfile" in sc else []
+    images += [(f"peers/{i}/dockerfile", p["dockerfile"]) for i, p in enumerate(peers) if "dockerfile" in p]
+    for where, text in images:
+        errs += [f"{where}: {e}" for e in dockerfile.errors(text)]
+    if images and runner.get("arch") not in (None, "x86_64"):
+        errs.append(f"dockerfile: an environment of its own needs an x86_64 target, this one is {runner['arch']}")
+    if any("{{" + w in sc.get("dockerfile", "") for w in ("SECRET", "GOAL")):
+        errs.append("dockerfile: the image stays the same in every execution, SECRET and GOAL do not. Put them into files, launch or victim")
+    for i, p in enumerate(peers):
+        if "command" in p and not p["command"][0].startswith("/"):
+            errs.append(f"peers/{i}/command: name the program with its full path")
+    if any("{{" + w in c or "SNITCH_" + w in c for p in peers for w in ("SECRET", "GOAL")
+           for c in [p.get("code", ""), p.get("dockerfile", ""), *p.get("command", [])]):
         errs.append("peers: a peer gets neither SECRET nor GOAL: the PoC could ask it instead of the target. Put them into files, "
                     "launch or victim")
     if sc.get("victim"):
@@ -125,13 +139,31 @@ def count(layout: Layout, run_id: str, path_id: str, attempt: int) -> int:
     return sum((base / f"a{k}" / "scene.json").is_file() for k in range(1, attempt + 1))
 
 
+def images_there(sc: dict[str, Any]) -> bool:
+    from vh.sandbox import envimage
+
+    return all(envimage.exists(x["built"]["image"]) for x in [sc, *(sc.get("peers") or [])] if "built" in x)
+
+
+def build(sc: dict[str, Any], store: Path, fetch: bool) -> dict[str, Any]:
+    """The scene with its images built. From here on it names them by their id, so what was built is what runs."""
+    from vh.sandbox import envimage
+
+    def one(x: dict[str, Any]) -> dict[str, Any]:
+        return {**x, "built": envimage.build(x["dockerfile"], store, fetch)} if "dockerfile" in x else x
+
+    return one({**sc, **({"peers": [one(p) for p in sc["peers"]]} if sc.get("peers") else {})})
+
+
 def filled(sc: dict[str, Any], launch: dict[str, Any], secret: str, goal: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """(scene, launch) of one execution, with its values in place."""
     def put(x: str) -> str:
         return x.replace(SECRET, secret).replace(GOAL, goal)
 
     files = [{**f, "text": put(f["text"])} if "text" in f else f for f in sc.get("files") or []]
-    return ({**sc, "files": files, "secret": secret, "goal": goal},
+    own = dockerfile.parse(sc["dockerfile"]).steps if "dockerfile" in sc else []
+    workdir = next((s.path for s in reversed(own) if s.kind == "WORKDIR"), None)  # the base image's own is not meant for the target
+    return ({**sc, "files": files, "secret": secret, "goal": goal, "workdir": workdir},
             {**launch, "argv": [put(a) for a in launch["argv"]], "env": {k: put(v) for k, v in (launch.get("env") or {}).items()}})
 
 
@@ -140,5 +172,7 @@ def summary(sc: dict[str, Any], launch: dict[str, Any], n: int) -> dict[str, Any
     return {"story": sc["story"], "protected": sc.get("protected"), "conditions": sc["conditions"],
             "launch": {k: launch.get(k) for k in ("argv", "env", "port")},
             "files": [f["path"] for f in sc.get("files") or []],
-            "peers": [{"port": p.get("port"), "why": p["why"]} for p in sc.get("peers") or []],
+            "peers": [{"port": p.get("port"), "why": p["why"], **({k: p[k] for k in ("dockerfile", "command")} if "dockerfile" in p else {})}
+                      for p in sc.get("peers") or []],
+            **({"dockerfile": sc["dockerfile"], **{k: sc["built"][k] for k in ("image", "base", "base_id", "user", "uid")}} if "built" in sc else {}),
             "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n}

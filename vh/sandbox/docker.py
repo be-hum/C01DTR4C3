@@ -123,15 +123,15 @@ def copy_target(root: Path, name: str) -> None:
     cli("cp", "-a", f"{root}/.", f"{name}:/target", timeout=600)
 
 
-def add_files(files: list[dict[str, Any]], name: str) -> None:
-    """The scenario's files, owned by the user everything runs as. Folders that are missing come along."""
+def add_files(files: list[dict[str, Any]], name: str, owner: tuple[int, int] | None = None) -> None:
+    """The scenario's files, owned by the user the target runs as. Folders that are missing come along."""
     if not files:
         return
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
         for f in files:
             i = tarfile.TarInfo(f["path"].strip("/"))
-            i.uid, i.gid = os.getuid(), os.getgid()
+            i.uid, i.gid = owner or (os.getuid(), os.getgid())
             if f["path"].endswith("/"):
                 i.type, i.mode = tarfile.DIRTYPE, int(f.get("mode", "755"), 8)
                 t.addfile(i)
@@ -147,13 +147,36 @@ def add_files(files: list[dict[str, Any]], name: str) -> None:
         raise EnvError("the scenario's files could not be put in place: " + p.stderr.decode("utf-8", "replace").strip()[-500:])
 
 
+def owner(built: dict[str, Any] | None) -> tuple[int, int] | None:
+    return (built["uid"], built["gid"]) if built else None
+
+
+def in_env(name: str, network: str, built: dict[str, Any], *more_caps: str) -> list[str]:
+    """Options for a container on an environment image (vh/sandbox/envimage.py). The user is the one its Dockerfile names; root
+    gets what a service needs to start and change its user, and nothing that reaches beyond the container."""
+    from vh.sandbox import envimage as e
+
+    return [*e.limits(name, network, built["user"]), *e.caps(built["uid"] == 0, *more_caps),
+            "--security-opt", f"seccomp={CONTEXT / 'seccomp.json'}"]
+
+
 # -- lab -------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DockerBox(Box):
-    """poc_writer's lab: the image and the ordinary user of the proof, so what works here works there."""
+    """poc_writer's lab: the image, the user and the scenario's files as in the proof, so what works here works there."""
+    scene: dict[str, Any] | None = None  # with stand-ins for SECRET and GOAL
 
     def env(self) -> dict[str, str]:
-        return {**super().env(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin"}
+        base = {**super().env(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin"}
+        own = (self.built or {}).get("env")
+        return base if own is None else {**base, **own, "PATH": f"{own.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin')}:/snitch/bin"}
+
+    @property
+    def built(self) -> dict[str, Any] | None:
+        return (self.scene or {}).get("built")
+
+    def shell(self) -> str:
+        return "/bin/sh" if self.built else super().shell()
 
 
 class DockerMachine(Machine):
@@ -162,17 +185,28 @@ class DockerMachine(Machine):
         self.err = tempfile.TemporaryFile()
         box.home.mkdir(parents=True, exist_ok=True)
         box.pkgs.mkdir(parents=True, exist_ok=True)
-        a = ["create", "-i", *common(self.name, "none"), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/lab",
+        start = [image(), "/usr/bin/python3", "-I"]
+        who = common(self.name, "none")
+        if box.built:
+            from vh.sandbox import envimage as e
+
+            who = [*in_env(self.name, "none", box.built, "SYS_PTRACE"), *e.tool_mount(),
+                   *(x for n in ("gdb", "python3", "strace", "xxd", "objdump", "readelf") for x in _bind(HERE / "tool.sh", f"/snitch/bin/{n}"))]
+            start = e.start_python(box.built["image"])
+            box.home.chmod(0o777)  # the environment's user is not the one this folder belongs to
+        a = ["create", "-i", *who, "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/lab",
              *_bind(box.home, "/lab", ro=False), *_bind(box.pkgs, "/pkgs"),
              *_bind(HERE.parent / "lab" / "agent.py", "/run/agent.py")]
         if not box.rootfs:
             for host, inner in box.files:
                 a += _bind(host, f"/target/{inner}")
-        cli(*a, image(), "/usr/bin/python3", "-I", "/run/agent.py")
+        cli(*a, *start, "/run/agent.py")
         try:
             if box.rootfs:
+                add_files([{"path": "/target/"}], self.name)
                 copy_target(Path(box.rootfs), self.name)
-        except DockerUnavailable:
+            add_files((box.scene or {}).get("files") or [], self.name, owner(box.built))
+        except (DockerUnavailable, EnvError):
             remove(self.name)
             raise
         self.p = subprocess.Popen(["docker", "start", "-a", "-i", self.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -206,11 +240,19 @@ class DockerRunner(ElfUserRunner):
 
     def job(self, target: TargetSpec, poc: Any, nonce: str, tools: dict[str, str]) -> dict[str, Any]:
         sc = poc.extra.get("scene") or {}
-        peers = sc.get("peers") or []
+        peers, built = sc.get("peers") or [], sc.get("built")
         j = {**super().job(target, poc, nonce, tools), "poc_by": "host", "victim": bool(sc.get("victim"))}
         if peers or sc.get("lock"):
             j["peers"] = {"ports": [p["port"] for p in peers if "port" in p] + ([lock.PORT] if sc.get("lock") else []),
                           "settle": any("port" not in p for p in peers)}
+        if built:
+            from vh.sandbox import envimage
+
+            if j["mode"] != "native":
+                raise EnvError(f"an environment of its own needs an x86_64 target, this one is {target.arch}")
+            j["gdb"], j["gdb_env"] = envimage.GDB, {"PYTHONHOME": envimage.ROOM}
+            j["env"] = {**built["env"], **j["env"]}
+            j["cwd"] = sc.get("workdir") or j["cwd"]
         if sc.get("lock"):
             j["poc_env"]["SNITCH_LOCK_PORT"] = str(lock.PORT)
         return j
@@ -218,17 +260,26 @@ class DockerRunner(ElfUserRunner):
     def launch(self, root: Path, ex: Path, job: dict[str, Any], limit: float) -> Outcome:
         t, p = new_name("target"), new_name("poc")
         sc = json.loads((ex / "scene.json").read_text()) if (ex / "scene.json").is_file() else {}
-        around = Around(t, ex, sc, job)
+        around, built = Around(t, ex, sc, job), sc.get("built")
+        who, start = common(t, "none"), [image(), "/usr/bin/python3", "-I"]
+        if built:
+            from vh.sandbox import envimage as e
+
+            who, start = [*in_env(t, "none", built, "SYS_PTRACE"), *e.tool_mount()], e.start_python(built["image"])
+            for d in ("marker", "result"):
+                (ex / d).chmod(0o777)  # the environment's user writes here, whoever that is
         client: subprocess.Popen[bytes] | None = None
         with tempfile.TemporaryFile() as err:
             try:
-                cli("create", *common(t, "none"), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp", "--env", "HOME=/tmp",
+                cli("create", *who, "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp", "--env", "HOME=/tmp",
                     *_bind(ex / "marker", "/snitch_marker", ro=False), *_bind(HERE / "driver.py", "/snitch/driver.py"),
                     *_bind(HERE / "gdbscript.py", "/snitch/gdbscript.py"), *_bind(ex / "job.json", "/job/job.json"),
                     *_bind(ex / "out", "/job/out"), *_bind(ex / "result", "/job/result", ro=False),
-                    image(), "/usr/bin/python3", "-I", "/snitch/driver.py")
+                    *start, "/snitch/driver.py")
+                if built:
+                    add_files([{"path": "/target/"}], t)
                 copy_target(root, t)
-                add_files(sc.get("files") or [], t)
+                add_files(sc.get("files") or [], t, owner(built))
                 client = subprocess.Popen(["docker", "start", "-a", t], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=err, start_new_session=True)
                 return self._drive(client, err, t, p, ex, job, limit, around)
@@ -309,6 +360,14 @@ class Around:
 
     def start_peers(self) -> dict[str, Any]:
         for i, p in enumerate(self.sc.get("peers") or []):
+            if "built" in p:  # a real service on an image of its own
+                b, name = p["built"], new_name("peer")
+                self.names.append(name)
+                self.who[f"peer{i}"] = name
+                cli("run", "-d", *in_env(name, f"container:{self.t}", b), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", b["workdir"] or "/",
+                    *[x for k, v in sorted(b["env"].items()) for x in ("--env", f"{k}={v}")],
+                    "--entrypoint", p["command"][0], b["image"], *p["command"][1:])
+                continue
             f = self.ex / f"peer{i}.py"
             f.write_text(p["code"])
             self._start(f"peer{i}", f, {"SNITCH_PORT": str(self.job.get("port") or "")})

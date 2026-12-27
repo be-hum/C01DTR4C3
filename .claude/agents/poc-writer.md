@@ -59,8 +59,11 @@ The scene:
 - Only what surrounds the target is made up. The target and its libraries stay the real ones; leave the vulnerable code alone.
 - Use default or common settings. Everything a real installation would not have goes into `conditions` (`[]` if none).
 - `files`: configuration and data the target needs, at absolute paths outside the system folders. A path ending in `/` is an empty
-  folder. `text` or `base64`, optional `mode`. Everything runs as an ordinary user, not root.
-- `peers`: servers the target itself connects to. They start before it.
+  folder. `text` or `base64`, optional `mode`.
+- `peers`: servers the target itself connects to. They start before it. `code` is a Python stand-in; a real service is
+  `{"port": 5432, "dockerfile": "FROM postgres:12\n...", "command": ["/full/path", "arg"], "why": "..."}`. All share one loopback.
+- `dockerfile`: the system the target runs on, when the plain one (a current Ubuntu, an ordinary user) does not fit the
+  hypothesis. See below. Without it, leave it out: that starts at once.
 - `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected.
 - SECRET and GOAL are new in every execution. Put them where the scenario has them: `{{SECRET}}` and `{{GOAL}}` in a file's text or
   in launch, or SNITCH_SECRET and SNITCH_GOAL in the victim. Never into peers.
@@ -68,7 +71,30 @@ The scene:
   door at SNITCH_HOST:SNITCH_LOCK_PORT that sends `<challenge>\n`, wants hex(HMAC-SHA256(SECRET, challenge)) + `\n`, both as ASCII
   text, and answers with GOAL. If the defect gets past the check without any secret, GOAL alone is enough.
 - Leave out what the scenario does not need: a scene can be just `story`, `conditions: []` and `launch`.
-- The lab does not have the scene's files; for a test there make your own copies under /lab.
+- Once the scene is set, the lab is the same system with the scene's files (dummy values for SECRET and GOAL).
+
+The Dockerfile, for example when the target needs a library, a certain release, root, or accounts and folders of an installation:
+
+```dockerfile
+FROM debian:11
+RUN apt-get update && apt-get install -y --no-install-recommends libpcap0.8
+RUN useradd -r acme && mkdir -p /var/lib/acmed && chown acme /var/lib/acmed
+COPY <<EOF /etc/acmed.conf
+user=acme
+EOF
+USER root
+```
+
+- vh builds it and puts the target in at /target afterwards; do not fetch or build the target yourself. The start command is `launch`.
+- Choose what an installation of this target really has: the release its libraries come from, the user its service file names.
+  Running as root, or anything else that is not usual, goes into `conditions`. Without `USER` it runs as nobody.
+- `FROM` one of Docker's official images (x86_64). RUN, COPY with a heredoc, ENV, WORKDIR, USER. While building, only the package
+  archives of the distributions can be reached; while running, nothing.
+- Install packages first, in a RUN that calls only the package manager. The target may not load a library that the build made or
+  changed itself, and a command from such a file does not count for `cmd_exec`.
+- vh brings gdb and python3 along; do not install them for yourself. `attached_libs` are not added: install what the target needs.
+- SECRET and GOAL are not known when it is built: put them into `files`, `launch` or `victim`, not into the Dockerfile.
+- `build_error` names the step and shows its output. Correct that step; the steps before it are kept.
 
 The PoC for `goal`: write what you got to /out/secret and /out/goal, and print one short line per step in Korean (what you sent,
 what came back, what it opened), because a human follows the attack by them. `benign` uses the same service the normal way,

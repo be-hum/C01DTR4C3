@@ -106,7 +106,7 @@ def controlled(ev: dict[str, Any], marker_type: str, nonce: str, *, bits: int) -
 
 def by_command(ev: dict[str, Any], nonce: str) -> bool:
     """A program the target started had the nonce on its command line. A file alone may be an ordinary upload."""
-    return any(nonce in a for c in ev.get("commands") or [] for a in c.get("argv") or [])
+    return any(nonce in a for c in ev.get("commands") or [] if not c.get("made") for a in c.get("argv") or [])
 
 
 # -- short of a marker: did the target do something from which a dangerous action is possible? ---------------------

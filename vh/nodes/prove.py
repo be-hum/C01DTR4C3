@@ -189,8 +189,10 @@ def write_evidence(d: Path, i: int, r: Evidence, marker_type: str, bits: int, en
 
 
 # -- setting up ------------------------------------------------------------------------------------------------------
-def snapshot(ctx: Any, ho: dict[str, Any], launch: dict[str, Any], runner: Any) -> tuple[str, dict[str, Any], dict[str, Any]]:
+def snapshot(ctx: Any, ho: dict[str, Any], launch: dict[str, Any], runner: Any, sc: dict[str, Any] | None = None) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """(snapshot id, launch with the attached libraries on its path, those libraries by name)"""
+    if sc and "built" in sc:  # its libraries come from its own distribution; others would not fit its libc
+        return runner.prepare(target_spec(ho, ctx.state["target"])), launch, {}
     libs = {x["name"]: x for x in [*({**x, "path": ctx.layout.rel(Path(x["path"]))}
                                      for x in attach.libraries(ctx.layout.work, ctx.state["target"], docker.has_lib if uses_docker(ctx.cfg) else None)),
                                    *(ho["runner"].get("attached_libs") or [])]}  # poc_writer may have fetched more
@@ -256,10 +258,15 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
         write_json(ev_dir / "summary.json", summary)
         return {**base, "verdict": "launch_error", "conditions": {f"c{i}": False for i in range(1, 5)},
                 "runs": [], "nonce_ids": [], "summary": summary}
+    if sc and not scene.images_there(sc):
+        summary = {"verdict": "launch_error", "reason": "an image of the environment is gone from this computer; set the environment again"}
+        write_json(ev_dir / "summary.json", summary)
+        return {**base, "verdict": "launch_error", "conditions": {f"c{i}": False for i in range(1, 5)},
+                "runs": [], "nonce_ids": [], "summary": summary}
     try:
         host = {p["id"]: p["path"] for p in ctx.state["target"]["programs"]}
         maddr = mem_write_addr(pw["marker"]["addr"], host) if mt == "mem_write" else None
-        sid, launch, libs = snapshot(ctx, ho, launch, runner)
+        sid, launch, libs = snapshot(ctx, ho, launch, runner, sc)
         programs = program_hashes(ho, ctx.state["target"])
     except EnvError as e:
         return not_runnable(str(e))

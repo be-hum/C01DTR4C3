@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from vh import config
 from vh.graph.runner import run_config
 from vh.graph.state import Layout, active_run, find_root, load
 from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir, tools_dir
+from vh.nodes import scene
 from vh.nodes.handoff import sandbox_path
 from vh.nodes.prove import uses_docker
 from vh.sandbox import docker
@@ -42,6 +44,10 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
         raise NoLab("vh is not waiting for an agent that has a lab")
     cfg = run_config(layout, rid)
     box = box_for(layout, s, docker.DockerBox if p["agent"] == "poc_writer" and uses_docker(cfg) else Box)
+    if isinstance(box, docker.DockerBox):
+        sc = scene.find(layout, rid, s["current"]["path_id"], p["attempt"])
+        if sc:  # with stand-ins: the values of an execution are nobody's business before it
+            box = replace(box, scene=scene.filled(sc, sc["launch"], "0123456789abcdef", "goal-0123456789abcdef")[0])
     return box, s["target"], settings(cfg), layout.abs(p["dir"])
 
 
@@ -138,7 +144,7 @@ def do_scene(layout: Layout, sc: Any) -> dict[str, Any]:
                     "itself is wrong, say why in note.open_questions; the next attempt may set another one")
     t0 = time.monotonic()
     r = trial.set_scene(layout, load(layout, d.parents[2].name), sc)
-    _log(d, tool="set_scene", scene=sc, seconds=round(time.monotonic() - t0, 1), **{k: r[k] for k in ("errors", "ok") if k in r})
+    _log(d, tool="set_scene", scene=sc, seconds=round(time.monotonic() - t0, 1), **{k: r[k] for k in ("errors", "ok", "build_error") if k in r})
     return {**r, **_left(cfg, d)}
 
 
@@ -184,7 +190,7 @@ def main() -> None:
         """Run a bash command in the lab, an isolated machine without network that holds the target.
         $TARGET is the program, /lab your folder, /pkgs what you requested, $LAB_LIBS the library folders in it
         (`LD_LIBRARY_PATH=$LAB_LIBS $TARGET ...`). gdb, gdb-multiarch, qemu-<arch>, strace, ltrace, gcc, python3 and tmux are
-        there; you are root (poc-writer: an ordinary user, as in the proof). The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
+        there; you are root (poc-writer: the user of the proof, in its environment once set_scene has set one; the shell is then its /bin/sh). The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
         go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
         background."""
         return answer(do_sh, command, timeout_s, fresh)
@@ -200,8 +206,8 @@ def main() -> None:
 
     @mcp.tool()
     def set_scene(scene: dict[str, Any]) -> str:
-        """Set the environment of the PoC: {story, protected, conditions, launch, files, peers, victim, lock} as described in
-        your instructions. vh checks it, starts the real target in it once, lets the victim use it, and keeps it when the
+        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock} as described in
+        your instructions. vh checks it, builds the images, starts the real target in it once, lets the victim use it, and keeps it when the
         target runs normally. Fixed from the first try_poc on."""
         return answer(do_scene, scene)
 

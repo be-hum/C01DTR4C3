@@ -15,8 +15,10 @@ from vh.graph import explain
 from vh.graph.edges import select
 from vh.graph.state import Layout
 from vh.jsonio import write_json
+from vh.lab import server as lab
 from vh.lab import trial
 from vh.nodes import NodeContext, poc_rules, prove, scene
+from vh.sandbox import docker, dockerfile, elf_user, marker
 
 HEAD = """\
 import hashlib, hmac, os, socket
@@ -86,8 +88,12 @@ class Case:
         self.d = self.layout.node_dir(self.rid, self.pid, "poc_writer", 1)
         write_json(self.d / "in.json", {"task": {"runner": ho["runner"], "finding": ho}})
         write_json(self.layout.run_dir(self.rid) / "config.json", self.cfg)
-        self.state = {"target": t, "current": {"path_id": self.pid}, "run_id": self.rid,
-                      "pending": {"in": self.layout.rel(self.d / "in.json"), "dir": self.layout.rel(self.d), "attempt": 1}}
+        kept = tmp.parent / "env"  # finished build steps, for all tests of this run
+        kept.mkdir(exist_ok=True)
+        self.layout.work.mkdir(parents=True, exist_ok=True)
+        (self.layout.work / "_env").symlink_to(kept)
+        self.state = {"target": t, "current": {"path_id": self.pid}, "run_id": self.rid, "status": "awaiting_agent",
+                      "pending": {"in": self.layout.rel(self.d / "in.json"), "dir": self.layout.rel(self.d), "attempt": 1, "agent": "poc_writer"}}
 
     def set(self, sc: dict[str, Any]) -> dict[str, Any]:
         sc = {**sc, "launch": {**sc["launch"], "argv": [self.inner, *sc["launch"]["argv"][1:]]}}
@@ -216,6 +222,119 @@ def test_environment_that_does_not_work_is_not_kept(tmp_path, cfg, name, change,
     got = case.set({**(files() if name == "file_get" else notes()), **change})
     assert got["ok"] is False and says in json.dumps(got), got
     assert not (case.d / "scene.json").exists()
+
+
+# -- an environment of its own ------------------------------------------------------------------------------------------
+SYSTEM = """\
+FROM ubuntu:22.04
+RUN apt-get update \\
+ && apt-get install -y --no-install-recommends libyaml-0-2
+RUN mkdir -p /srv/www /srv/private && echo hi > /srv/www/index
+COPY <<EOF /etc/file_get.conf
+root=/srv/www upstream=7000
+EOF
+USER root
+"""
+SERVICE = {"port": 7000, "dockerfile": "FROM busybox:1.36\n", "command": ["/bin/nc", "-lk", "-p", "7000", "-e", "/bin/true"], "why": "upstream"}
+
+
+def system(text: str = SYSTEM, **kw: Any) -> dict[str, Any]:
+    return files(dockerfile=text, peers=[SERVICE], files=files()["files"][2:], **kw)
+
+
+@pytest.mark.parametrize("text, says", [
+    ("RUN true\n", "must be FROM"),
+    ("FROM someone/image\n", "official images"),
+    ("FROM ghcr.io/x\n", "official images"),
+    ("FROM debian:11 AS a\n", "official images"),
+    ("FROM debian:11\nFROM debian:12\n", "one stage"),
+    ("FROM debian:11\nCOPY a /b\n", "no build folder"),
+    ("FROM debian:11\nADD https://x /b\n", "ADD is not available"),
+    ("FROM debian:11\nCMD x\n", "the start command is launch"),
+    ("FROM debian:11\nRUN --mount=type=bind,source=/,target=/h ls\n", "no options"),
+    ("FROM debian:11\nENV LD_PRELOAD=/x.so\n", "not allowed"),
+    ("FROM debian:11\nRUN echo {{SECRET}} > /k\n", "SECRET and GOAL do not"),
+    ("FROM debian:11\nCOPY <<EOF /x\na\n", "never closed"),
+], ids=["no_from", "user_image", "registry", "stage", "two_stages", "copy", "add", "cmd", "mount", "preload", "secret", "open_heredoc"])
+def test_dockerfile_refused(text, says):
+    got = scene.errors(system(text), {"target_path": "/target/file_get"})
+    assert any(says in e for e in got), got
+
+
+def test_dockerfile_read():
+    assert scene.errors(system(), {"target_path": "/target/file_get"}) == []
+    p = dockerfile.parse(SYSTEM)
+    assert [s.kind for s in p.steps] == ["RUN", "RUN", "COPY", "USER"]
+    assert [s.packages_only for s in p.steps] == [True, False, False, False]
+    assert p.steps[2].data == "root=/srv/www upstream=7000\n"
+    assert dockerfile.parse("from debian:9\nENV A=1 B=\"x y\"\nENV C $A/z\nRUN <<E\nset -e\nls\nE").steps[1].env == {"C": "1/z"}
+    assert scene.errors(system(), {"target_path": "/target/file_get", "arch": "arm32le"})
+
+
+@pytest.mark.parametrize("script, only", [
+    ("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y zlib1g > /dev/null 2>&1; rm -rf /var/lib/apt/lists/*", True),
+    ("apk add --no-cache zlib", True),
+    ("apt-get install -y ./own.deb", False),
+    ("apt-get install -y gcc && gcc -shared -o /usr/lib/libz.so.1 /x.c", False),
+    ("apt-get install -y $(cat /x)", False),
+    ("echo x > /usr/lib/libz.so.1", False),
+    ("apt-get -o DPkg::Post-Invoke::=/opt/x install -y zlib1g", False),
+    ("PATH=/opt/bin apt-get install -y zlib1g", False),
+])
+def test_what_comes_from_the_distribution(script, only):
+    assert dockerfile.packages_only(script) is only
+
+
+def test_code_of_the_environment_leaves_no_marker():
+    run = {"exec": "/usr/bin/dash", "argv": ["/bin/sh", "/opt/notify", "00000001"]}
+    ev1 = {"commands": [run], "env_error": None}
+    elf_user.own_work(ev1, {"built": {"made": ["/opt/notify"]}}, ["/usr/lib/libc.so.6"])
+    assert not marker.by_command(ev1, "00000001") and "launch_error" not in ev1
+    elf_user.own_work(ev1, {"built": {"made": ["/usr/lib/libc.so.6"]}}, ["/usr/lib/libc.so.6"])
+    assert ev1["launch_error"]["reason"] == "own_library_in_the_target"
+
+
+@pytest.mark.docker
+@pytest.mark.network
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("name, verdict", [("root_get", "confirmed"), ("root_get_fixed", "failed")])
+def test_system_made_for_the_finding(tmp_path, cfg, name, verdict, monkeypatch):
+    """What the one fixed image could not offer: another release, a library from a package, root, a real service beside it."""
+    case = Case(tmp_path, cfg, name)
+    assert "must be root" in json.dumps(case.set(files()))
+    got = case.set(system())
+    assert got.get("ok"), got
+    built = json.loads((case.d / "scene.json").read_text())["built"]
+    assert (built["base"], built["uid"]) == ("ubuntu:22.04", 0) and "/etc/file_get.conf" in built["made"]
+    monkeypatch.setattr(lab, "active_run", lambda _: case.rid)
+    monkeypatch.setattr(lab, "load", lambda *_: case.state)
+    monkeypatch.setattr(lab, "run_config", lambda *_: cfg)
+    box, *_ = lab.open_lab(case.layout)
+    m = docker.DockerMachine(box)
+    try:  # the lab is the same system, with vh's tools added to it
+        r = m.run("cat /etc/os-release /etc/file_get.conf; id -u; gdb -batch -ex 'info functions main' $TARGET; python3 -c 'print(6*7)'", 60, 9000)
+    finally:
+        m.close()
+    assert all(x in r["output"] for x in ("22.04", "upstream=7000", "\n0\n", "main", "42")), r["output"]
+    out = case.prove(CLIMB, VISIT)
+    assert out["verdict"] == verdict, out["summary"]
+    text = "\n".join(explain._proof(verdict, out, {"explanation": "", "launch": None})[0])
+    assert "> FROM ubuntu:22.04" in text and "> FROM busybox:1.36" in text
+
+
+@pytest.mark.docker
+@pytest.mark.network
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("change, says", [
+    (("apt-get install -y", "apt-get install -y no-such-package"), "Unable to locate package"),
+    (("USER root", "RUN cp /usr/lib/x86_64-linux-gnu/libyaml-0.so.2 /x && cat /x > /usr/lib/x86_64-linux-gnu/libyaml-0.so.2.0.6\nUSER root"),
+     "own_library_in_the_target"),
+    (("USER root", "RUN perl -e 'use IO::Socket::INET; IO::Socket::INET->new(PeerAddr => \"1.1.1.1:80\", Timeout => 3) or die \"no way out\"'"), "no way out"),
+], ids=["unknown_package", "swapped_library", "outside"])
+def test_image_that_does_not_work_is_explained(tmp_path, cfg, change, says):
+    case = Case(tmp_path, cfg, "root_get")
+    got = case.set(system(SYSTEM.replace(*change)))
+    assert got["ok"] is False and says in json.dumps(got), got
 
 
 def test_bubblewrap_says_what_it_cannot_do(tmp_path, cfg):

@@ -22,6 +22,7 @@ RESULT = "/job/result"
 MARKER_DIR = "/snitch_marker"
 GDB_OUT = "/tmp/gdb_result.json"
 GDB_EVENTS = "/tmp/gdb_events.jsonl"
+GDB_LOADED = "/tmp/gdb_loaded.jsonl"
 QEMU_EXECS = "/tmp/qemu_execs.log"
 T_OUT, T_ERR = "/tmp/target.out", "/tmp/target.err"
 INPUT_PATH, STDIN_PATH = "/tmp/snitch_input.bin", "/tmp/snitch_stdin.bin"
@@ -207,10 +208,10 @@ class Driver:
             return False
         gj = {"mode": j["mode"], "argv": self.argv, "env": self.env, "cwd": j["cwd"], "stdin": self.stdin,
               "stdout": T_OUT, "stderr": T_ERR, "sock": "/tmp/gdb.sock", "bits": j["bits"], "endian": j["endian"],
-              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "sysroot": j.get("sysroot", "/")}
+              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "loaded": GDB_LOADED, "sysroot": j.get("sysroot", "/")}
         with open("/tmp/gdbjob.json", "w") as f:
             json.dump(gj, f)
-        genv = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SNITCH_GDB_JOB": "/tmp/gdbjob.json"}
+        genv = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SNITCH_GDB_JOB": "/tmp/gdbjob.json", **j.get("gdb_env", {})}
         if j["mode"] == "qemu-user":
             with open(self.stdin, "rb") as si, open(T_OUT, "wb") as so, open(T_ERR, "wb") as se:
                 trace = [j["strace"], "-f", "-qq", "-s", "65536", "-e", "trace=execve", "-e", "signal=none",
@@ -224,7 +225,7 @@ class Driver:
             if qemu.poll() is not None:
                 raise OSError("qemu exited at start: " + tail(T_ERR, 500))
         with open("/tmp/gdb.log", "wb") as log:
-            gdb = self.gdb = subprocess.Popen([j["gdb"], "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
+            gdb = self.gdb = subprocess.Popen([*(j["gdb"] if isinstance(j["gdb"], list) else [j["gdb"]]), "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
                                               env=genv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                               start_new_session=True)
         ok = self.wait_for(lambda: os.path.exists(GDB_OUT + ".started") or os.path.exists(GDB_OUT)
@@ -341,6 +342,10 @@ class Driver:
             with open(GDB_EVENTS) as f:
                 hits = [json.loads(line) for line in f if line.strip()]
         self.r["mem_hits"] = [h for h in hits if "exec" not in h]
+        if os.path.exists(GDB_LOADED):  # every program file and library that ran, under its name and its real place
+            with open(GDB_LOADED) as f:
+                names = {json.loads(line) for line in f if line.strip()}
+            self.r["loaded"] = sorted(names | {os.path.realpath(n) for n in names})
         own = os.path.realpath(self.argv[0])  # the target starting itself again is not a command
         self.r["commands"] = [h for h in hits + qemu_commands(QEMU_EXECS, self.j.get("qemu"))
                               if "exec" in h and h["exec"] != own][:200]

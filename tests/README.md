@@ -20,7 +20,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `test_cases.py` | 평가 사례의 형식 | 없음 |
 | `test_ghidra.py` | 실제 바이너리의 경로, 주장, 에뮬레이션 | Ghidra |
 | `test_prove.py` | 직접 쓴 PoC의 샌드박스 판정 | bubblewrap 0.11, gdb, root가 아닌 사용자. 같은 사례를 Docker로도 돌리며, 이때는 Docker와 PoC 이미지 |
-| `test_scene.py` | 시나리오 환경에 넣을 수 있는 것, 빼낸 값을 써야 인정하는 판정 | 규칙 시험은 없음. 컨테이너 시험은 Docker와 PoC 이미지 |
+| `test_scene.py` | 시나리오 환경에 넣을 수 있는 것, 빼낸 값을 써야 인정하는 판정, Dockerfile로 만든 환경 | 규칙 시험은 없음. 컨테이너 시험은 Docker와 PoC 이미지. `network` 표시가 있는 것은 Docker Hub와 Ubuntu 저장소 |
 
 ## 예제 프로그램
 
@@ -35,6 +35,7 @@ LLM은 부르지 않습니다. 그래서 `reason`이 결함을 실제로 찾아�
 | `upload` | 파일을 쓸 뿐 명령은 실행하지 않음 | `confirmed`가 되면 안 됨 | |
 | `leak_read` | 버퍼 밖 읽기로 남의 비밀번호 유출 (CWE-125) | `confirmed` | `_fixed`: `failed` |
 | `file_get` | 경로 탈출로 비밀키 읽기 (CWE-22). 설정 파일과 상대 서버가 있어야 시작 | `confirmed` | `_fixed`: `failed` |
+| `root_get` | `file_get`과 같은 결함. root로만 시작하고 기본 시스템에 없는 라이브러리가 필요 | `confirmed` (Dockerfile로 만든 환경에서) | `_fixed`: `failed` |
 
 뒤의 두 개는 PoC 단계만 시험하므로 평가 사례가 없고, 고친 쪽 이름이 `_fixed`입니다.
 

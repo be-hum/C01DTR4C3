@@ -1,11 +1,23 @@
 /* CWE-22: sends files from the folder named in its configuration, also with ".." in the name. It does not start without the
- * configuration, nor without the server that the configuration names. */
+ * configuration, nor without the server that the configuration names. As root_get it also wants to be root and needs a
+ * library that no plain system has, like many a daemon. */
 #define MANY
 #include "net.h"
+#include <dlfcn.h>
 
 static char root[100];
 
 __attribute__((constructor)) static void setup(void) {
+#ifdef ROOT
+    if (geteuid() != 0) {
+        fputs("must be root\n", stderr);
+        exit(4);
+    }
+    if (!dlopen("libyaml-0.so.2", RTLD_NOW)) {
+        fprintf(stderr, "%s\n", dlerror());
+        exit(5);
+    }
+#endif
     int port = 0, s = socket(AF_INET, SOCK_STREAM, 0);
     FILE *f = fopen("/etc/file_get.conf", "r");
     if (!f || fscanf(f, "root=%99s upstream=%d", root, &port) != 2) {

@@ -33,6 +33,12 @@ def on_exit(ev):
     last["exits"][ev.inferior.num] = code
 
 
+def on_loaded(ev):
+    name = ev.new_objfile.filename
+    if name and name.startswith("/"):
+        emit(J["loaded"], name, mode="a")
+
+
 def u(expr):
     return int(gdb.parse_and_eval(f"(unsigned long)({expr})")) & ((1 << J["bits"]) - 1)
 
@@ -97,6 +103,7 @@ def setup():
         gdb.execute(c)
     gdb.events.stop.connect(on_stop)
     gdb.events.exited.connect(on_exit)
+    gdb.events.new_objfile.connect(on_loaded)
     if J["mode"] == "native":
         gdb.execute("set disable-randomization on")
         gdb.execute("set startup-with-shell on")
