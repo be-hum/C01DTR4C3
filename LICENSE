@@ -1,0 +1,81 @@
+ColdTrace Non-Commercial, No-AI-Training, and Authorized-Use License
+Version 1.0 (Source-Available — NOT an OSI-approved Open Source License)
+
+Copyright (c) 2026 be-hum
+
+Permission is hereby granted, free of charge, to any individual or non-profit
+research or educational organization obtaining a copy of this software, its
+source code, prompts, schemas, evaluation cases, and associated documentation
+files (collectively, the "Software"), to view, copy, study, modify, and run the
+Software solely for Personal, Educational, or Non-Commercial Security Research
+Purposes, subject to ALL of the following conditions:
+
+1. NON-COMMERCIAL USE ONLY
+   a. You may NOT use the Software, in whole or in part, for any Commercial
+      Purpose without prior written permission from the copyright holder.
+   b. "Commercial Purpose" includes, without limitation: selling, licensing,
+      sublicensing, renting, or leasing the Software or any Derivative Work;
+      offering the Software or any Derivative Work as a hosted service, SaaS,
+      API, managed service, or paid security assessment/consulting service;
+      bundling or integrating the Software into a commercial product; or
+      generating direct or indirect commercial revenue from the Software.
+   c. You may distribute modified or unmodified copies only for Non-Commercial
+      Purposes, provided that you retain this License and copyright notice in
+      all copies, prominently mark any changes made, and distribute any
+      Derivative Work under these same terms.
+
+2. NO AI / ML TRAINING OR DATASET USE
+   a. You may NOT use the Software (including its source code, architecture
+      documentation, agent prompts, schemas, hooks, or evaluation fixtures), in
+      whole or in part, directly or indirectly, to:
+      (i)   train, pre-train, fine-tune, reinforce, align, distill, or validate
+            any artificial intelligence, machine learning, or large language
+            model ("AI Model");
+      (ii)  create, curate, augment, or redistribute any dataset, benchmark,
+            corpus, or retrieval index intended for AI Model training or
+            automated code reproduction; or
+      (iii) scrape, ingest, or bulk-extract the Software for inclusion in any
+            AI/ML training or commercial data pipeline.
+   b. Clarification: This restriction does NOT prohibit a licensed user from
+      running the Software as intended for authorized, non-commercial security
+      analysis using user-configured LLM APIs or local models, provided that
+      reasonable steps are taken (such as disabling provider data-retention or
+      training options where available) to prevent the Software itself from
+      being ingested for model training.
+
+3. AUTHORIZED USE ONLY & PROHIBITION OF ABUSE
+   a. You may use the Software ONLY against targets that you own or for which
+      you have explicit, prior written authorization (including in-scope
+      programs of a published bug bounty or coordinated vulnerability
+      disclosure policy, or open-source software tested in an isolated,
+      non-production environment).
+   b. You may NOT use the Software for:
+      (i)   unauthorized access, scanning, exploitation, disruption, or
+            data exfiltration against any system, network, or software;
+      (ii)  developing, weaponizing, or distributing exploits or malware for
+            malicious, unlawful, or harmful purposes;
+      (iii) circumventing access controls, laws, or ethical disclosure norms;
+            or
+      (iv)  any activity prohibited by applicable local or international law.
+   c. Any use of the Software in violation of Section 1, 2, or 3 automatically
+      and immediately terminates all rights granted under this License.
+
+4. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, AND NONINFRINGEMENT. IN NO EVENT
+   SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE,
+   ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+   OTHER DEALINGS IN THE SOFTWARE, INCLUDING ANY MISUSE OR UNAUTHORIZED
+   SECURITY TESTING BY ANY USER.
+
+5. COMMERCIAL LICENSING
+   For commercial licensing, enterprise use, or exceptions to these terms,
+   contact the repository owner (https://github.com/be-hum/C01DTR4C3).
+
+---
+Notice: This is a custom source-available license drafted to reflect the
+author's intent (non-commercial, no AI training, authorized use only). It is
+not an OSI-approved open-source license and does not constitute formal legal
+advice.
