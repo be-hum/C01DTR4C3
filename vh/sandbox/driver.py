@@ -3,9 +3,10 @@ runs the PoC in the inner sandbox, collects what happened into /job/result/resul
 
 Layout inside the outer sandbox: /target (rootfs + throwaway write layer), /snitch_marker (target side only),
 /snitch/{driver,gdbscript}.py, /job/job.json, /job/poc (ro), /job/out (PoC output, rw), /job/result (rw).
-With job["poc_by"] == "host" (vh/sandbox/docker.py) the PoC runs in a container of its own: the driver asks for it with a file
-in /job/result and waits; the host adds what it saw of the PoC to the result.
+With job["poc_by"] == "host" (vh/sandbox/docker.py) the PoC, and the peers and the victim of a scenario, run in containers of
+their own: the driver asks for each with a file in /job/result and waits; the host adds what it saw of them to the result.
 """
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ RESULT = "/job/result"
 MARKER_DIR = "/snitch_marker"
 GDB_OUT = "/tmp/gdb_result.json"
 GDB_EVENTS = "/tmp/gdb_events.jsonl"
+GDB_LOADED = "/tmp/gdb_loaded.jsonl"
 QEMU_EXECS = "/tmp/qemu_execs.log"
 T_OUT, T_ERR = "/tmp/target.out", "/tmp/target.err"
 INPUT_PATH, STDIN_PATH = "/tmp/snitch_input.bin", "/tmp/snitch_stdin.bin"
@@ -136,13 +138,19 @@ class Driver:
                                   "inner_binds_marker": any(MARKER_DIR in a for a in argv),
                                   "inner_argv": argv}
 
+    def ask_host(self, what):
+        open(os.path.join(RESULT, what + ".wanted"), "w").close()
+        done = os.path.join(RESULT, what + ".done")
+        # starting the container takes time of its own, on top of what the code in it may use
+        if not self.wait_for(lambda: os.path.exists(done), self.j["run_timeout_s"] + 60):
+            raise OSError("the host did not run: " + what)
+        with open(done) as f:
+            return json.load(f)
+
     def run_poc(self):
         self.mark("poc start")
         if self.j.get("poc_by") == "host":
-            open(os.path.join(RESULT, "poc.wanted"), "w").close()
-            # starting the container takes time of its own, on top of what the PoC may use
-            if not self.wait_for(lambda: os.path.exists(os.path.join(RESULT, "poc.done")), self.j["run_timeout_s"] + 60):
-                raise OSError("the host did not run the PoC")
+            self.ask_host("poc")
             self.mark("poc end")
             return
         cmd = inner_argv(self.poc_env()) + ["/usr/bin/python3", "-I", "/poc/poc.py"]
@@ -200,10 +208,11 @@ class Driver:
             return False
         gj = {"mode": j["mode"], "argv": self.argv, "env": self.env, "cwd": j["cwd"], "stdin": self.stdin,
               "stdout": T_OUT, "stderr": T_ERR, "sock": "/tmp/gdb.sock", "bits": j["bits"], "endian": j["endian"],
-              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "sysroot": j.get("sysroot", "/")}
+              "watch": j.get("watch"), "out": GDB_OUT, "events": GDB_EVENTS, "loaded": GDB_LOADED, "sysroot": j.get("sysroot", "/"),
+              "aslr": j.get("aslr", False)}
         with open("/tmp/gdbjob.json", "w") as f:
             json.dump(gj, f)
-        genv = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SNITCH_GDB_JOB": "/tmp/gdbjob.json"}
+        genv = {"PATH": "/usr/bin:/bin", "HOME": "/tmp", "SNITCH_GDB_JOB": "/tmp/gdbjob.json", **j.get("gdb_env", {})}
         if j["mode"] == "qemu-user":
             with open(self.stdin, "rb") as si, open(T_OUT, "wb") as so, open(T_ERR, "wb") as se:
                 trace = [j["strace"], "-f", "-qq", "-s", "65536", "-e", "trace=execve", "-e", "signal=none",
@@ -217,7 +226,7 @@ class Driver:
             if qemu.poll() is not None:
                 raise OSError("qemu exited at start: " + tail(T_ERR, 500))
         with open("/tmp/gdb.log", "wb") as log:
-            gdb = self.gdb = subprocess.Popen([j["gdb"], "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
+            gdb = self.gdb = subprocess.Popen([*(j["gdb"] if isinstance(j["gdb"], list) else [j["gdb"]]), "-nx", "-nh", "-batch", "-q", "-x", "/snitch/gdbscript.py"],
                                               env=genv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                               start_new_session=True)
         ok = self.wait_for(lambda: os.path.exists(GDB_OUT + ".started") or os.path.exists(GDB_OUT)
@@ -257,8 +266,27 @@ class Driver:
         self.mark("ready" if ok else "not ready")
         return ok
 
+    def note_maps(self):
+        """Where the target's memory lies, its forked processes included. Only for a PoC that has to name an address in it."""
+        if not self.j.get("aslr"):
+            return
+        own, seen = os.path.realpath(self.argv[0]), {tuple(m) for m in self.r.get("maps", [])}
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if os.path.realpath("/proc/%s/exe" % pid) != own:
+                    continue
+                with open("/proc/%s/maps" % pid) as f:
+                    for line in f:
+                        p = line.split(None, 5)
+                        a, b = p[0].split("-")
+                        seen.add((int(a, 16), int(b, 16), p[1], p[5].strip() if len(p) > 5 else ""))
+            except OSError:
+                continue
+        self.r["maps"] = sorted(seen)
+
     def finish_target(self, timeout):
         done = self.wait_for(self.target_done, timeout)
+        self.note_maps()
         gdb = self.gdb
         if gdb is not None and gdb.poll() is None and os.path.exists(GDB_OUT):
             self.wait_for(lambda: gdb.poll() is not None, 3)
@@ -267,21 +295,78 @@ class Driver:
             kill_group(p)
         self.mark("target collected")
 
+    # -- scenario -------------------------------------------------------------------------------------------------
+    def check_programs(self):
+        """The scenario may change anything around the target, but the target itself is the one that was analysed."""
+        for path, want in sorted((self.j.get("programs") or {}).items()):
+            with open(path, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != want:
+                    raise OSError("the target's program is not the analysed one: " + path)
+
+    def start_peers(self):
+        if not self.j.get("peers"):
+            return True
+        self.ask_host("peers")
+        missing = []
+        for p in self.j["peers"]["ports"]:
+            if not self.wait_for(lambda p=p: p in listening_ports(), self.j["boot_timeout_s"]):
+                missing.append(p)
+        if self.j["peers"]["settle"]:
+            time.sleep(1)  # one without a TCP port: nothing to wait for
+        if missing:
+            self.r["launch_error"] = {"reason": "peer_port_not_open", "ports": missing, "open_ports": listening_ports()}
+        self.mark("peers ready")
+        return not missing
+
+    def run_victim(self):
+        """Normal use by someone else, before the attack. The target has to survive it."""
+        if not self.j.get("victim"):
+            return True
+        got = self.ask_host("victim")
+        if not got.get("ok"):
+            self.r["launch_error"] = {"reason": "victim_failed", "open_ports": listening_ports()}
+        elif self.target_done():
+            self.r["launch_error"] = {"reason": "target_ended_during_normal_use", "open_ports": listening_ports()}
+        self.mark("victim ready")
+        return "launch_error" not in self.r
+
+    def changed(self):
+        """The guarded places of the scenario in which this execution's nonce stands now, as content or as a name."""
+        nonce, hits = self.j["poc_env"]["SNITCH_NONCE"], []
+        for top in self.j.get("guarded") or []:
+            found = [(os.path.dirname(top), [], [os.path.basename(top)])] if not os.path.isdir(top) or os.path.islink(top) else os.walk(top)
+            for n, (d, dirs, names) in enumerate(found):
+                if n > 2000 or len(hits) >= 20:
+                    break
+                for name in [*dirs, *names]:
+                    p, text = os.path.join(d, name), b""
+                    try:
+                        if not os.path.islink(p) and os.path.isfile(p):
+                            with open(p, "rb") as f:
+                                text = f.read(16 << 20)
+                    except OSError:
+                        pass
+                    if nonce in name or nonce.encode() in text:
+                        hits.append(p)
+        return hits
+
     # -- main -----------------------------------------------------------------------------------------------------
     def run(self):
         j = self.j
         self.config_check()
+        self.check_programs()
         self.r["marker_dir_empty_before"] = os.listdir(MARKER_DIR) == []
         if j["channel"] != "tcp":
             self.run_poc()
             self.apply_poc_files()
         self.r["launch"] = {"argv": self.argv, "env_keys": sorted(self.env), "stdin": self.stdin}
-        if not self.start_target():
+        if not self.start_peers() or not self.start_target():
             return
         if j["channel"] == "tcp":
-            if not self.wait_ready():
+            if not self.wait_ready() or not self.run_victim():
                 self.finish_target(0)
                 return
+            self.note_maps()  # it may not live to the end
             self.run_poc()
             self.finish_target(j["settle_s"])
         else:
@@ -298,11 +383,19 @@ class Driver:
             with open(GDB_EVENTS) as f:
                 hits = [json.loads(line) for line in f if line.strip()]
         self.r["mem_hits"] = [h for h in hits if "exec" not in h]
+        if os.path.exists(GDB_LOADED):  # every program file and library that ran, under its name and its real place
+            with open(GDB_LOADED) as f:
+                names = {json.loads(line) for line in f if line.strip()}
+            self.r["loaded"] = sorted(names | {os.path.realpath(n) for n in names})
         own = os.path.realpath(self.argv[0])  # the target starting itself again is not a command
         self.r["commands"] = [h for h in hits + qemu_commands(QEMU_EXECS, self.j.get("qemu"))
                               if "exec" in h and h["exec"] != own][:200]
+        self.r["changed"] = self.changed()
         self.r["marker_files_driver"] = sorted(os.listdir(MARKER_DIR))
         self.r["stdout_tail"] = tail(T_OUT)
+        if os.path.exists(T_OUT):  # all of it, for values the target gives away there
+            with open(T_OUT, "rb") as f, open(os.path.join(RESULT, "target.out"), "wb") as g:
+                g.write(f.read(MAX_POC_FILE))
         self.r["stderr_tail"] = tail(T_ERR)
         self.r["duration"] = round(time.monotonic() - self.t0, 3)
         for name in ("/tmp/gdb.log",):
@@ -310,10 +403,10 @@ class Driver:
                 shutil.copy(name, os.path.join(RESULT, os.path.basename(name)))
 
 
-def main():
+def main(kind=Driver):
     with open(JOB) as f:
         job = json.load(f)
-    d = Driver(job)
+    d = kind(job)
     try:
         d.run()
     except Exception as e:  # noqa: BLE001 - everything unexpected is an environment error, reported, not hidden

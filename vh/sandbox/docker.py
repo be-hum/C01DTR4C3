@@ -8,12 +8,15 @@ which shares nothing with it but the network namespace (loopback only).
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from dataclasses import dataclass
@@ -22,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from vh.lab.box import Box, Machine
+from vh.sandbox import lock, shown
 from vh.sandbox.base import EnvError, TargetSpec
 from vh.sandbox.elf_user import QEMU, ElfUserRunner, Outcome
 
@@ -93,9 +97,44 @@ def _bind(src: Path | str, dst: str, ro: bool = True) -> list[str]:
     return ["--mount", f"type=bind,source={src},target={dst}" + (",readonly" if ro else "")]
 
 
+_work: Path | None = None
+
+
+def work_for(work: Path) -> None:
+    """The folder whose runs the containers of this process belong to, for vh/sandbox/leftovers.py."""
+    global _work
+    _work = work
+
+
+def folder_id(work: Path) -> str:
+    """Not the same for a folder of the same name on another system that shares this Docker (two WSL distributions do)."""
+    m = Path("/etc/machine-id")
+    work.mkdir(parents=True, exist_ok=True)
+    return hashlib.sha256(f"{m.read_text() if m.is_file() else ''} {work.resolve()} {work.stat().st_ino}".encode()).hexdigest()[:32]
+
+
+def _started(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def alive(process: str) -> bool:
+    pid, _, started = process.partition(":")
+    return _started(int(pid)) == started  # a number alone can belong to another process by now
+
+
+def labels() -> list[str]:
+    a = ["--label", "coldtrace=poc"]
+    if _work is not None:
+        a += ["--label", f"coldtrace.work={folder_id(_work)}", "--label", f"coldtrace.process={os.getpid()}:{_started(os.getpid())}"]
+    return a
+
+
 def common(name: str, network: str) -> list[str]:
     """Options every container of the PoC stage gets: no outside network, no capability, an ordinary user."""
-    a = ["--name", name, "--label", "coldtrace=poc", "--init", "--network", network, "--user", f"{os.getuid()}:{os.getgid()}",
+    a = ["--name", name, *labels(), "--init", "--network", network, "--user", f"{os.getuid()}:{os.getgid()}",
          "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", f"seccomp={CONTEXT / 'seccomp.json'}",
          "--pids-limit", "4096", "--ulimit", "core=0", "--ulimit", "fsize=4294967296"]
     for f in ("passwd", "group", "nsswitch.conf", "protocols", "services"):  # programs look names up in them
@@ -119,13 +158,86 @@ def copy_target(root: Path, name: str) -> None:
     cli("cp", "-a", f"{root}/.", f"{name}:/target", timeout=600)
 
 
+def add_files(files: list[dict[str, Any]], name: str, owner: tuple[int, int] | None = None) -> None:
+    """The scenario's files, owned by the user the target runs as. Folders that are missing come along."""
+    if not files:
+        return
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for f in files:
+            i = tarfile.TarInfo(f["path"].strip("/"))
+            i.uid, i.gid = owner or (os.getuid(), os.getgid())
+            if f["path"].endswith("/"):
+                i.type, i.mode = tarfile.DIRTYPE, int(f.get("mode", "755"), 8)
+                t.addfile(i)
+            else:
+                data = base64.b64decode(f["base64"]) if "base64" in f else f.get("text", "").encode()
+                i.size, i.mode = len(data), int(f.get("mode", "644"), 8)
+                t.addfile(i, io.BytesIO(data))
+    try:
+        p = subprocess.run(["docker", "cp", "-a", "-", f"{name}:/"], input=buf.getvalue(), capture_output=True, timeout=CLI_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise DockerUnavailable("docker cp did not answer") from None
+    if p.returncode:
+        raise EnvError("the scenario's files could not be put in place: " + p.stderr.decode("utf-8", "replace").strip()[-500:])
+
+
+def owner(built: dict[str, Any] | None, sc: dict[str, Any] | None = None) -> tuple[int, int] | None:
+    """Whose files the scenario's are: those of the user whose rights the target has."""
+    how = ((sc or {}).get("local") or {}).get("install")
+    if built and how:
+        from vh.sandbox import envimage
+
+        who = envimage.account(built["image"], how["owner"])
+        return who["uid"], who["gid"]
+    return (built["uid"], built["gid"]) if built else None
+
+
+def in_env(name: str, network: str, built: dict[str, Any], *more_caps: str, local: bool = False) -> list[str]:
+    """Options for a container on an environment image (vh/sandbox/envimage.py). The user is the one its Dockerfile names; root
+    gets what a service needs to start and change its user, and nothing that reaches beyond the container. `local`: the attacker has
+    an account in here, so vh's part starts as root and setuid programs work. The bounding set stays that of root in any environment."""
+    from vh.sandbox import envimage as e
+
+    return [*e.limits(name, network, "0:0" if local else built["user"], local), *e.caps(local or built["uid"] == 0, *more_caps),
+            "--security-opt", f"seccomp={CONTEXT / 'seccomp.json'}"]
+
+
 # -- lab -------------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class DockerBox(Box):
-    """poc_writer's lab: the image and the ordinary user of the proof, so what works here works there."""
+    """poc_writer's lab: the image, the user and the scenario's files as in the proof, so what works here works there."""
+    scene: dict[str, Any] | None = None  # with stand-ins for SECRET and GOAL
 
     def env(self) -> dict[str, str]:
-        return {**super().env(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin"}
+        base = {**super().env(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin"}
+        own = (self.built or {}).get("env")
+        return base if own is None else {**base, **own, "PATH": f"{own.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin')}:/snitch/bin"}
+
+    @property
+    def built(self) -> dict[str, Any] | None:
+        return (self.scene or {}).get("built")
+
+    @property
+    def local(self) -> bool:
+        return "local" in (self.scene or {})
+
+    def shell(self) -> str:
+        return "/bin/sh" if self.built else super().shell()
+
+
+def install_target(box: DockerBox, name: str) -> None:
+    """The target with the owner and mode the scenario gives it, as vh/sandbox/local.py does it in the proof."""
+    from vh.sandbox import envimage
+
+    assert box.scene and box.built
+    how, main = box.scene["local"].get("install"), box.scene["launch"]["argv"][0]
+    files = [(Path(h), f"/target/{inner}") for h, inner in box.files] or [(Path(box.rootfs or "") / main.removeprefix("/target/"), main)]
+    for host, inner in files:
+        who, mode = {"uid": 0, "gid": 0}, "755"
+        if how and inner == main:
+            who, mode = envimage.account(box.built["image"], f"{how['owner']}:{how.get('group', 'root')}"), how["mode"]
+        add_files([{"path": inner, "base64": base64.b64encode(host.read_bytes()).decode(), "mode": mode}], name, (who["uid"], who["gid"]))
 
 
 class DockerMachine(Machine):
@@ -134,17 +246,33 @@ class DockerMachine(Machine):
         self.err = tempfile.TemporaryFile()
         box.home.mkdir(parents=True, exist_ok=True)
         box.pkgs.mkdir(parents=True, exist_ok=True)
-        a = ["create", "-i", *common(self.name, "none"), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/lab",
-             *_bind(box.home, "/lab", ro=False), *_bind(box.pkgs, "/pkgs"),
+        start = [image(), "/usr/bin/python3", "-I"]
+        who = common(self.name, "none")
+        if box.built:
+            from vh.sandbox import envimage as e
+
+            who = [*in_env(self.name, "none", box.built, "SYS_PTRACE", local=box.local), *e.tool_mount(),
+                   *(x for n in ("gdb", "python3", "strace", "xxd", "objdump", "readelf") for x in _bind(HERE / "tool.sh", f"/snitch/bin/{n}"))]
+            start = e.start_python(box.built["image"])
+            box.home.chmod(0o777)  # the environment's user is not the one this folder belongs to
+        # Root with working setuid programs gets a copy of /lab, so that no file of its making lies on the host.
+        a = ["create", "-i", *who, *([] if box.local else ["--tmpfs", "/tmp:exec,mode=1777"]), "--workdir", "/lab",
+             *([] if box.local else _bind(box.home, "/lab", ro=False)), *_bind(box.pkgs, "/pkgs"),
              *_bind(HERE.parent / "lab" / "agent.py", "/run/agent.py")]
-        if not box.rootfs:
+        if not box.rootfs and not box.local:
             for host, inner in box.files:
                 a += _bind(host, f"/target/{inner}")
-        cli(*a, image(), "/usr/bin/python3", "-I", "/run/agent.py")
+        cli(*a, *start, "/run/agent.py")
         try:
             if box.rootfs:
+                add_files([{"path": "/target/"}], self.name)
                 copy_target(Path(box.rootfs), self.name)
-        except DockerUnavailable:
+            if box.local:
+                install_target(box, self.name)
+                add_files([{"path": "/lab/", "mode": "777"}], self.name)
+                cli("cp", "-a", f"{box.home}/.", f"{self.name}:/lab", timeout=600)
+            add_files((box.scene or {}).get("files") or [], self.name, owner(box.built, box.scene))
+        except (DockerUnavailable, EnvError):
             remove(self.name)
             raise
         self.p = subprocess.Popen(["docker", "start", "-a", "-i", self.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -158,6 +286,7 @@ class DockerMachine(Machine):
 # -- proof -----------------------------------------------------------------------------------------------------------
 class DockerRunner(ElfUserRunner):
     """ElfUserRunner with the image's tools instead of the host's, and the PoC in a container of its own."""
+    scenes = True
 
     def which(self, exe: str) -> str | None:
         return f"/usr/bin/{exe}" if exe in contents()["bin"] else None
@@ -176,41 +305,111 @@ class DockerRunner(ElfUserRunner):
         return {"backend": "docker", "image": tag(), "image_id": image()}
 
     def job(self, target: TargetSpec, poc: Any, nonce: str, tools: dict[str, str]) -> dict[str, Any]:
-        return {**super().job(target, poc, nonce, tools), "poc_by": "host"}
+        sc = poc.extra.get("scene") or {}
+        peers, built = sc.get("peers") or [], sc.get("built")
+        j = {**super().job(target, poc, nonce, tools), "poc_by": "host", "victim": bool(sc.get("victim")), "guarded": sc.get("guarded") or []}
+        if peers or sc.get("lock"):
+            j["peers"] = {"ports": [p["port"] for p in peers if "port" in p] + ([lock.PORT] if sc.get("lock") else []),
+                          "settle": any("port" not in p for p in peers)}
+        if built:
+            from vh.sandbox import envimage
+
+            if j["mode"] != "native":
+                raise EnvError(f"an environment of its own needs an x86_64 target, this one is {target.arch}")
+            j["gdb"], j["gdb_env"] = envimage.GDB, {"PYTHONHOME": envimage.ROOM}
+            j["env"] = {**built["env"], **j["env"]}
+            j["cwd"] = sc.get("workdir") or j["cwd"]
+        if sc.get("local"):
+            from vh.sandbox import envimage
+
+            j["local"] = {**sc["local"], "uid": built["uid"], "gid": built["gid"], "python": [*envimage.PYTHON, "-I"]}
+            j["poc_env"]["SNITCH_TARGET"] = j["argv"][0]
+        if sc.get("lock"):
+            j["poc_env"]["SNITCH_LOCK_PORT"] = str(lock.PORT)
+        return j
 
     def launch(self, root: Path, ex: Path, job: dict[str, Any], limit: float) -> Outcome:
         t, p = new_name("target"), new_name("poc")
+        sc = json.loads((ex / "scene.json").read_text()) if (ex / "scene.json").is_file() else {}
+        around, built = Around(t, ex, sc, job), sc.get("built")
+        who, start = common(t, "none"), [image(), "/usr/bin/python3", "-I"]
+        if built:
+            from vh.sandbox import envimage as e
+
+            local = "local" in sc
+            who, start = [*in_env(t, "none", built, "SYS_PTRACE", local=local), *e.tool_mount()], e.start_python(built["image"])
+            if local:
+                return self._launch_local(root, ex, job, limit, around, sc, [*who, *_bind(HERE / "prove.sh", "/snitch/prove")], start)
+            for d in ("marker", "result"):
+                (ex / d).chmod(0o777)  # the environment's user writes here, whoever that is
         client: subprocess.Popen[bytes] | None = None
         with tempfile.TemporaryFile() as err:
             try:
-                cli("create", *common(t, "none"), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp", "--env", "HOME=/tmp",
+                cli("create", *who, "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp", "--env", "HOME=/tmp",
                     *_bind(ex / "marker", "/snitch_marker", ro=False), *_bind(HERE / "driver.py", "/snitch/driver.py"),
                     *_bind(HERE / "gdbscript.py", "/snitch/gdbscript.py"), *_bind(ex / "job.json", "/job/job.json"),
                     *_bind(ex / "out", "/job/out"), *_bind(ex / "result", "/job/result", ro=False),
-                    image(), "/usr/bin/python3", "-I", "/snitch/driver.py")
+                    *start, "/snitch/driver.py")
+                if built:
+                    add_files([{"path": "/target/"}], t)
                 copy_target(root, t)
+                add_files(sc.get("files") or [], t, owner(built))
                 client = subprocess.Popen(["docker", "start", "-a", t], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=err, start_new_session=True)
-                return self._drive(client, err, t, p, ex, job, limit)
+                return self._drive(client, err, t, p, ex, job, limit, around)
             finally:
-                remove(p, t)
+                remove(p, *around.names, t)
+                if client is not None and client.poll() is None:
+                    os.killpg(client.pid, signal.SIGKILL)
+                    client.wait()
+
+    def _launch_local(self, root: Path, ex: Path, job: dict[str, Any], limit: float, around: Around, sc: dict[str, Any], who: list[str],
+                      start: list[str]) -> Outcome:
+        """The attacker is in the target's container (vh/sandbox/local.py). The one folder of the host it could write to if it
+        becomes root there is `result`, and nothing on the host follows a link in it."""
+        t = around.t
+        (ex / "job.json").chmod(0o600)
+        (ex / "result").chmod(0o700)
+        client: subprocess.Popen[bytes] | None = None
+        with tempfile.TemporaryFile() as err:
+            try:
+                cli("create", *who, "--tmpfs", "/out:mode=1777", "--workdir", "/", "--env", "HOME=/root",
+                    *_bind(HERE / "driver.py", "/snitch/driver.py"), *_bind(HERE / "local.py", "/snitch/local.py"),
+                    *_bind(ex / "job.json", "/job/job.json"), *_bind(ex / "poc", "/poc"), *_bind(ex / "result", "/job/result", ro=False),
+                    *start, "/snitch/local.py")
+                add_files([{"path": "/target/"}], t)
+                copy_target(root, t)
+                add_files(sc.get("files") or [], t, owner(sc["built"], sc))
+                client = subprocess.Popen(["docker", "start", "-a", t], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=err, start_new_session=True)
+                return self._drive(client, err, t, "", ex, job, limit, around)
+            finally:
+                remove(*around.names, t)
                 if client is not None and client.poll() is None:
                     os.killpg(client.pid, signal.SIGKILL)
                     client.wait()
 
     def _drive(self, client: subprocess.Popen[bytes], err: Any, t: str, p: str, ex: Path, job: dict[str, Any],
-               limit: float) -> Outcome:
-        """Wait for the driver; when it asks for the PoC, run that in its own container and tell the driver."""
-        end, seen, done = time.monotonic() + limit, {}, False
+               limit: float, around: Around) -> Outcome:
+        """Wait for the driver; when it asks for the PoC (or the peers, or the victim), run that in its own container and
+        tell the driver."""
+        end, seen, done = time.monotonic() + limit, {}, set()
+        steps = {"peers": around.start_peers, "victim": around.run_victim, "poc": lambda: self._poc(t, p, ex, job)}
         while client.poll() is None:
             if time.monotonic() > end:
                 raise EnvError(f"sandbox did not finish within {limit}s")
-            if not done and (ex / "result" / "poc.wanted").exists():
-                seen, done = self._poc(t, p, ex, job), True
-                tmp = ex / "result" / "poc.done.tmp"
-                tmp.write_text("{}")
-                tmp.rename(ex / "result" / "poc.done")
+            for what, step in steps.items():
+                if what not in done and (ex / "result" / f"{what}.wanted").exists():
+                    got = step()
+                    done.add(what)
+                    if what == "poc":
+                        seen, got = got, {}
+                    tmp = ex / "result" / f"{what}.done.tmp"
+                    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644), "w") as f:
+                        f.write(json.dumps(got))
+                    tmp.rename(ex / "result" / f"{what}.done")
             time.sleep(0.03)
+        seen["around"] = around.seen()
         err.seek(0)
         return Outcome(client.returncode, err.read()[-800:].decode("utf-8", "replace"), seen)
 
@@ -238,10 +437,96 @@ class DockerRunner(ElfUserRunner):
                                       for m in mounts), "inner_mounts": [m.get("Destination") for m in mounts]}}
 
 
+class Around:
+    """Peers, lock and victim of a scenario, each in a container that shares only the target's loopback. Only the lock and the
+    victim know SECRET and GOAL."""
+
+    def __init__(self, target: str, ex: Path, sc: dict[str, Any], job: dict[str, Any]):
+        self.t, self.ex, self.sc, self.job = target, ex, sc, job
+        self.names: list[str] = []
+        self.who: dict[str, str] = {}
+        self.sent = ex / "sent"
+
+    def _start(self, who: str, code: Path, env: dict[str, str], *more: str) -> str:
+        name = new_name(who.rstrip("0123456789"))
+        self.names.append(name)
+        self.who[who] = name
+        sets = [x for k in sorted(env) for x in ("--env", f"{k}={env[k]}")]
+        cli("run", "-d", *common(name, f"container:{self.t}"), "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
+            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), *more, image(),
+            "/usr/bin/python3", "-I", "-u", "/code.py")
+        return name
+
+    def _values(self) -> dict[str, str]:
+        return {"SNITCH_SECRET": self.sc["secret"], "SNITCH_GOAL": self.sc["goal"]}
+
+    def start_peers(self) -> dict[str, Any]:
+        for i, p in enumerate(self.sc.get("peers") or []):
+            if "built" in p:  # a real service on an image of its own
+                b, name = p["built"], new_name("peer")
+                self.names.append(name)
+                self.who[f"peer{i}"] = name
+                cli("run", "-d", *in_env(name, f"container:{self.t}", b), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", b["workdir"] or "/",
+                    *[x for k, v in sorted(b["env"].items()) for x in ("--env", f"{k}={v}")],
+                    "--entrypoint", p["command"][0], b["image"], *p["command"][1:])
+                continue
+            f = self.ex / f"peer{i}.py"
+            f.write_text(p["code"])
+            self._start(f"peer{i}", f, {"SNITCH_PORT": str(self.job.get("port") or "")})
+        if self.sc.get("lock"):
+            self._start("lock", HERE / "lock.py", self._values())
+        return {}
+
+    def run_victim(self) -> dict[str, Any]:
+        """Done when it ends, or prints READY and stays (someone who is still connected while the attack runs)."""
+        f = self.ex / "victim.py"
+        f.write_text(self.sc["victim"]["code"])
+        self.sent.mkdir()
+        try:
+            return self._victim(f)
+        finally:
+            if self.job.get("kind") == "normal_use":  # it knows every name, only not the values
+                seen = [x.hex() for x in self.sent_by_victim()]
+                (self.ex / "poc" / "victim.json").write_text(json.dumps(seen))
+
+    def sent_by_victim(self) -> list[bytes]:
+        log = self.sent / "log"
+        return shown.victim(log.read_bytes() if log.is_file() else b"", {"SECRET": self.sc["secret"], "GOAL": self.sc["goal"]})
+
+    def _victim(self, f: Path) -> dict[str, Any]:
+        name = self._start("victim", HERE / "watch.py", {**self._values(), "SNITCH_HOST": "127.0.0.1", "SNITCH_PORT": str(self.job["port"])},
+                           *_bind(f, "/victim.py"), *_bind(self.sent, "/sent", ro=False))
+        end = time.monotonic() + self.job["run_timeout_s"]
+        while time.monotonic() < end:
+            state = self._state(name)
+            if not state["Running"]:
+                return {"ok": state["ExitCode"] == 0}
+            if "READY" in cli("logs", name, check=False).stdout.split():
+                return {"ok": True}
+            time.sleep(0.1)
+        return {"ok": False}
+
+    @staticmethod
+    def _state(name: str) -> dict[str, Any]:
+        return json.loads(cli("inspect", "-f", "{{json .State}}", name).stdout)
+
+    def seen(self) -> dict[str, Any]:
+        out = {}
+        for who, name in self.who.items():
+            state, logs = self._state(name), cli("logs", name, check=False)
+            out[who] = {"exit": None if state["Running"] else state["ExitCode"], "says": (logs.stdout + logs.stderr)[-1500:]}
+            if who == "victim":
+                sent = self.sent_by_victim()
+                out[who]["sent"] = {"connections": len(sent), **shown.excerpt(b"".join(sent))}
+                if self.job.get("kind") == "scene":
+                    out[who]["literals"] = [shown.literals(x) for x in sent[:20]]
+        return out
+
+
 def fetch_command(script: Path, args: list[str], pkgs: Path) -> list[str]:
     """infra/lab_fetch.py inside the image: packages fit the image's distribution, and what it already has is known.
     The one container with a network. It holds the script and the package folder, nothing of the target or the run."""
-    return ["docker", "run", "--rm", "--name", new_name("fetch"), "--label", "coldtrace=poc", "--init",
+    return ["docker", "run", "--rm", "--name", new_name("fetch"), *labels(), "--init",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--env", "HOME=/tmp", *_bind(script, "/fetch.py"), *_bind(pkgs, "/out", ro=False), image(),
             "/usr/bin/python3", "-I", "/fetch.py", *args, "/out"]

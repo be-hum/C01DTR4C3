@@ -1,4 +1,5 @@
-"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for, `try_poc` for poc_writer.
+"""MCP server `lab` (stdio, SPEC 11.8): `sh` and `request` for the agent vh is waiting for, `set_scene` and
+`try_poc` for poc_writer.
 Started by Claude Code.
 
 What happens here is exploration. No edge, verifier or verdict reads it; the agent writes what it learned into its output,
@@ -10,18 +11,21 @@ import json
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from vh import config
 from vh.graph.runner import run_config
 from vh.graph.state import Layout, active_run, find_root, load
+from vh.lab import calls
 from vh.lab.box import DEB_ARCH, Box, Machine, lib_dirs, shared_dir, tools_dir
+from vh.nodes import scene
 from vh.nodes.handoff import sandbox_path
 from vh.nodes.prove import uses_docker
 from vh.sandbox import docker
 
-AGENTS = {"reason", "poc_writer"}
+AGENTS = {"reason", "poc_writer", "normal_use"}
 TOOLS = """ Also there, except for poc-writer in Docker: valgrind (x86 targets; reports invalid heap reads and writes, use after free and double free with
         address and allocation, also when nothing crashes; the target runs much slower, and a `repro` must not depend on it) and
         gef (gdb with heap commands; start it like gdb)."""
@@ -40,7 +44,13 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
     if s.get("status") != "awaiting_agent" or p.get("agent") not in AGENTS:
         raise NoLab("vh is not waiting for an agent that has a lab")
     cfg = run_config(layout, rid)
-    box = box_for(layout, s, docker.DockerBox if p["agent"] == "poc_writer" and uses_docker(cfg) else Box)
+    docker.work_for(layout.work)
+    box = box_for(layout, s, docker.DockerBox if p["agent"] != "reason" and uses_docker(cfg) else Box)
+    if isinstance(box, docker.DockerBox):
+        path = s["current"]["path_id"]
+        sc = scene.find(layout, rid, path, p["attempt"]) if p["agent"] == "poc_writer" else scene.in_force(layout, rid, path)
+        if sc:  # with stand-ins: the values of an execution are nobody's business before it
+            box = replace(box, scene=scene.filled(sc, sc["launch"], "0123456789abcdef", "goal-0123456789abcdef")[0])
     return box, s["target"], settings(cfg), layout.abs(p["dir"])
 
 
@@ -49,7 +59,7 @@ def settings(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def box_for(layout: Layout, s: dict[str, Any], kind: type[Box] = Box) -> Box:
-    """The lab of the current path. reason and poc_writer share its folder /lab."""
+    """The lab of the current path. reason and poc_writer share its folder /lab; normal_use must not see what they left there."""
     t, rid = s["target"], s["run_id"]
     if t["format"] != "elf":
         raise NoLab(f"no lab for format {t['format']}")
@@ -59,7 +69,7 @@ def box_for(layout: Layout, s: dict[str, Any], kind: type[Box] = Box) -> Box:
                                   for x in t["programs"])
     pkgs = shared_dir(layout.work.resolve(), main)
     return kind(files, str(Path(root).resolve()) if root else None, sandbox_path(t, main),
-               pkgs.parent / f"{rid}-{s['current']['path_id']}", pkgs,
+               pkgs.parent / (f"{rid}-{s['current']['path_id']}" + ("-normal" if (s.get("pending") or {}).get("agent") == "normal_use" else "")), pkgs,
                tools_dir(layout.work.resolve()) if kind is Box else None)  # valgrind fits only the libc it was fetched for
 
 
@@ -75,22 +85,16 @@ def _log(d: Path, **rec: Any) -> None:
         f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def _spent(d: Path) -> int:
-    """sh and try_poc calls of this attempt so far. A draft refused before it ran is not one."""
-    f = d / "lab_log.jsonl"
-    recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
-    return sum(r["tool"] == "sh" or (r["tool"] == "try_poc" and "verdict" in r) for r in recs)
-
-
 def _calls_left(cfg: dict[str, Any], d: Path) -> int | None:
     """None: no limit (reason explores freely). poc_writer only has to trigger what was found."""
-    return max(0, cfg["poc_calls"] - _spent(d)) if d.parent.name == "poc_writer" else None
+    n = {"poc_writer": cfg["poc_calls"], "normal_use": cfg.get("normal_calls")}.get(d.parent.name)
+    return None if n is None else max(0, n - calls.spent(d))
 
 
 def _need_call(cfg: dict[str, Any], d: Path) -> None:
     if _calls_left(cfg, d) == 0:
-        raise NoLab(f"all {cfg['poc_calls']} lab calls of this attempt are used. Stop here: leave your best version in the "
-                    "out file, with what you learned in note, and reply")
+        raise NoLab(f"all {calls.spent(d)} lab calls in this attempt's budget are used. What is in the out file is what "
+                    "counts now: write your best version there, with what you learned in note, and reply")
 
 
 def _left(cfg: dict[str, Any], d: Path) -> dict[str, int]:
@@ -115,13 +119,29 @@ def do_try(layout: Layout) -> dict[str, Any]:
     from vh.lab import trial
 
     _, _, cfg, d = open_lab(layout)
-    if d.parent.name != "poc_writer":
-        raise NoLab("try_poc is for poc_writer")
+    if d.parent.name == "reason":
+        raise NoLab("try_poc is for poc_writer and normal_use")
     _need_call(cfg, d)
     t0, n = time.monotonic(), sum(1 for x in d.glob("try*")) + 1
     r = trial.run(layout, load(layout, d.parents[2].name), n)
     _log(d, tool="try_poc", seconds=round(time.monotonic() - t0, 1), **({"errors": r["errors"]} if "errors" in r else
-                                                                      {"try": n, "verdict": r["verdict"]}))
+                                                                      {"try": n, "verdict": r.get("verdict") or r["result"]}))
+    return {**r, **_left(cfg, d)}
+
+
+def do_scene(layout: Layout, sc: Any) -> dict[str, Any]:
+    from vh.lab import trial
+
+    _, _, cfg, d = open_lab(layout)
+    if d.parent.name != "poc_writer":
+        raise NoLab("set_scene is for poc_writer")
+    _need_call(cfg, d)
+    if any(d.glob("try*")):  # a draft only gets that far in an environment that is set
+        raise NoLab("the environment is fixed since your first try_poc: change the PoC, not what it runs in. If the environment "
+                    "itself is wrong, say why in note.open_questions; the next attempt may set another one")
+    t0 = time.monotonic()
+    r = trial.set_scene(layout, load(layout, d.parents[2].name), sc)
+    _log(d, tool="set_scene", scene=sc, seconds=round(time.monotonic() - t0, 1), **{k: r[k] for k in ("errors", "ok", "build_error") if k in r})
     return {**r, **_left(cfg, d)}
 
 
@@ -167,7 +187,7 @@ def main() -> None:
         """Run a bash command in the lab, an isolated machine without network that holds the target.
         $TARGET is the program, /lab your folder, /pkgs what you requested, $LAB_LIBS the library folders in it
         (`LD_LIBRARY_PATH=$LAB_LIBS $TARGET ...`). gdb, gdb-multiarch, qemu-<arch>, strace, ltrace, gcc, python3 and tmux are
-        there; you are root (poc-writer: an ordinary user, as in the proof). The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
+        there; you are root (poc-writer: the user of the proof, in its environment once set_scene has set one; the shell is then its /bin/sh). The machine stays up between calls: background servers and tmux sessions (an interactive gdb)
         go on. `fresh` starts a new machine and keeps only /lab. A call may take up to 600 seconds; run longer work in the
         background."""
         return answer(do_sh, command, timeout_s, fresh)
@@ -178,8 +198,16 @@ def main() -> None:
     def try_poc() -> str:
         """Run the out file you wrote exactly as the proof step will (same checks, sandbox and judge, a fresh nonce per run)
         and get the verdict, per run signal, pc against expected_pc, sp_word (the word a return takes), fault_addr, stderr,
-        and the registers. It stops after the first trigger run if that shows nothing. No arguments: write the file first."""
+        and the registers. It stops after the first trigger run if that shows nothing. No arguments: write the file first.
+        For normal-use: runs your script once and says what it brought back."""
         return answer(do_try)
+
+    @mcp.tool()
+    def set_scene(scene: dict[str, Any]) -> str:
+        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock, guarded, local} as described in
+        your instructions. vh checks it, builds the images, starts the real target in it once, lets the victim use it, and keeps it when the
+        target runs normally. Fixed from the first try_poc on."""
+        return answer(do_scene, scene)
 
     @mcp.tool()
     def request(what: str, why: str) -> str:

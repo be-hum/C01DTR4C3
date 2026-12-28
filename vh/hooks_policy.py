@@ -22,14 +22,15 @@ from vh.nodes import dup_rules
 MCP = "mcp__ghidra__"
 LAB = "mcp__lab__"
 READ_TOOLS = ("decompile", "xrefs", "func_info", "callsite_args", "frame_layout", "slice_back", "search_symbols",
-              "search_strings")
+              "search_strings", "disassemble", "calls", "field_uses")
 # Build prompt 6.4. Same table as the agents' frontmatter `tools:` (a test compares the two).
 AGENT_TOOLS: dict[str, frozenset[str]] = {
     "summarize": frozenset({"Read", "Write", *(MCP + t for t in ("decompile", "xrefs", "func_info"))}),
     "reason": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS), MCP + "run_script",
                          LAB + "sh", LAB + "request"}),
     "dup-checker": frozenset({"WebSearch", "WebFetch", "Read", "Write"}),
-    "poc-writer": frozenset({"Read", "Write", LAB + "try_poc", LAB + "sh", LAB + "request"}),
+    "poc-writer": frozenset({"Read", "Write", LAB + "set_scene", LAB + "try_poc", LAB + "sh", LAB + "request"}),
+    "normal-use": frozenset({"Read", "Write", LAB + "try_poc", LAB + "sh"}),
     "recorder": frozenset({"Read", "Write"}),
 }
 # Claude Code plumbing: ToolSearch only loads tool schemas, SubagentHandback returns the final answer.
@@ -85,6 +86,14 @@ def _main(layout: Layout, tool: str, ti: dict[str, Any], cwd: str) -> None:
         if p == root / "AGENTS.md" or (p.is_relative_to(root / "runs") and p.suffix in (".json", ".md")):
             return
         raise Deny("the Orchestrator may only read runs/**.json, runs/**.md and AGENTS.md")
+    if tool == "Write":
+        rid = active_run(layout)
+        p = (load(layout, rid).get("pending") or {}) if rid else {}
+        want = layout.abs(p["out"]) if p.get("kind") == "main" else None
+        if want is None or _resolve(ti.get("file_path"), cwd) != want.resolve() or want.is_symlink() \
+                or not want.resolve().is_relative_to(layout.runs.resolve()):
+            raise Deny("the Orchestrator may only write the `out` file of a `decide` step that is waiting")
+        return
     if tool in AGENT_TOOL_NAMES:
         p = _pending(layout)
         want = AGENT_NAME[p["agent"]]
@@ -97,7 +106,7 @@ def _main(layout: Layout, tool: str, ti: dict[str, Any], cwd: str) -> None:
         if str(ti.get("prompt", "")).strip() != prompt:
             raise Deny(f"the agent prompt must be exactly: {prompt}")
         return
-    raise Deny(f"the Orchestrator may not use {tool}; only vh commands and the agent vh next names")
+    raise Deny(f"the Orchestrator may not use {tool}; only vh commands, the agent vh next names, and the `out` file of a `decide` step")
 
 
 EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.IGNORECASE)
@@ -190,6 +199,10 @@ def _sub(layout: Layout, agent: Any, tool: str, ti: dict[str, Any], cwd: str) ->
         _search_mode(layout, p, tool, ti)
     elif tool == LAB + "request":  # `sh` needs no rule: the lab has no network, host files or run data
         _outbound(layout, tool, {"url": ti.get("what")})
+    elif tool == LAB + "set_scene":  # its images are built with the package archives in reach
+        for url in re.findall(r"https?://[^\s\"'\\]+", json.dumps(ti.get("scene"))):
+            if "127.0.0.1" not in url and "localhost" not in url:
+                _outbound(layout, tool, {"url": url})
     elif tool == "Write":
         want = layout.abs(p["out"])
         got = _resolve(ti.get("file_path"), cwd)

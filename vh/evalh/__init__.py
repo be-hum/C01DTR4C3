@@ -21,7 +21,7 @@ VALUES = {"reason": {"hypothesis", "no_issue", "other_defect"}, "check": {"verif
           "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
           "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
 STOPS = {("reason", "no_issue"), ("check", "mismatch"), ("emulate", "no_trigger")}
-PATH_NODES = ("summarize", "reason", "check", "emulate", "handoff", "dup_checker", "gate1", "poc_writer", "prove",
+PATH_NODES = ("summarize", "reason", "check", "emulate", "steer", "handoff", "dup_checker", "gate1", "poc_writer", "normal_use", "prove",
               "recorder", "gate2")
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -113,8 +113,12 @@ def _reached(layout: Layout, s: dict[str, Any], pid: str, known: dict[str, Any])
     A new attempt of a stage drops the later stages of the old attempt."""
     got: dict[str, str] = {}
     went_on: set[str] = set()
+    # after several proofs on one path the outputs its verdict rests on count, not the last ones
+    basis = next((r["basis"] for r in s["results"] if r["path_id"] == pid and r.get("basis")), {})
     for h in s["history"]:
         n = h["from"]
+        if n in basis and h["body_ref"] != basis[n]:
+            continue
         if h["path_id"] == pid and n in VALUES:
             for later in STAGES[STAGES.index(n):]:
                 got.pop(later, None)
@@ -123,11 +127,15 @@ def _reached(layout: Layout, s: dict[str, Any], pid: str, known: dict[str, Any])
             got[n] = _value(n, body, h["edge"])
             if got[n] == "hypothesis" and not _known_defect(layout, s["run_id"], body.get("hypothesis") or {}, known):
                 got[n] = "other_defect"
-            if (n, got[n]) in STOPS and h["to"] == "handoff":
+            if (n, got[n]) in STOPS and (h["to"] == "handoff" or h["edge"] in ("E43", "E45")):
                 went_on.add(n)
+        elif h["path_id"] == pid and n == "steer" and h["to"] == "handoff":
+            went_on |= {x for x, v in got.items() if (x, v) in STOPS}  # an earlier version goes on (E50, E60)
     cur = s.get("current") or {}
     if cur.get("path_id") == pid and s["node"] in PATH_NODES and not any(r["path_id"] == pid for r in s["results"]):
         at = PATH_NODES.index(s["node"])  # a retry is under way: what it is about to redo does not count
+        if s["node"] == "steer":  # judged now: a refuted hypothesis may be asked about again, a proof is there
+            at = PATH_NODES.index("check" if cur.get("refuted") else "recorder" if cur["stage"] in ("proof", "notes") else "steer")
         got = {n: v for n, v in got.items() if PATH_NODES.index(n) < at}
     return got, went_on
 

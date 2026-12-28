@@ -43,10 +43,22 @@ def _site(ref: str) -> str:
     return ref.split("@", 1)[-1]
 
 
+def _views(marks: dict[str, Any], queue: list[dict[str, Any]], results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per further viewpoint (views.py): places found, queued and examined."""
+    found = Counter(s["view"] for s in marks["sinks"] if "view" in s)
+    verdict = {r["path_id"]: r["verdict"] for r in results}
+    return {v: {"total": n, "queued": sum(p.get("view") == v for p in queue),
+                "examined": sum(p.get("view") == v and verdict.get(p["path_id"], "error") != "error" for p in queue)}
+            for v, n in sorted(found.items())}
+
+
 def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str, Any]],
             results: list[dict[str, Any]], cfg: dict[str, Any], rules: dict[str, Any],
             read_hashes: set[str]) -> dict[str, Any]:
     """`queue` is paths.json (every queued path), `results` the verdicts of the run. Pure."""
+    seen_by_view = _views(marks, queue, results)
+    marks = {**marks, "sinks": [s for s in marks["sinks"] if "view" not in s]}
+    queue = [p for p in queue if "view" not in p]
     fns = [f for f in program["functions"] if not f["is_thunk"]]
     names = {f["id"]: f["name"] for f in program["functions"]}
     verdict = {r["path_id"]: r["verdict"] for r in results}
@@ -54,7 +66,8 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
     examined = {_site(p["sink"]) for p in done}
     queued = {_site(p["sink"]) for p in queue}
 
-    unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "only_sink": ""}}
+    unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "only_sink": "",
+                                                 "views": {}}}
     every = enumerate_paths(program, marks, unlimited, rules) if (
         cfg["enumerate"].get("only_sink") or len(queue) >= int(cfg["enumerate"]["max_paths"])) else queue
     has_path = {_site(p["sink"]) for p in every}
@@ -97,9 +110,10 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
         "paths": {"found": len(every), "queued": len(queue), "examined": len(done),
                   "inputs": sum(p.get("inputs", 1) for p in every),  # input calls joined into those paths
                   "guessed": sum(bool(p.get("guessed")) for p in queue)},
+        **({"views": seen_by_view} if seen_by_view else {}),
         "sources": len({s["site"] for s in marks["sources"]}),
         "indirect_calls": sum(e["kind"] == "indirect" for e in program["callgraph"]),
-        "complete": not missed and not loose,
+        "complete": not missed and not loose and all(v["examined"] == v["total"] for v in seen_by_view.values()),
         "missed_sinks": missed,
         "loose_code": loose,
         "unread_functions": sorted(unread),
@@ -110,7 +124,12 @@ def run(ctx: Any) -> dict[str, Any]:
     d = ctx.layout.run_dir(ctx.run_id)
     program = read_json(d / "program.json")
     read = {f["fn_hash"] for f in program["functions"] if store.has_summary(ctx.layout, f["fn_hash"])}
-    res = measure(program, read_json(d / "marks.json"), read_json(d / "paths.json"), ctx.state["results"], ctx.cfg,
+    queue = read_json(d / "paths.json")
+    first = {p["path_id"] for p in queue}
+    added = {p["path_id"]: p for h in ctx.state["history"] for p in (h.get("facts") or {}).get("follow_up") or []}
+    queue += [p for i, p in added.items() if i not in first]  # paths the Orchestrator added
+    aside = [{"path_id": w["current"]["path_id"], "verdict": "waiting"} for w in ctx.state.get("waiting") or []]  # looked at already
+    res = measure(program, read_json(d / "marks.json"), queue, [*ctx.state["results"], *aside], ctx.cfg,
                   load_rules(), read)
     write_json(d / "coverage.json", {**res, "reasons": REASONS})
     lists = ("missed_sinks", "unread_functions", "loose_code")

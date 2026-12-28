@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/order/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["first", "why"],
+  "properties": {
+    "first": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "pattern": "^p[0-9]+$"}},
+    "why": {"type": "string", "minLength": 1, "maxLength": 20000}
+  }
+}

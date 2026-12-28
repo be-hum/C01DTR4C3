@@ -15,7 +15,7 @@ for line in commands:
     j = json.loads(line)
     path = "/tmp/.vh-output"
     with open(path, "wb") as f:
-        p = subprocess.Popen(["/usr/bin/bash", "-c", j["command"]], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
+        p = subprocess.Popen([j["shell"], "-c", j["command"]], stdin=subprocess.DEVNULL, stdout=f, stderr=f,
                              cwd="/lab", env=j["env"], start_new_session=True)
     try:
         code = p.wait(j["timeout_s"])

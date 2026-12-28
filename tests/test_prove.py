@@ -69,7 +69,7 @@ def run(tmp: Path, cfg: dict[str, Any], name: str, marker: str, cwe: str, trigge
 
 
 @pytest.mark.parametrize("name, marker, cwe, trigger, benign, channel, verdict", [
-    ("stack_copy", "pc_control", "CWE-121", JUMP, SHORT, "tcp", "confirmed"),
+    ("stack_copy", "pc_control", "CWE-121", JUMP, SHORT, "tcp", "danger_possible"),
     ("stack_copy_safe", "pc_control", "CWE-121", JUMP, SHORT, "tcp", "failed"),
     ("cmd_env", "cmd_exec", "CWE-78", QUERY, PLAIN_QUERY, "env", "confirmed"),
     ("cmd_env_safe", "cmd_exec", "CWE-78", QUERY, PLAIN_QUERY, "env", "failed"),

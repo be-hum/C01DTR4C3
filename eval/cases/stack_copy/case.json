@@ -13,6 +13,9 @@
     "reason": "hypothesis",
     "check": "verified",
     "emulate": "local_trigger",
-    "prove": "confirmed"
+    "prove": [
+      "confirmed",
+      "danger_possible"
+    ]
   }
 }

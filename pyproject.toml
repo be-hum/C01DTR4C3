@@ -1,6 +1,6 @@
 [project]
 name = "coldtrace"
-version = "0.0.1"
+version = "0.1.0"
 description = "Graph-driven vulnerability hunting agent for native binaries"
 requires-python = "==3.13.*"
 dependencies = [
@@ -30,6 +30,7 @@ timeout = 120
 markers = [
   "ghidra: needs a Ghidra install (M1+)",
   "docker: needs Docker and the PoC image (python -m vh.sandbox.docker)",
+  "network: fetches images and packages of the distributions (first run only)",
   "sandbox: needs bwrap/gdb/qemu (M4+)",
   "e2e: drives a real Claude Code session (manual)",
 ]

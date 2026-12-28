@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import json
 import re
 from collections import OrderedDict
 from collections.abc import Callable
@@ -38,6 +39,8 @@ class Programs:
         self._branches: dict[tuple[str, int], tuple[dict[int, set[int]], list[tuple]]] = {}  # of the functions above
         self._exports: dict[str, dict[str, Any]] | None = None
         self._cg: list[dict[str, Any]] | None = None
+        self.guessed: list[dict[str, Any]] | None = None  # filled by lookups.py on first use
+        self.fields: dict[int, list[tuple]] | None = None
 
     def callgraph_cache(self) -> list[dict[str, Any]]:
         if self._cg is None:
@@ -266,11 +269,21 @@ def classify_varnode(P: Programs, pid: str, high: Any, vn: Any, depth: int = 6) 
             return {"origin": "load", "ptr": classify_varnode(P, pid, high, d.getInput(1), depth - 1)}
         if m in _EXPR:
             ins = [d.getInput(i) for i in range(d.getNumInputs())]
+            # cut before following them, not after: the work grows with every merged value at every level
             return {"origin": "expr", "op": m,
-                    "from": [classify_varnode(P, pid, high, x, depth - 1) for x in ins if not x.isConstant()][:4],
+                    "from": [classify_varnode(P, pid, high, x, depth - 1) for x in [x for x in ins if not x.isConstant()][:4]],
                     "consts": [f"0x{x.getOffset():x}" for x in ins if x.isConstant()][:4]}
         return {"origin": "unknown", "detail": m}
     return {"origin": "unknown", "detail": "depth"}
+
+
+def _lookup(name: str) -> Callable[..., Any]:
+    """lookups.py imports this module, so it is loaded on first use."""
+    def op(P: Programs, **args: Any) -> Any:
+        from vh.ghidra import lookups
+
+        return getattr(lookups, name)(P, **args)
+    return op
 
 
 # ---- ops -----------------------------------------------------------------------------------------------------------
@@ -504,15 +517,23 @@ def op_strings(P: Programs, min_len: int = 4, limit: int = 5000) -> list[dict[st
     return out
 
 
-def op_decompile(P: Programs, fn: str, offset: int = 0) -> dict[str, Any]:
+def op_decompile(P: Programs, fn: str, offset: int = 0, max_json: int | None = None) -> dict[str, Any]:
+    """`max_json`: the page ends at a line and its JSON stays below this, so the reader never loses `next_offset`."""
     pid, _, f = P.function(fn)
     c = str(P.decompile(pid, f).getDecompiledFunction().getC())
     lines = [f"{i + 1:4d}  {ln}" for i, ln in enumerate(c.splitlines())]
     text = "\n".join(lines)
     cap = int(P.limits["decompile_max_chars"])
     chunk = text[offset: offset + cap]
+    while max_json and (over := len(json.dumps(chunk, ensure_ascii=False)) - max_json) > 0:
+        chunk = chunk[: -over]
+    end = offset + len(chunk)
+    if max_json and end < len(text) and "\n" in chunk:
+        end = offset + chunk.rindex("\n") + 1
+        chunk = text[offset:end]
+    more = end < len(text)
     return {"fn": P.fid(pid, f.getEntryPoint()), "name": str(f.getName()), "c": chunk,
-            "truncated": offset + cap < len(text), "next_offset": offset + cap if offset + cap < len(text) else None,
+            "truncated": more, "next_offset": end if more else None,
             "lines": len(lines)}
 
 
@@ -1020,18 +1041,35 @@ def op_emulate(P: Programs, fn: str, init: dict[str, Any], max_steps: int = 2000
     return emulate(P, fn, init, max_steps, timeout_s, max_unstubbed)
 
 
+def op_loop_writes(P: Programs, fns: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Per function the writes a loop repeats at a moving address (loop_writes.py). Unreadable functions are left out."""
+    from vh.ghidra import loop_writes
+
+    out = {}
+    for fn in fns:
+        pid, prog, f = P.function(fn)
+        try:
+            found = loop_writes.find(prog, P.decompile(pid, f).getHighFunction())
+        except OpError:
+            continue
+        if found:
+            out[fn] = sorted(({**w, "at": P.fid(pid, w["at"])} for w in found), key=lambda w: w["at"])
+    return out
+
+
 OPS: dict[str, Callable[..., Any]] = {
     "functions": op_functions, "callgraph": op_callgraph, "pointers": op_pointers, "imports": op_imports,
     "strings": op_strings, "loose_code": op_loose_code,
     "decompile": op_decompile, "xrefs": op_xrefs, "func_info": op_func_info, "callsite_args": op_callsite_args, "sink_facts": op_sink_facts,
     "arg_bounds": op_arg_bounds,
     "frame_layout": op_frame_layout, "slice_back": op_slice_back, "bound_checks": op_bound_checks,
-    "moves_left": op_moves_left,
+    "moves_left": op_moves_left, "loop_writes": op_loop_writes,
     "emulate": op_emulate,
     "search_symbols": op_search_symbols, "search_strings": op_search_strings,
+    "disassemble": _lookup("disassemble"), "calls": _lookup("calls"), "field_uses": _lookup("field_uses"),
 }
 READ_ONLY_MCP_TOOLS = ("decompile", "xrefs", "func_info", "callsite_args", "frame_layout", "slice_back",
-                       "search_symbols", "search_strings")
+                       "search_symbols", "search_strings", "disassemble", "calls", "field_uses")
 
 
 def run_op(P: Programs, name: str, args: dict[str, Any]) -> dict[str, Any]:

@@ -57,21 +57,26 @@ def test_all_verified_still_passes(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("results", [["verified", "mismatch"], ["verified", "unverifiable", "mismatch"], ["unverifiable"], []])
 def test_refused_claims_are_a_mismatch(tmp_path, monkeypatch, results):
-    s, row = score(tmp_path, check_body(monkeypatch, results), {"N_CHECK": 1})  # one attempt: the path ends here
+    s, row = score(tmp_path, check_body(monkeypatch, results), {"N_CHECK": 1, "stages": False})  # one attempt: the path ends here
     assert s["results"][0]["verdict"] == "rejected"
     assert row["stages"]["check"] == {"result": "fail", "expected": "verified", "actual": "mismatch"}
     assert row["first_fail"] == "check"
 
 
+def test_a_refuted_claim_that_is_being_judged_is_not_scored_yet(tmp_path, monkeypatch):
+    s, row = score(tmp_path, check_body(monkeypatch, ["verified", "mismatch"]))
+    assert s["node"] == "steer" and row["overall"] == "wait" and "check" not in {k for k, v in row["stages"].items() if v["result"] == "fail"}
+
+
 def test_refuted_claim_stays_a_mismatch_when_the_defect_was_reproduced(tmp_path, monkeypatch):
     body = {**check_body(monkeypatch, ["verified", "mismatch"]), "repro": {"reproduced": True}}
     s, row = score(tmp_path, body)
-    assert s["node"] == "handoff"
+    assert s["node"] == "steer"
     assert row["stages"]["check"]["actual"] == "mismatch"
 
 
 def test_run_made_under_the_old_rule_keeps_it(tmp_path, monkeypatch):
-    _, row = score(tmp_path, check_body(monkeypatch, ["verified", "unverifiable"]), {"open_claims": False, "N_CHECK": 1})
+    _, row = score(tmp_path, check_body(monkeypatch, ["verified", "unverifiable"]), {"open_claims": False, "N_CHECK": 1, "stages": False})
     assert row["stages"]["check"]["actual"] == "mismatch"
 
 
@@ -79,8 +84,9 @@ def test_run_made_under_the_old_rule_keeps_it(tmp_path, monkeypatch):
 MISMATCH = ("check", {"claims": [{"id": "c1", "result": "mismatch"}], "all_verified": False, "repro": {"reproduced": True}})
 VERIFIED = ("check", {"claims": [{"id": "c1", "result": "verified"}], "all_verified": True, "repro": {"reproduced": True}})
 NO_TRIGGER = ("emulate", {"result": "no_trigger"})
-TO_CONFIRMED = [("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
-                ("poc_writer", {}), ("prove", {"verdict": "confirmed"}), ("recorder", {}), ("gate2", {"decision": "approve"})]
+TO_CONFIRMED = [("steer", {"choice": "go_on"}), ("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
+                ("poc_writer", {}), ("prove", {"verdict": "confirmed"}), ("steer", {"choice": "go_on"}), ("recorder", {}),
+                ("steer", {"choice": "go_on"}), ("gate2", {"decision": "approve"})]
 REPRODUCED = pytest.mark.parametrize("found", [[MISMATCH], [VERIFIED, NO_TRIGGER]], ids=["check", "emulate"])
 
 
@@ -116,8 +122,16 @@ def test_safe_case_fails_when_a_defect_was_reproduced(tmp_path, found, after):
 def test_safe_case_that_was_dropped_still_passes(tmp_path):
     refused = ("check", {**MISMATCH[1], "repro": {"reproduced": False}})
     again = ("reason", {"verdict": "hypothesis"})
-    row = score_path(tmp_path, [refused, again, refused], {"check": "mismatch", "emulate": "no_trigger"})
+    ask = ("steer", {"choice": "ask", "question": "?", "why": "w"})
+    row = score_path(tmp_path, [refused, ask, again, refused, ("steer", {"choice": "go_on"})], {"check": "mismatch", "emulate": "no_trigger"})
     assert row["overall"] == "pass" and row["stages"]["emulate"]["result"] == "n/a"
+
+
+def test_the_proof_that_stands_is_scored_not_the_last_one(tmp_path):
+    crash, failed, redo = ("prove", {"verdict": "crash_only"}), ("prove", {"verdict": "failed"}), ("steer", {"choice": "redo", "question": "?", "why": "w"})
+    row = score_path(tmp_path, [VERIFIED, ("emulate", {"result": "local_trigger"}), *TO_CONFIRMED[:5], crash, redo, TO_CONFIRMED[4], failed,
+                                *TO_CONFIRMED[6:]], {"prove": "crash_only"})
+    assert row["overall"] == "pass"
 
 
 # ---- known.defect_fns, known.defect_cwes: a hypothesis about something else is no hit --------------------------------

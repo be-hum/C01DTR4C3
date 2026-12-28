@@ -33,6 +33,12 @@ def on_exit(ev):
     last["exits"][ev.inferior.num] = code
 
 
+def on_loaded(ev):
+    name = ev.new_objfile.filename
+    if name and name.startswith("/"):
+        emit(J["loaded"], name, mode="a")
+
+
 def u(expr):
     return int(gdb.parse_and_eval(f"(unsigned long)({expr})")) & ((1 << J["bits"]) - 1)
 
@@ -84,7 +90,9 @@ def ran_command():
     try:
         with open(p + "cmdline", "rb") as f:
             argv = f.read().rstrip(b"\0").decode("utf-8", "replace").split("\0")
-        return {"exec": os.path.realpath(p + "exe"), "argv": argv}
+        with open(p + "status") as f:
+            uid = next((int(x.split()[2]) for x in f if x.startswith("Uid:")), None)  # the effective one
+        return {"exec": os.path.realpath(p + "exe"), "argv": argv, "uid": uid}
     except OSError:
         return None
 
@@ -97,8 +105,9 @@ def setup():
         gdb.execute(c)
     gdb.events.stop.connect(on_stop)
     gdb.events.exited.connect(on_exit)
+    gdb.events.new_objfile.connect(on_loaded)
     if J["mode"] == "native":
-        gdb.execute("set disable-randomization on")
+        gdb.execute("set disable-randomization " + ("off" if J.get("aslr") else "on"))
         gdb.execute("set startup-with-shell on")
         gdb.execute("set detach-on-fork off")  # crashes in forked children are caught too
         gdb.execute("set schedule-multiple on")

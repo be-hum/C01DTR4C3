@@ -61,6 +61,9 @@ class Box:
         return {"PATH": "/tools/bin:/usr/bin:/bin:/usr/sbin:/pkgs/debs/usr/bin:/pkgs/debs/usr/sbin:/pkgs/py/bin", "HOME": "/lab",
                 "LANG": "C.UTF-8", "TARGET": self.main, "LAB_LIBS": libs, "PYTHONPATH": "/pkgs/py"}
 
+    def shell(self) -> str:
+        return "/usr/bin/bash"
+
     def argv(self, home: Path | None = None) -> list[str]:
         """Everything up to the command to run."""
         home = home or self.home
@@ -101,7 +104,7 @@ class Machine:
 
     def run(self, command: str, timeout_s: float, max_out: int) -> dict[str, Any]:
         assert self.p.stdin and self.p.stdout
-        msg = {"command": command, "timeout_s": timeout_s, "max_out": max_out, "env": self.box.env()}
+        msg = {"command": command, "timeout_s": timeout_s, "max_out": max_out, "env": self.box.env(), "shell": self.box.shell()}
         try:
             self.p.stdin.write(json.dumps(msg).encode() + b"\n")
             self.p.stdin.flush()

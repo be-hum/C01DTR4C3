@@ -9,7 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-BODY_SCHEMAS = ("summarize", "reason", "dup_checker", "poc_writer", "recorder")
+BODY_SCHEMAS = ("summarize", "reason", "dup_checker", "poc_writer", "normal_use", "recorder", "steer", "survey", "order")
 
 
 def _raw(name: str) -> dict[str, Any]:

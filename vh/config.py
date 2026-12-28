@@ -22,11 +22,31 @@ DEFAULTS: dict[str, Any] = {
     },
     "run_script": {"timeout_s": 30, "max_out": 8000},
     "graph": {"N_CHECK": 2, "N_EMU": 2, "N_PROVE": 3, "commit_retries": 2, "summarize_batch": 8,
-              "coverage": True, "open_claims": True},
+              "coverage": True, "open_claims": True,
+              # another agent tries to get what a PoC brought back without the defect (SPEC 11.12)
+              "normal_use": True,
+              # control over the target alone is a step, not what the attacker has from it: danger_possible (SPEC 11.6)
+              "results_only": True,
+              # the Orchestrator judges each hypothesis and each no_issue (SPEC 7.6); the two limits, per path, stop costs:
+              # how often it may ask the hypothesis stage again, and how many follow-up paths it may open
+              "steer": True, "N_ASK": 2, "N_FOLLOW_UP": 3,
+              # it also finds out whether each stage did what it is for, and why not, and picks the way back: another go at the
+              # reproduction, the proof or the notes, or an earlier stage. N_RETURN: all ways back of one path together
+              "stages": True, "N_FIX": 2, "N_NOTE": 1, "N_RETURN": 4,
+              # a claim that needs a human waits aside while the run goes on with the next path (SPEC 7.7)
+              "defer_gates": True,
+              # paths the Orchestrator opens for places it named: at most this share of the ranked queue in the whole run, taking
+              # turns with it. Places beyond that are kept and shown to it again at the end
+              "EXTRA_SHARE": 0.25,
+              "N_SURVEY": 3,  # places it may add once, at the end, from those the run did not look at
+              # paths it may move to the front of the queue once, at the start (SPEC 7.8). The bound keeps a wrong guess from
+              # pushing the ranked ones back by more than this
+              "N_FIRST": 10},
     "enumerate": {
         "max_depth": 8,
         "up_depth": 2,
         "max_paths": 200,
+        "views": {"write": 60, "names": 30, "rights": 30, "queries": 10},  # places of each further viewpoint (nodes/views.py), on top of max_paths; 0: off
         "only_sink": "",  # evaluation: examine only paths that end at this call site (`prog!0x401234`)
         "guess_factor": 0.6,  # rank penalty for each call through a guessed function pointer
         "weights": {"risk": 0.35, "exposure": 0.25, "length": 0.25, "nocheck": 0.15, "flow": 0.15},
@@ -39,8 +59,8 @@ DEFAULTS: dict[str, Any] = {
             "osv": True},  # code asks osv.dev for the product's published vulnerabilities (never when search is "off")
     # the room without network where reason tries the target; `fetch`: may it ask for packages from outside
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
-            # sh and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
-            "poc_calls": 30},
+            # sh, set_scene and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
+            "poc_calls": 30, "normal_calls": 15},
     # backend: "docker" (one fixed image for all of the PoC stage, SPEC 11.9) or "bwrap" (the tools of this computer)
     "prove": {"backend": "docker", "boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},
     "state": {"lock_timeout_s": 10},

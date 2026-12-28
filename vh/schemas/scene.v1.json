@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/scene/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["story", "launch", "conditions"],
+  "properties": {
+    "story": {"type": "string", "minLength": 1, "maxLength": 20000},
+    "protected": {"type": "string", "minLength": 1, "maxLength": 20000},
+    "conditions": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 1, "maxLength": 2000}},
+    "launch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv", "env", "ready", "why"],
+      "properties": {
+        "argv": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"type": "string", "maxLength": 20000}},
+        "env": {"type": "object", "maxProperties": 1000, "additionalProperties": {"type": "string", "maxLength": 20000}},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "ready": {"enum": ["port", "delay"]},
+        "why": {"type": "string", "maxLength": 20000}
+      },
+      "if": {"properties": {"ready": {"const": "port"}}},
+      "then": {"required": ["port"]}
+    },
+    "dockerfile": {"type": "string", "minLength": 1, "maxLength": 100000},
+    "files": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^/", "maxLength": 1000},
+          "text": {"type": "string", "maxLength": 1000000},
+          "base64": {"type": "string", "maxLength": 4000000},
+          "mode": {"type": "string", "pattern": "^0?[0-7]{3}$"}
+        },
+        "not": {"required": ["text", "base64"]}
+      }
+    },
+    "peers": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["why"],
+        "oneOf": [{"required": ["code"], "not": {"required": ["command"]}}, {"required": ["dockerfile", "command"]}],
+        "properties": {
+          "dockerfile": {"type": "string", "minLength": 1, "maxLength": 100000},
+          "command": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 20000}},
+          "code": {"type": "string", "minLength": 1, "maxLength": 100000},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "why": {"type": "string", "minLength": 1, "maxLength": 2000}
+        }
+      }
+    },
+    "victim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {"code": {"type": "string", "minLength": 1, "maxLength": 100000}}
+    },
+    "lock": {"type": "boolean"},
+    "guarded": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^/", "maxLength": 1000}},
+    "local": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user", "start"],
+      "properties": {
+        "user": {"$ref": "#/$defs/account"},
+        "start": {"enum": ["attacker", "service", "meanwhile"]},
+        "install": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["owner", "mode"],
+          "properties": {"owner": {"$ref": "#/$defs/account"}, "group": {"$ref": "#/$defs/account"}, "mode": {"type": "string", "pattern": "^[2467][0-7]{3}$"}}
+        },
+        "stdin": {"type": "string", "pattern": "^/", "maxLength": 1000},
+        "stdout": {"type": "string", "pattern": "^/", "maxLength": 1000},
+        "times": {"type": "integer", "minimum": 1, "maximum": 1000}
+      }
+    }
+  },
+  "$defs": {"account": {"type": "string", "pattern": "^[a-z_][a-z0-9_.-]{0,31}$"}}
+}
