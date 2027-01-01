@@ -108,7 +108,10 @@ def prior_notes(layout: Layout, state: dict[str, Any], node: str) -> list[dict[s
     elif node == "poc_writer":
         # the hypothesis that got here; notes on refuted ones only lead away from it
         p = basis_out(layout, state, "reason")
-        items = [("reason", int(p.parent.name[1:]), read_json(p).get("note"))] if p else []
+        note = (read_json(p).get("note") or {}) if p else {}
+        if _reproduced(layout, state):
+            note = {k: v for k, v in note.items() if k != "reasoning"}
+        items = [("reason", int(p.parent.name[1:]), note)] if p else []
         earlier("poc_writer")
     return [{"from": n, "attempt": k, "verified": False, "note": note} for n, k, note in items
             if note and any(note.get(x) for x in ("reasoning", "rejected", "open_questions"))]
@@ -209,11 +212,31 @@ def _program_hints(layout: Layout, state: dict[str, Any]) -> dict[str, Any]:
             "strings": list(dict.fromkeys(strings))[:120]}
 
 
+# what the hypothesis stage argued, as opposed to what it claims and where
+REASONING = ("explanation", "expected_symptom")
+
+
+def _reproduced(layout: Layout, state: dict[str, Any]) -> bool:
+    p = basis_out(layout, state, "handoff")
+    return bool(p) and (read_json(p)["body"].get("repro") or {}).get("reproduced") is True
+
+
+def _what_ran(summ: dict[str, Any]) -> dict[str, Any]:
+    """For the reviewer: what code saw. Without empty fields, and without the `reach` lines, which are the PoC writer's argument."""
+    normal = summ.get("normal_use") or {}
+    return {"runs": [{k: v for k, v in r.items() if k != "nonce" and v not in (None, [], "")} for r in summ.get("runs") or []],
+            "warnings": [w for w in summ.get("warnings") or [] if not w.startswith("reach:")],
+            **({"normal_use": {k: normal[k] for k in ("result", "tried") if k in normal}} if normal else {})}
+
+
 def _finding(ho: dict[str, Any]) -> dict[str, Any]:
     """What poc_writer has to trigger, from the handoff: all of it in in.json, so nothing has to be looked up first."""
     rep = ho.get("repro")
     runs = (rep or {}).get("runs") or [{}]
-    return {"hypothesis": ho.get("hypothesis") or {},  # its explanation tells who attacks, how and under which conditions
+    hyp = ho.get("hypothesis") or {}
+    if (rep or {}).get("reproduced"):  # the script shows how it is done; the reasoning would only lead the PoC along
+        hyp = {k: v for k, v in hyp.items() if k not in REASONING}
+    return {"hypothesis": hyp,
             "claims_verified": ho.get("claims_verified") or [], "claims_open": ho.get("claims_open") or [],
             "repro": {**{k: rep.get(k) for k in ("reproduced", "setup", "guarded", "script", "faked") if k in rep}, "events": runs[0].get("events")} if rep else None}
 
@@ -269,6 +292,19 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
                 "victim_sent": scene.victim_sent(layout, state["run_id"], cur["path_id"]),
                 "target": {k: t.get(k) for k in ("product", "version", "arch")},
                 "channel_rules": channel_rules(cfg["prove"]), "program_hints": _program_hints(layout, state)}
+    if node == "review":
+        # The claim, the place and what was run. Neither the reasoning of the hypothesis stage nor that of the PoC's writer.
+        pid = cur["path_id"]
+        hyp = read_json(basis_out(layout, state, "handoff"))["body"]["hypothesis"]
+        poc = read_json(latest_out(layout, state["run_id"], pid, "poc_writer"))["body"]
+        proof = read_json(latest_out(layout, state["run_id"], pid, "prove"))["body"]
+        env = scene.in_force(layout, state["run_id"], pid) or {}
+        return {"claim": {k: hyp.get(k) for k in ("cwe", "defect_site", "entry", "summary")},
+                "marker_type": poc["marker_type"], "shown": (poc.get("reach") or {}).get("shown"),
+                "environment": {k: v for k, v in env.items() if k not in ("built", "story", "why")},
+                "victim_sent": scene.victim_sent(layout, state["run_id"], pid),
+                "poc": {k: poc[k]["code"] for k in ("trigger", "benign")},
+                "proof": _what_ran(proof.get("summary") or {})}
     if node == "recorder":
         return records.recorder_task(layout, state)
     raise ValueError(node)
@@ -283,7 +319,7 @@ def build(layout: Layout, state: dict[str, Any], node: str, k: int, out: Path,
         "agent": AGENT_NAME[node],
         "out": layout.rel(out),
         "task": _task(layout, state, node, cfg, out),
-        "feedback": None if node in ("dup_checker", "normal_use") else cur.get("feedback"),  # written for reason, never for a searcher
+        "feedback": None if node in ("dup_checker", "normal_use", "review") else cur.get("feedback"),  # written for reason, never for a searcher
         "prior_notes": prior_notes(layout, state, node),
         "retry_errors": [],
         "envelope": {"schema": f"snitch/{node}/v1", "node": node, "run_id": state["run_id"],

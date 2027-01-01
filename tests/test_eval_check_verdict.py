@@ -85,7 +85,8 @@ MISMATCH = ("check", {"claims": [{"id": "c1", "result": "mismatch"}], "all_verif
 VERIFIED = ("check", {"claims": [{"id": "c1", "result": "verified"}], "all_verified": True, "repro": {"reproduced": True}})
 NO_TRIGGER = ("emulate", {"result": "no_trigger"})
 TO_CONFIRMED = [("steer", {"choice": "go_on"}), ("handoff", {}), ("dup_checker", {"status": "not_found"}), ("gate1", {"decision": "approve"}),
-                ("poc_writer", {}), ("prove", {"verdict": "confirmed"}), ("steer", {"choice": "go_on"}), ("recorder", {}),
+                ("poc_writer", {}), ("prove", {"verdict": "confirmed"}),
+                ("review", {"holds": "yes", "why": "w", "relies_on": []}), ("steer", {"choice": "go_on"}), ("recorder", {}),
                 ("steer", {"choice": "go_on"}), ("gate2", {"decision": "approve"})]
 REPRODUCED = pytest.mark.parametrize("found", [[MISMATCH], [VERIFIED, NO_TRIGGER]], ids=["check", "emulate"])
 
@@ -130,7 +131,7 @@ def test_safe_case_that_was_dropped_still_passes(tmp_path):
 def test_the_proof_that_stands_is_scored_not_the_last_one(tmp_path):
     crash, failed, redo = ("prove", {"verdict": "crash_only"}), ("prove", {"verdict": "failed"}), ("steer", {"choice": "redo", "question": "?", "why": "w"})
     row = score_path(tmp_path, [VERIFIED, ("emulate", {"result": "local_trigger"}), *TO_CONFIRMED[:5], crash, redo, TO_CONFIRMED[4], failed,
-                                *TO_CONFIRMED[6:]], {"prove": "crash_only"})
+                                *TO_CONFIRMED[7:]], {"prove": "crash_only"})
     assert row["overall"] == "pass"
 
 

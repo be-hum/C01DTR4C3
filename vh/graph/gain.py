@@ -16,10 +16,15 @@ FIRM = {"shown": "결과까지 확인됨", "inferred": "결함은 근거가 있�
 UNRATED = {"gains": "unclear", "needs": "usual", "firm": "open"}
 
 
-def rank(rated: dict[str, Any] | None) -> tuple[int, int, int]:
-    """Sort key, most serious first."""
+# what the review of a confirmed proof says about it (schemas/review.v1.json), fewest doubts first
+HOLDS = {"yes": "주장한 결과를 보였음", "conditional": "조건에 기대어 성립함", "no": "주장한 결과를 보이지 못함"}
+
+
+def rank(rated: dict[str, Any] | None, review: dict[str, Any] | None = None) -> tuple[int, int, int, int]:
+    """Sort key, most serious first. Among claims of the same result, one the review doubts comes after the others."""
     r = rated or UNRATED
-    return tuple(list(names).index(r[k]) for k, names in (("gains", GAINS), ("needs", NEEDS), ("firm", FIRM)))  # type: ignore[return-value]
+    gains, needs, firm = (list(names).index(r[k]) for k, names in (("gains", GAINS), ("needs", NEEDS), ("firm", FIRM)))
+    return gains, list(HOLDS).index(review["holds"]) if review else 0, needs, firm
 
 
 def strong(rated: dict[str, Any] | None) -> bool:

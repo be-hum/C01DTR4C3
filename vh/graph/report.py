@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from vh.graph.explain import cause_line, reach, waiting_list
+from vh.graph.explain import cause_line, reach, review_lines, waiting_list
 from vh.graph.gain import rank
 from vh.graph.gates import decided, open_gates
 from vh.graph.state import Layout, active_run, load
@@ -138,6 +138,8 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
         out.append(f"- 에이전트의 설명: \"{_one_line(bug.get('explanation') or bug.get('summary'))}\"")
     if other:
         out.append("- 처음 가설과 다른 버그로 확인됐습니다.")
+    if r.get("review"):
+        out += review_lines(r["review"], 300)
     if r.get("cause"):
         out.append(f"- 오케스트레이터의 판단: {cause_line(r['cause'], 300)}")
     if verdict == "withdrawn":
@@ -149,9 +151,11 @@ def _finding(layout: Layout, run_id: str, r: dict[str, Any]) -> list[str]:
     return out
 
 
-def _weight(r: dict[str, Any]) -> tuple[int, int, int]:
+def _weight(r: dict[str, Any]) -> tuple[int, int, int, int]:
     """Seriousness of a result. One that was proved before results were rated is not less serious than the rated ones."""
-    return (0, 0, 0) if r["verdict"] == "confirmed" and not r.get("attacker") else rank(r.get("attacker"))
+    if r["verdict"] == "confirmed" and not r.get("attacker"):
+        return (0, rank(None, r.get("review"))[1], 0, 0)
+    return rank(r.get("attacker"), r.get("review"))
 
 
 def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:

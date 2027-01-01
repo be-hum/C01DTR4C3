@@ -197,6 +197,12 @@ def _proof_evidence(prove: dict[str, Any], poc_note: dict[str, Any], rep: dict[s
     return _listed(out + _repro_says(rep)[:1])
 
 
+def _review_evidence(cur: dict[str, Any]) -> list[dict[str, str]]:
+    r = cur.get("review")
+    return _listed([("review", f"another model reviewed the proof: holds={r['holds']}. {r['why']}"),
+                    *((f"relies_on:{i}", x) for i, x in enumerate(r["relies_on"], 1))]) if r else []
+
+
 def _round(layout: Layout, state: dict[str, Any], node: str) -> dict[str, Any]:
     """This node's output in the round of the latest reason output; {} when it did not run in it."""
     ref = None
@@ -244,7 +250,7 @@ def _proof_task(layout: Layout, state: dict[str, Any], cfg: dict[str, Any]) -> d
                        "proof": {k: v for k, v in prove.items() if k not in PROOF_ELSEWHERE},
                        "poc": {k: {**v, "code": v["code"][:MAX_CODE]} if k in ("trigger", "benign") else v for k, v in poc["body"].items()}},
             "note": poc.get("note") or {},
-            "evidence": _proof_evidence(prove, poc.get("note") or {}, ho.get("repro")),
+            "evidence": _proof_evidence(prove, poc.get("note") or {}, ho.get("repro")) + _review_evidence(state["current"]),
             **({"best_so_far": best["verdict"]} if best else {})}
 
 

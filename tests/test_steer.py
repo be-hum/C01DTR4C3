@@ -9,6 +9,7 @@ import pytest
 
 from vh.graph import report, runner
 from vh.graph.gates import answer
+from vh.graph import gain
 from vh.graph.state import Layout, load, new_state, set_active
 from vh.hooks_policy import decide
 from vh.jsonio import read_json, write_json
@@ -50,8 +51,13 @@ def hyp(name: str) -> dict[str, Any]:
         "input_format": {"channel": "tcp", "entry": G, "fields": [{"name": "a", "offset": 0, "size": 4, "role": "payload"}], "emu_args": []}}}
 
 
+REVIEW = {"holds": "yes", "why": "w", "relies_on": []}
+
+
 class Run:
     """`checks`: what the check node finds, one result per call; the last one repeats."""
+
+    reviews = True  # the review of a confirmed proof is answered by itself
 
     def __init__(self, root: Path, cfg: dict[str, Any], checks: list[dict[str, Any]], queue: list[dict[str, Any]],
                  proofs: tuple[dict[str, Any], ...] = ()):
@@ -82,6 +88,8 @@ class Run:
         write_json(self.layout.abs(self.at["out"]), {"body": body, **({"note": note} if note else {})})
         got = runner.commit(self.layout, RID, node)
         self.at = self.next()
+        if self.reviews and self.at.get("agent") == "review":
+            self.answer(REVIEW)
         return got
 
     def approve(self) -> None:
@@ -246,6 +254,72 @@ def test_a_failed_proof_is_judged_and_the_next_one_is_told_why(start):
     assert r.at["gate"] == "gate2" and "설정 파일이 없어" in r.at["explain"]
     r.approve()
     assert r.state["results"][0]["verdict"] == "confirmed" and replays(r)
+
+
+DOUBT = {"holds": "no", "why": "환경이 준 권한", "relies_on": ["setuid 설치"]}
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["doubted", "no_review"])
+def test_a_confirmed_proof_is_reviewed_without_the_reasoning(start, failed):
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.reviews = False
+    first = hyp("first")
+    first["hypothesis"]["explanation"] = "ARGUED"
+    r.answer(first, {"reasoning": "ARGUED too", "rejected": [], "open_questions": []})
+    r.answer(GO)
+    r.to_poc()
+    assert "ARGUED" not in str(r.input)  # vh reproduced it: the script speaks for the claim
+    r.answer(POC)
+    assert r.at["agent"] == "review" and r.input["task"]["claim"]["summary"] == "first"
+    assert "ARGUED" not in str(r.input) and "nonce" not in str(r.input["task"]["proof"]) and r.input["feedback"] is None and r.input["prior_notes"] == []
+    if failed:
+        for _ in range(3):
+            r.answer({"holds": "?"})
+    else:
+        r.answer(DOUBT)
+    assert r.input["task"]["stage"] == "proof" and ("setuid" in str(r.input["task"]["evidence"])) is not failed
+    r.answer({**GO, "evidence": ["verdict"]})
+    r.record()
+    r.answer({**GO, "evidence": ["grade"]})
+    assert r.at["gate"] == "gate2" and ("환경이 준 권한" in r.at["explain"]) is not failed
+    assert ("검토를 받지 않았습니다" in r.at["explain"]) is failed
+    r.approve()
+    got = r.state["results"][0]
+    assert got["verdict"] == "confirmed" and got.get("review") == (None if failed else DOUBT) and replays(r)
+    assert ("환경이 준 권한" in report.text(r.layout, r.state)) is not failed
+
+
+def test_a_claim_that_only_stops_the_program_is_not_reviewed(start):
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.reviews = False
+    r.answer(hyp("first"))
+    r.answer({**GO, "attacker": {**SAYS, "gains": "stop"}})
+    r.to_poc()
+    r.answer(POC)
+    assert r.at["action"] == "decide" and r.input["task"]["stage"] == "proof" and replays(r)
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["reviewed", "no_review"])
+def test_a_confirmed_proof_is_reviewed_also_without_the_judgment(start, cfg, failed):
+    cfg["graph"].update(steer=False, stages=False)
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.reviews = False
+    r.answer(hyp("first"))
+    r.to_poc()
+    r.answer(POC)
+    assert r.at["agent"] == "review"
+    for body in [{"holds": "?"}] * 3 if failed else [DOUBT]:
+        r.answer(body)
+    assert r.at["agent"] == "recorder" and r.state["current"]["final_grade"] == "confirmed"
+    r.record()
+    r.approve()
+    assert r.state["results"][0].get("review") == (None if failed else DOUBT) and replays(r)
+
+
+def test_a_doubted_claim_comes_after_the_others_of_its_result():
+    same = gain.rank(SAYS)
+    assert same == gain.rank(SAYS, REVIEW) < gain.rank(SAYS, {**REVIEW, "holds": "conditional"}) < gain.rank(SAYS, DOUBT)
+    assert gain.rank(SAYS, DOUBT) < gain.rank({**SAYS, "gains": "stop"})
 
 
 def test_a_weaker_second_proof_does_not_replace_the_first(start):

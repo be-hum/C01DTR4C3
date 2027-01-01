@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
               "coverage": True, "open_claims": True,
               # another agent tries to get what a PoC brought back without the defect (SPEC 11.12)
               "normal_use": True,
+              # a model that wrote neither the hypothesis nor the PoC says what each confirmed proof rests on (SPEC 11.14)
+              "review": True,
               # control over the target alone is a step, not what the attacker has from it: danger_possible (SPEC 11.6)
               "results_only": True,
               # the Orchestrator judges each hypothesis and each no_issue (SPEC 7.6); the two limits, per path, stop costs:

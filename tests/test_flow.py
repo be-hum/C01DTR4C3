@@ -82,11 +82,14 @@ def test_proof_keeps_its_verdict(verdict, cfg):
     s = state("prove", attempt={"check": 1, "emu": 1, "prove": 0})
     s["history"] = [{"from": "handoff", "path_id": "p0001", "body_ref": "h"}]
     s, _, _ = step(s, "prove", {"verdict": verdict, "conditions": {}}, cfg, body_ref="v")
+    if verdict == "confirmed":
+        assert s["node"] == "review"
+        s, _, _ = step(s, "review", {"holds": "yes", "why": "w", "relies_on": []}, cfg)
     s, _, _ = step(s, "steer", {"choice": "go_on"}, cfg)
     assert (s["node"], s["current"]["final_grade"]) == ("recorder", verdict)
     cfg["graph"].update(OLD)
     s = until_left("prove", {"verdict": verdict, "conditions": {}}, cfg)
-    assert (s["node"], s["current"]["final_grade"]) == ("recorder", verdict)
+    assert (s["node"], s["current"]["final_grade"]) == ("review" if verdict == "confirmed" else "recorder", verdict)
 
 
 @pytest.mark.parametrize("steer, stages", [(True, True), (True, False), (False, False)])
@@ -102,6 +105,7 @@ def test_exactly_one_edge_for_every_verdict(cfg, steer, stages, kept):
     failed = {"commit_failed": True}
     bodies["reason"] = [failed, {"verdict": "no_issue"}, {"verdict": "hypothesis"}, {"verdict": "hypothesis", "_vh": {"same_as": "p1"}}]
     bodies["recorder"] = bodies["poc_writer"] = bodies["summarize"] = [failed]
+    bodies["review"] = [failed, {"holds": "no", "why": "w", "relies_on": []}]
     for stage, choices in (("hypothesis", ("ask", "fix_repro", "summary")), ("no_issue", ("ask", "summary")), ("proof", ("ask", "redo")),
                            ("notes", ("redo",))):
         for body, refuted, proof in itertools.product([failed, {"choice": "go_on"}, *({"choice": c} for c in choices)],

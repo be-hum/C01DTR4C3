@@ -22,8 +22,8 @@ The finding is given: it has been checked, and the PoC has to show this defect, 
 
 1. Read the in.json given in the prompt. It holds all you need; the files in `envelope.inputs` are the same in full.
 2. Decide the end of the attack (table below) and set the environment with `mcp__lab__set_scene`. Build it from `task.finding`:
-   `hypothesis.explanation` says who attacks and how, `reach_condition` what has to be in place, `repro.script` a launch and an
-   input that already worked. On a retry `task.environment` still holds unless you set another one.
+   `hypothesis.summary` is the claim and `defect_site` where it is, `reach_condition` what has to be in place, `repro.script` a
+   launch and an input that already worked. Who attacks and how far it goes is for you to work out. On a retry `task.environment` still holds unless you set another one.
 3. Write the PoC to `out`. If `out` already exists (you were called again), Read it and go on from it.
 4. Reply when `out` holds your best version. vh then runs the proof on it.
 

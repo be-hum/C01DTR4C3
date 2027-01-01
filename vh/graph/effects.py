@@ -89,7 +89,7 @@ def _note_proof(s: State, b: Body) -> None:
 
 def _rated(version: dict[str, Any]) -> dict[str, Any]:
     """What the attacker ends up with belongs to one version of the hypothesis or proof and moves with it (SPEC 7.8)."""
-    return {"attacker": version["attacker"]} if version.get("attacker") else {}
+    return {k: version[k] for k in ("attacker", "review") if version.get(k)}
 
 
 def _rate(s: State, b: Body) -> None:
@@ -131,6 +131,7 @@ def _go_on_with(cur: dict[str, Any], version: dict[str, Any]) -> None:
     cur["feedback"] = None  # it was for the stage that was asked again
     cur.update({k: version[k] for k in ("open_claims", "reproduced", "grade_hint")})
     cur.pop("attacker", None)
+    cur.pop("review", None)
     cur.update(_rated(version))
 
 
@@ -203,12 +204,14 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
                            _feedback_items(cur["refuted"], b) if cur.get("refuted") and args[0] == "hypothesis" else None)
         if args[0] == "proof":
             cur["verdict"] = b["verdict"]
+            cur.pop("review", None)
         if args[0] == "no_issue":
             cur["refuted"] = None
     elif name in ("ask", "redo"):
         cur, choice = _cur(s), b["choice"]
         if cur["stage"] == "proof":
             _note_proof(s, b)
+            cur.pop("review", None)  # kept with that proof; the next one gets its own
             if name == "ask":  # a version from before that proof has had its turn
                 cur["kept"] = None
         elif cur["stage"] == "hypothesis" and not cur.get("refuted") and not _better(cur.get("kept"), now := _passed(s)):
@@ -228,9 +231,11 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
     elif name == "settle":
         _note_proof(s, b)
         latest = _cur(s)["proof"]["refs"]["prove"] == _last_refs(s, ("prove",))["prove"]
-        said = _rated(_cur(s))  # the last statement is about the whole path, also when an earlier proof showed more
+        said = {k: v for k, v in _rated(_cur(s)).items() if k == "attacker"}  # the last statement is about the whole path, also when an earlier proof showed more
         _restore_proof(s, None if latest else "weaker")
         _cur(s).update(said)
+    elif name == "reviewed":
+        _cur(s)["review"] = {k: b[k] for k in ("holds", "why", "relies_on")}
     elif name == "restore_proof":
         _restore_proof(s, args[0])
     elif name == "noted":

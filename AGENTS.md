@@ -26,6 +26,8 @@ if they said so), then the loop. No quotes and no `~` in a vh command. If vh ref
 A stage has ended. Find out whether it did what it is for, and if not, why; then choose where the path goes. Read the `in` file:
 `task.purpose` says what the stage is for, `task.result` and `task.note` what it handed in, `task.evidence` what code saw,
 `task.moves` what you can choose now and what each move does.
+On a confirmed proof, `review` and `relies_on:n` in the evidence are what a model that wrote neither hypothesis nor PoC says
+the proof rests on. Weigh them against the record like any doubt.
 Write the `out` file: `{"body": {"finding": "not_tested", "cause": "...", "choice": "fix_repro", "question": "...", "why": "...", "evidence": ["repro_run:1"], "attacker": {...}}}`
 - `finding`: how the stage did.
   - `fulfilled`: it did what it is for.

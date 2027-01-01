@@ -31,6 +31,7 @@ AGENT_TOOLS: dict[str, frozenset[str]] = {
     "dup-checker": frozenset({"WebSearch", "WebFetch", "Read", "Write"}),
     "poc-writer": frozenset({"Read", "Write", LAB + "set_scene", LAB + "try_poc", LAB + "sh", LAB + "request"}),
     "normal-use": frozenset({"Read", "Write", LAB + "try_poc", LAB + "sh"}),
+    "review": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS)}),
     "recorder": frozenset({"Read", "Write"}),
 }
 # Claude Code plumbing: ToolSearch only loads tool schemas, SubagentHandback returns the final answer.

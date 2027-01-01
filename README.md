@@ -67,6 +67,7 @@ flowchart TD
 | `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
 | `poc-writer` | PoC와 비교용 정상 입력 작성 | DeepSeek v4.1 flash |
 | `normal-use` | 결함을 모르는 채 정상 기능만으로 같은 값을 얻어 보기. 얻으면 증명을 인정하지 않음 | Claude Sonnet 5.6 |
+| `review` | 확정된 증명이 주장한 결과를 실제로 보였는지, 어떤 조건에 기대는지 검토. 가설 단계의 설명은 받지 않음 | Claude Sonnet 5.6 |
 | `recorder` | 결과와 교훈 기록 | DeepSeek v4.1 flash |
 
 사용자가 보는 창(Orchestrator)은 Claude Opus 5.6으로 동작합니다. 에이전트를 부르고 결과를 제출하는 일 외에, 가설, PoC, 기록 단계가 끝날 때마다 그 단계가 목적을 이뤘는지, 못 이뤘다면 왜인지 찾습니다. 결과가 틀렸는지, 모자란지, 시험 자체가 성립하지 않았는지를 구분해 근거와 함께 남기고, 원인이 있는 단계로 되돌립니다. 기록에 언급된 다른 결함과 끝까지 보지 못한 곳은 새 경로로 추가합니다. 판정을 바꾸거나, 탈락하지 않은 가설을 버리거나, 검증과 관문을 건너뛸 수는 없습니다. 판단과 이유는 관문과 보고서에 나옵니다.
@@ -203,6 +204,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 | `lab.normal_calls` | 15 | `normal-use`가 실험실을 쓸 수 있는 횟수 |
 | `graph.normal_use` | `true` | 가져온 값으로 증명할 때 정상 사용과 비교할지 |
+| `graph.review` | `true` | 확정된 증명을 다른 모델이 검토할지 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다. 에이전트마다 쓴 모델은 분석을 시작할 때 `runs/<id>/config.json`의 `models`에 남습니다.
 
