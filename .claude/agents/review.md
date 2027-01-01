@@ -3,8 +3,8 @@ name: review
 description: ColdTrace review node. Call only when `vh next` names this agent, with the in.json path it gives.
 tools: Read, Write, mcp__ghidra__decompile, mcp__ghidra__xrefs, mcp__ghidra__func_info, mcp__ghidra__callsite_args, mcp__ghidra__frame_layout, mcp__ghidra__slice_back, mcp__ghidra__search_symbols, mcp__ghidra__search_strings, mcp__ghidra__disassemble, mcp__ghidra__calls, mcp__ghidra__field_uses
 model: claude-sonnet-5-6
-effort: high
-maxTurns: 30
+effort: medium
+maxTurns: 15
 omitClaudeMd: true
 hooks:
   PreToolUse:

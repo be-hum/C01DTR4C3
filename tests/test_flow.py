@@ -89,7 +89,7 @@ def test_proof_keeps_its_verdict(verdict, cfg):
     assert (s["node"], s["current"]["final_grade"]) == ("recorder", verdict)
     cfg["graph"].update(OLD)
     s = until_left("prove", {"verdict": verdict, "conditions": {}}, cfg)
-    assert (s["node"], s["current"]["final_grade"]) == ("recorder", verdict)
+    assert (s["node"], s["current"]["final_grade"]) == ("review" if verdict == "confirmed" else "recorder", verdict)
 
 
 @pytest.mark.parametrize("steer, stages", [(True, True), (True, False), (False, False)])

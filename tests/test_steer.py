@@ -289,6 +289,33 @@ def test_a_confirmed_proof_is_reviewed_without_the_reasoning(start, failed):
     assert ("환경이 준 권한" in report.text(r.layout, r.state)) is not failed
 
 
+def test_a_claim_that_only_stops_the_program_is_not_reviewed(start):
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.reviews = False
+    r.answer(hyp("first"))
+    r.answer({**GO, "attacker": {**SAYS, "gains": "stop"}})
+    r.to_poc()
+    r.answer(POC)
+    assert r.at["action"] == "decide" and r.input["task"]["stage"] == "proof" and replays(r)
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["reviewed", "no_review"])
+def test_a_confirmed_proof_is_reviewed_also_without_the_judgment(start, cfg, failed):
+    cfg["graph"].update(steer=False, stages=False)
+    r = start(SEEN, proofs=(proof("confirmed"),))
+    r.reviews = False
+    r.answer(hyp("first"))
+    r.to_poc()
+    r.answer(POC)
+    assert r.at["agent"] == "review"
+    for body in [{"holds": "?"}] * 3 if failed else [DOUBT]:
+        r.answer(body)
+    assert r.at["agent"] == "recorder" and r.state["current"]["final_grade"] == "confirmed"
+    r.record()
+    r.approve()
+    assert r.state["results"][0].get("review") == (None if failed else DOUBT) and replays(r)
+
+
 def test_a_doubted_claim_comes_after_the_others_of_its_result():
     same = gain.rank(SAYS)
     assert same == gain.rank(SAYS, REVIEW) < gain.rank(SAYS, {**REVIEW, "holds": "conditional"}) < gain.rank(SAYS, DOUBT)
