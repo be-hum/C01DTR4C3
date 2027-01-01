@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from vh.graph.effects import step
 from vh.graph import report, runner
 from vh.graph.gates import answer
 from vh.graph import gain
@@ -507,3 +508,24 @@ def test_a_run_made_before_the_judgment_existed_goes_on_without_it(start, cfg):
     r = start(OK)
     r.answer(hyp("first"))
     assert r.at["agent"] == "dup-checker" and replays(r)
+
+
+@pytest.mark.parametrize("answer", ["now", "later", "invalid"])
+def test_a_cheap_model_may_put_a_path_off_but_not_drop_it(tmp_path, cfg, answer):
+    cfg["graph"]["screen"] = True
+    first, second = {**PATH, "path_id": "p0001"}, {**PATH, "path_id": "p0002"}
+    s = {"run_id": "r", "node": "enumerate", "status": "running", "target": {}, "path_queue": [first, second], "results": [],
+         "history": [], "pending": None, "current": None}
+    s, _, _ = step(s, "enumerate", {"next": first, "missing": []}, cfg)
+    assert s["node"] == "screen"
+    body = {"commit_failed": True} if answer == "invalid" else {"look": answer, "why": "checked at srv!0x3020"}
+    s, _, _ = step(s, "screen", body, cfg)
+    if answer != "later":
+        assert s["node"] == "reason" and [p["path_id"] for p in s["path_queue"]] == ["p0002"]
+        return
+    assert s["node"] == "enumerate" and [p["path_id"] for p in s["path_queue"]] == ["p0002", "p0001"] and not s["results"]
+    back = s["path_queue"][1]
+    assert back["screened"] == "checked at srv!0x3020"
+    s["path_queue"] = [back]
+    s, _, _ = step(s, "enumerate", {"next": back, "missing": []}, cfg)
+    assert s["node"] == "reason"  # its turn has come: no second screening

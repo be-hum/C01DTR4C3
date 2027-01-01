@@ -178,6 +178,8 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
             raise GraphError(f"enumerate offered {nxt['path_id']} but queue head is {q[0]['path_id'] if q else None}")
         q.pop(0)
         s["current"] = _fresh_current(nxt, b["missing"])
+    elif name == "postpone":
+        s["path_queue"] = [*(s.get("path_queue") or []), {**_cur(s)["path"], "screened": b["why"]}]
     elif name == "set_coverage":
         s["coverage"] = {k: copy.deepcopy(b[k]) for k in ("functions", "sinks", "views", "paths", "complete") if k in b}
     elif name == "set_missing":

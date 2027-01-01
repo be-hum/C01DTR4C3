@@ -25,6 +25,7 @@ READ_TOOLS = ("decompile", "xrefs", "func_info", "callsite_args", "frame_layout"
               "search_strings", "disassemble", "calls", "field_uses")
 # Build prompt 6.4. Same table as the agents' frontmatter `tools:` (a test compares the two).
 AGENT_TOOLS: dict[str, frozenset[str]] = {
+    "screen": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS)}),
     "summarize": frozenset({"Read", "Write", *(MCP + t for t in ("decompile", "xrefs", "func_info"))}),
     "reason": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS), MCP + "run_script",
                          LAB + "sh", LAB + "request"}),

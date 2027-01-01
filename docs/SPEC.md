@@ -101,7 +101,7 @@ snitch/
 │  │  └─ select.py               # reason용 관련 기록 선택 (12.3)
 │  └─ evalh/                     # vh eval (16.3). 'eval'은 내장 함수와 겹쳐 evalh
 ├─ .claude/
-│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md normal-use.md review.md recorder.md
+│  ├─ agents/  screen.md summarize.md reason.md dup-checker.md poc-writer.md normal-use.md review.md recorder.md
 │  ├─ hooks/   guard.py          # D-15: 훅은 단일 진입점 하나 (13장)
 │  └─ settings.json
 ├─ runs/   kb/   eval/cases/   work/<바이너리명>/   # 대상별 폴더: ghidra/, rootfs/ (D-06, D-18)
@@ -312,6 +312,11 @@ class Edge:
 | E93 | review → steer | 항상 | 검토를 현재 증명에 붙임 |
 | E94 | prove → review | E92와 같은 조건이되 `graph.stages`가 아님 (이때 E24는 거짓) | `set_grade_from_body` |
 | E95 | review → recorder | `graph.stages`가 아님 | 검토를 현재 증명에 붙임 |
+| E96 | enumerate → screen | 큐 비지 않음 AND `graph.screen` AND 그 경로에 `focus`와 `screened`가 없음 (이때 E06/E07은 거짓) (11.15) | `pop_path` |
+| E97 | screen → summarize | `look == now` AND 요약 없는 함수 있음 | — |
+| E98 | screen → reason | `look == now` AND 요약 모두 있음 | — |
+| E99 | screen → enumerate | `look == later` | `postpone`: 경로를 이유와 함께 큐 끝에 다시 넣음 |
+| E33w, E33v | screen → summarize, reason | `commit_failed == true`. 미루지 않고 E97/E98처럼 진행 | — |
 | E33x | review → recorder | `commit_failed == true` AND `graph.stages` 아님 | — |
 | E33y | review → steer | `commit_failed == true`. 검토 없이 진행하고 관문 2에 그렇게 표시 | — |
 | E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
@@ -776,6 +781,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 | poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
 | normal_use | `claude-sonnet-5-6` | — | 대상의 정상 기능을 폭넓게 알아야 한다. 빠뜨리면 잘못된 `confirmed`가 남으므로 PoC를 쓴 모델과 다른 모델을 쓴다 |
 | review | `claude-sonnet-5-6` | medium | PoC를 쓴 모델과 다른 계열이어야 한다(11.14). `.claude/agents/review.md`의 `model` 줄로 바꾼다 |
+| screen | `glm-5.3-flash` | — | 가설 단계 전에 지금 볼지 미룰지만 정함(11.15) |
 | dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
 | recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
 | Orchestrator(메인 세션) | `claude-opus-5-6` (사용자 지시 2026-12-27, 그 전에는 `deepseek-v4.1-flash`) | — | `vh next` → 에이전트 호출 → `vh commit` 반복과 `decide`의 판단(7.6). `COLDTRACE_ORCHESTRATOR_MODEL`로 바꾼다 |
@@ -1009,6 +1015,12 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 - **답**: `{holds: yes | conditional | no, why, relies_on[]}`.
 - **효과**: 판정과 전이를 바꾸지 않는다. Orchestrator의 근거(`review`, `relies_on:n`), 관문 2, 리포트에 붙고, 공격자가 얻는 결과가 같은 것끼리는 의심받은 쪽이 뒤로 간다. Orchestrator는 이를 보고 조건을 뺀 PoC를 다시 시킬 수 있다(`redo`).
 - **PoC 작성자의 입력**: vh가 재현한 가설이면 `explanation`, `expected_symptom`, reason의 `note.reasoning`을 빼고 준다. 재현 스크립트가 기동 방법과 입력을 담고 있기 때문이다. 재현하지 못한 가설이면 그대로 준다.
+
+### 11.15 먼저 거르기 (screen, 기본 꺼짐)
+
+- **목적**: 예산이 한정된 run에서 가장 심각한 결함에 먼저 닿게 한다. 가설 단계 모델이 비싸고 대부분의 경로가 `no_issue`로 끝난다.
+- **동작**: 큐에서 꺼낸 경로를 값싼 모델이 Ghidra 조회만으로 읽고 `now`나 `later`를 이유와 함께 답한다. `later`는 큐 끝으로 간다. 버리지 않고, 두 번째로 꺼낼 때는 거르지 않고 가설 단계로 간다. 가설 단계에는 미룬 이유를 주지 않는다.
+- **비용**: 큐를 끝까지 돌면 거르기만큼 더 든다. 도중에 멈출 때만 아낀다.
 
 ## 12. 외부 기억 (kb/)
 
