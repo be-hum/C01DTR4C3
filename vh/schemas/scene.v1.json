@@ -59,9 +59,23 @@
     "victim": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["code"],
-      "properties": {"code": {"type": "string", "minLength": 1, "maxLength": 100000}}
+      "oneOf": [{"required": ["code"], "not": {"required": ["command"]}}, {"required": ["dockerfile", "command"]}],
+      "properties": {
+        "code": {"type": "string", "minLength": 1, "maxLength": 100000},
+        "dockerfile": {"type": "string", "minLength": 1, "maxLength": 100000},
+        "command": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 20000}}
+      }
     },
+    "names": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attacker": {"$ref": "#/$defs/names"},
+        "others": {"$ref": "#/$defs/names"}
+      }
+    },
+    "tls": {"type": "boolean"},
+    "attacker_apart": {"type": "boolean"},
     "lock": {"type": "boolean"},
     "guarded": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^/", "maxLength": 1000}},
     "local": {
@@ -83,5 +97,7 @@
       }
     }
   },
-  "$defs": {"account": {"type": "string", "pattern": "^[a-z_][a-z0-9_.-]{0,31}$"}}
+  "$defs": {"names": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 200,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$"}},
+            "account": {"type": "string", "pattern": "^[a-z_][a-z0-9_.-]{0,31}$"}}
 }

@@ -85,7 +85,18 @@ The scene:
   your whole environment except the values, but not the finding, tries the normal functions. What it gets proves nothing.
 - `guarded`: files or folders the attacker must not be able to change, for `change`. Say in `protected` why they cannot.
 - `local`: for an attacker who has an ordinary account on the target's system. See below.
-- `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected.
+- `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected. As `code` it
+  is a Python program; as `{"dockerfile": "...", "command": ["/full/path"]}` it is any client on an image of its own, a headless
+  browser for one. It must not listen on a port. It can act during the attack too: print `READY`, then wait for what the PoC
+  offers (the PoC starts after `READY`, and has to stay until the victim has come).
+  A browser comes from the distribution's packages (`chromium` on Debian; Ubuntu's own is a snap and does not run here).
+- `names`: `{"attacker": ["evil.example"], "others": ["app.corp.example"]}`. Every participant resolves them; the attacker's go to
+  127.0.0.2 (the PoC listens there), the others to 127.0.0.1. `tls: true` gives each side `/snitch_tls/cert.pem` and `key.pem` for
+  its own names and everyone `ca.pem`; the victim's program has to be told to trust it.
+- `attacker_apart: true`: the PoC cannot open any connection (except to vh's lock); it can only serve who comes. This is how an
+  attack through a victim's browser or client is shown, when the attacker cannot reach the target: without it, a PoC or the
+  normal-use client can simply connect and write the headers itself. `benign` then serves an honest page the same way. It is a
+  claim about the real network, so say it in `conditions`.
 - SECRET and GOAL are new in every execution. Put them where the scenario has them: `{{SECRET}}` and `{{GOAL}}` in a file's text or
   in launch, or SNITCH_SECRET and SNITCH_GOAL in the victim. Never into peers.
 - GOAL lies behind the target's own check that asks for SECRET, or, if the target has none, set `"lock": true`: vh then runs a

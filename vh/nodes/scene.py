@@ -37,7 +37,7 @@ LISTENS = re.compile(r"\b(?:bind|listen|create_server|start_server|socketserver|
 
 
 def needs_docker(sc: dict[str, Any] | None) -> bool:
-    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock", "dockerfile", "local", "guarded"))
+    return bool(sc) and any(sc.get(k) for k in ("files", "peers", "victim", "lock", "dockerfile", "local", "guarded", "names", "tls", "attacker_apart"))
 
 
 def _content(f: dict[str, Any]) -> bytes:
@@ -49,7 +49,8 @@ def _planted(sc: dict[str, Any], what: str) -> bool:
     launch = sc["launch"]
     return (any(what in f.get("text", "") for f in sc.get("files") or [])
             or any(what in v for v in [*launch["argv"], *launch["env"].values()])
-            or "SNITCH_" + what.strip("{}") in (sc.get("victim") or {}).get("code", ""))
+            or any("SNITCH_" + what.strip("{}") in x for x in [(sc.get("victim") or {}).get("code", ""),
+                                                               (sc.get("victim") or {}).get("dockerfile", "")]))
 
 
 def _file_errors(i: int, f: dict[str, Any], rootfs: str | None) -> list[str]:
@@ -91,6 +92,20 @@ def _local_errors(sc: dict[str, Any]) -> list[str]:
     return errs
 
 
+def _route_errors(sc: dict[str, Any]) -> list[str]:
+    """Names, certificates and an attacker who is only visited (vh/sandbox/route.py)."""
+    errs, names = [], sc.get("names") or {}
+    if "local" in sc and any(sc.get(k) for k in ("names", "tls", "attacker_apart")):
+        errs.append("local: the attacker is on the target's system; names, tls and attacker_apart describe one who comes over the network")
+    if both := set(names.get("attacker") or []) & set(names.get("others") or []):
+        errs.append(f"names: {', '.join(sorted(both))} cannot belong to the attacker and to the others")
+    if sc.get("tls") and not (names.get("attacker") or names.get("others")):
+        errs.append("tls: certificates are made for `names`; give them")
+    if sc.get("attacker_apart") and not sc.get("victim"):
+        errs.append("attacker_apart: the attacker cannot connect to anything then; a `victim` has to come to them")
+    return errs
+
+
 def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[str]:
     errs = schemas.errors("scene", sc)
     if errs:
@@ -105,6 +120,13 @@ def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[s
     codes = [(f"peers/{i}", p["code"]) for i, p in enumerate(peers) if "code" in p]
     images = [("dockerfile", sc["dockerfile"])] if "dockerfile" in sc else []
     images += [(f"peers/{i}/dockerfile", p["dockerfile"]) for i, p in enumerate(peers) if "dockerfile" in p]
+    victim = sc.get("victim") or {}
+    if "dockerfile" in victim:
+        images.append(("victim/dockerfile", victim["dockerfile"]))
+        if not victim["command"][0].startswith("/"):
+            errs.append("victim/command: name the program with its full path")
+        if any("{{" + w in x for w in ("SECRET", "GOAL") for x in [victim["dockerfile"], *victim["command"]]):
+            errs.append("victim: a victim of its own image reads SECRET and GOAL from SNITCH_SECRET and SNITCH_GOAL in its environment")
     for where, text in images:
         errs += [f"{where}: {e}" for e in dockerfile.errors(text)]
     if images and runner.get("arch") not in (None, "x86_64"):
@@ -118,14 +140,14 @@ def errors(sc: Any, runner: dict[str, Any], rootfs: str | None = None) -> list[s
            for c in [p.get("code", ""), p.get("dockerfile", ""), *p.get("command", [])]):
         errs.append("peers: a peer gets neither SECRET nor GOAL: the PoC could ask it instead of the target. Put them into files, "
                     "launch or victim")
-    errs += _local_errors(sc)
+    errs += _local_errors(sc) + _route_errors(sc)
     for p in sc.get("guarded") or []:
         if posixpath.normpath(p) != p or p == "/" or p.split("/")[1] in CLOSED[5:]:
             errs.append(f"guarded: {p} must be a plain absolute path outside of vh's own and temporary folders")
-    if sc.get("victim"):
-        codes.append(("victim", sc["victim"]["code"]))
-        if "port" not in launch:
-            errs.append("victim: needs a target with a port (launch.port)")
+    if sc.get("victim") and "port" not in launch:
+        errs.append("victim: needs a target with a port (launch.port)")
+    if "code" in victim:
+        codes.append(("victim", victim["code"]))
         if LISTENS.search(sc["victim"]["code"]):
             errs.append("victim/code: must only connect to the target, not listen: the PoC could ask it instead of the target")
     for where, code in codes:
@@ -194,8 +216,9 @@ def channel(sc: dict[str, Any]) -> str:
 def identity(sc: dict[str, Any]) -> str:
     """Two environments with the same identity differ in nothing a client could notice."""
     def bare(x: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in x.items() if k not in ("built", "story", "conditions", "why")}
-    x = {**bare(sc), **({"peers": [bare(p) for p in sc["peers"]]} if sc.get("peers") else {})}
+        return {k: v for k, v in x.items() if k not in ("built", "certs", "gate", "story", "conditions", "why")}
+    x = {**bare(sc), **({"peers": [bare(p) for p in sc["peers"]]} if sc.get("peers") else {}),
+         **({"victim": bare(sc["victim"])} if sc.get("victim") else {})}
     return hashlib.sha256(json.dumps(x, sort_keys=True).encode()).hexdigest()
 
 
@@ -212,17 +235,22 @@ def compared(layout: Layout, run_id: str, path_id: str, sc: dict[str, Any], want
 def images_there(sc: dict[str, Any]) -> bool:
     from vh.sandbox import envimage
 
-    return all(envimage.exists(x["built"]["image"]) for x in [sc, *(sc.get("peers") or [])] if "built" in x)
+    return all(envimage.exists(x["built"]["image"]) for x in [sc, *(sc.get("peers") or []), sc.get("victim") or {}] if "built" in x)
 
 
 def build(sc: dict[str, Any], store: Path, fetch: bool) -> dict[str, Any]:
     """The scene with its images built. From here on it names them by their id, so what was built is what runs."""
-    from vh.sandbox import envimage
+    from vh.sandbox import envimage, route
 
     def one(x: dict[str, Any]) -> dict[str, Any]:
         return {**x, "built": envimage.build(x["dockerfile"], store, fetch)} if "dockerfile" in x else x
 
-    out = one({**sc, **({"peers": [one(p) for p in sc["peers"]]} if sc.get("peers") else {})})
+    out = one({**sc, **({"peers": [one(p) for p in sc["peers"]]} if sc.get("peers") else {}),
+               **({"victim": one(sc["victim"])} if sc.get("victim") else {})})
+    if sc.get("tls"):
+        out["certs"] = route.certificates(sc.get("names") or {})
+    if sc.get("attacker_apart"):
+        out["gate"] = envimage.build(route.GATE, store, fetch)["image"]
     if "local" in sc:
         who = envimage.account(out["built"]["image"], sc["local"]["user"])
         if who["uid"] == 0 or who["uid"] == out["built"]["uid"]:
@@ -255,4 +283,5 @@ def summary(sc: dict[str, Any], launch: dict[str, Any], n: int) -> dict[str, Any
             "peers": [{"port": p.get("port"), "why": p["why"], **({k: p[k] for k in ("dockerfile", "command")} if "dockerfile" in p else {})}
                       for p in sc.get("peers") or []],
             **({"dockerfile": sc["dockerfile"], **{k: sc["built"][k] for k in ("image", "base", "base_id", "user", "uid")}} if "built" in sc else {}),
-            "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n, **{k: sc[k] for k in ("local", "guarded") if k in sc}}
+            "victim": bool(sc.get("victim")), "lock": bool(sc.get("lock")), "versions": n, **{k: sc[k] for k in ("local", "guarded", "names", "tls", "attacker_apart") if k in sc},
+            **({"victim_image": {k: sc["victim"][k] for k in ("dockerfile", "command")}} if "command" in (sc.get("victim") or {}) else {})}

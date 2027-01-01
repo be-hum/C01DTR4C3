@@ -261,7 +261,7 @@ class ElfUserRunner:
             raise EnvError(f"unknown snapshot {snapshot_id}")
         target, root = self._snap[snapshot_id]
         scene = poc.extra.get("scene")
-        if scene and not self.scenes and any(scene.get(k) for k in ("files", "peers", "victim", "lock", "local", "guarded")):
+        if scene and not self.scenes and any(scene.get(k) for k in ("files", "peers", "victim", "lock", "local", "guarded", "names", "tls", "attacker_apart")):
             raise EnvError("this scenario needs containers (prove.backend = \"docker\")")
         tools = self.tools(target)
         base = self.work / target.name / "exec"

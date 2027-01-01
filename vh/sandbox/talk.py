@@ -12,6 +12,7 @@ import sys
 import weakref
 
 PORT = int(os.environ.get("SNITCH_PORT") or 0)
+APART = bool(os.environ.get("SNITCH_APART"))  # it cannot connect; what counts is what those who came to it exchanged
 _real, _open = socket.socket, weakref.WeakSet()
 
 
@@ -35,7 +36,7 @@ class Counted(_real):
             acked, received = struct.unpack_from("QQ", info, 120)
         except (OSError, struct.error, IndexError, TypeError):
             return  # not TCP, or never connected
-        if port == PORT:
+        if port == PORT or APART:
             self._counted = True
             _write("%d %d" % (max(0, acked - 1), received))  # the kernel counts the opening of the connection as one
 
