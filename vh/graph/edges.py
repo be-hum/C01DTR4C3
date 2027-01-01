@@ -178,7 +178,7 @@ def _waiting(s: State) -> bool:
 
 def _surveys(s: State, b: Body, c: dict) -> bool:
     """Once per run, when places were left out; never in a run that was told to look at one call only."""
-    return (_stages(c) and not s.get("surveyed") and not c.get("enumerate", {}).get("only_sink")
+    return (_stages(c) and c["graph"].get("N_SURVEY", 0) > 0 and not s.get("surveyed") and not c.get("enumerate", {}).get("only_sink")
             and bool((b.get("sinks") or {}).get("missed") or s.get("unopened")))
 
 

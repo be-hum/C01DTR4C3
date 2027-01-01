@@ -2,7 +2,7 @@
 import pytest
 
 from vh import config
-from vh.graph import gates
+from vh.graph import edges, gates
 from vh.nodes import enumerate as enum
 
 
@@ -30,6 +30,13 @@ def test_the_mode_of_a_run_from_before_modes():
 def test_a_proof_the_review_rejected_does_not_stop_the_run(review, left):
     result = {"verdict": "confirmed", **({"review": review} if review else {})}
     assert len(enum.stopped([{"path_id": "p0002"}], [result], {"graph": {"stop_on_confirmed": True}})) == left
+
+
+def test_fast_reports_what_it_did_not_look_at(tmp_path):
+    fast = config.load(tmp_path, "fast")
+    assert fast["graph"]["coverage"] and fast["enumerate"]["views"]["write"] == 10
+    survey = {"sinks": {"missed": {"cut": 1}}}
+    assert not edges._surveys({}, survey, fast) and edges._surveys({}, survey, config.load(tmp_path, "precise"))
 
 
 def test_one_key_answers_are_decisions():

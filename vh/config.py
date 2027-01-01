@@ -105,9 +105,9 @@ MODES: dict[str, dict[str, Any]] = {
             # no web search of its own: the local one (infra/search_mcp.py)
             "dup-checker": {**_FLASH, "maxTurns": 30, "tools": "mcp__search__web_search, WebFetch, Read, Write"},
         },
-        "graph": {"screen": True, "steer": False, "coverage": False, "defer_gates": False, "stop_on_confirmed": True,
+        "graph": {"screen": True, "steer": False, "defer_gates": False, "stop_on_confirmed": True,
                   "N_PROVE": 2, "N_FIRST": 0, "N_SURVEY": 0},
-        "enumerate": {"max_paths": 30, "views": {"write": 0, "names": 10, "rights": 10, "queries": 5}},
+        "enumerate": {"max_paths": 30, "views": {"write": 10, "names": 10, "rights": 10, "queries": 5}},
         "lab": {"reason_backend": "docker"},
     },
     "precise": {},

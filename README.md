@@ -154,10 +154,11 @@ coldtrace ./target --precise                        # 꼼꼼한 모드로 새 �
 | | `fast` (기본) | `precise` |
 |---|---|---|
 | 목표 | 한 대상에서 가장 심각한 취약점을 빨리 | 전체를 꼼꼼히 |
-| 경로 | 30개, 추가 관점 25개까지 | 200개, 추가 관점 130개까지 |
+| 경로 | 30개, 추가 관점 35개까지 | 200개, 추가 관점 130개까지 |
 | 끝 | 첫 `confirmed`(재검토가 `no`로 답한 것은 제외)에서 멈춤 | 경로를 끝까지 |
 | 경로 미리 거르기(`screen`) | 켬 | 끔 |
-| 되돌리기·추가 경로·마지막 점검 | 끔 | 켬 |
+| 되돌리기·마지막 점검(보지 않은 곳 추가) | 끔 | 켬 |
+| 검사 범위 보고 | 켬 | 켬 |
 | 모델 | GLM 5.3(`reason`), GLM 5.3 flash(창·PoC 등), DeepSeek flash(`summarize`), Claude Sonnet(`review`) | 아래 표 |
 | `reason`의 실험실 | PoC와 같은 Docker 이미지 | 이 컴퓨터의 도구(bwrap) |
 | `dup-checker` 검색 | 이 컴퓨터에 띄우는 SearXNG(Docker) | Claude의 웹 검색 |
