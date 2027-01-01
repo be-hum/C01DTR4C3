@@ -46,6 +46,8 @@ DANGER = {"stack_overwritten": "스택의 버퍼 밖을 덮어쓴 것을 스택 
           "memory_written": "공격자가 정한 메모리에 정한 값을 썼습니다. 중간 단계이며, 이것으로 얻는 결과까지는 보이지 못했습니다.",
           "secret_leaked": "프로그램이 지키던 비밀값을 공격자가 빼냈습니다. 그 값으로 얻는 것까지는 보이지 못했습니다.",
           "not_compared": "공격은 두 번 모두 성공했지만, 정상 사용으로도 같은 것을 얻을 수 있는지 비교하지 못했습니다.",
+          "victim_triggered": "공격은 성공했고 정상 사용 확인도 같은 것을 얻었지만, 피해자가 결함을 일으키는 환경이라 그 확인도 같은 누출을 받은 것입니다. "
+                              "피해자 설정에서 문제의 옵션을 뺀 환경과 사람이 비교해야 합니다.",
           "file_written_outside": "실행 설정에서 열어 주지 않은 폴더에 파일을 썼습니다."}
 
 
@@ -402,8 +404,8 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
     if gate == "gate1":
         head = "# 관문 1: 이 버그를 증명해 볼까요?"
         body = [*sure, *judged, *_known(outs.get("dup_checker"))]
-        choice = ["- `accept`: 무해한 표식만 남기는 PoC를 만들어 격리된 샌드박스에서 실행합니다.",
-                  "- `reject`: 증명하지 않고 기록만 남깁니다."]
+        choice = ["- `accept`(또는 `1`): 무해한 표식만 남기는 PoC를 만들어 격리된 샌드박스에서 실행합니다.",
+                  "- `reject`(또는 `2`): 증명하지 않고 기록만 남깁니다."]
     else:
         head = "# 관문 2: 이 결과를 기억에 남길까요?"
         other = cur.get("other_defect")
@@ -419,14 +421,17 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
                  *_quote(kb.get("why") or "(없음)"), ""]
         known = _known(outs.get("dup_checker")) if other or cur.get("final_grade") == "duplicate" else []
         body = [*proof, *judged, *known, *sure, *saved]
+        advice = rec.get("recommend")
         if other:
             sure[0] = "## 처음 가설에 대해 코드가 확인한 것"
             found = ["## 무엇을 찾았나", "**처음 가설과 다른 버그로 증명했습니다.** 아래 판정은 이 버그에 대한 것입니다.", "",
                      *_quote(other["explanation"]), "", f"- **종류:** {other['cwe']}", f"- **위치:** `{other['defect_site']}`", "",
                      "## 처음 가설", f"증명되지 않았고 `{cur.get('hypothesis_grade')}`로 따로 기록합니다.", "",
                      *_quote(hyp.get("explanation") or hyp.get("summary")), ""]
-        choice = ["- `accept`: 위 교훈을 저장하고 다음 경로로 갑니다.", "- `reject`: 교훈을 버리고 다음 경로로 갑니다.",
+        choice = ["- `accept`(또는 `1`): 위 교훈을 저장하고 다음 경로로 갑니다.", "- `reject`(또는 `2`): 교훈을 버리고 다음 경로로 갑니다.",
                   "- 어느 쪽이든 판정 자체는 바뀌지 않고 기록됩니다."]
+        if advice:
+            choice.insert(0, f"**권장: `{advice['decision']}`** (교훈을 쓴 에이전트의 의견이며, 결정은 직접 하십니다) {_line(advice['reason'], 600)}")
     for g in (cur.get("path") or {}).get("guessed") or []:
         warn.append(f"경로 중 `{g['caller']}` → `{g['callee']}` 호출은 함수 포인터로 추정한 것입니다.")
     caution = ["## 주의해서 볼 점", *(f"- {w}" for w in warn), ""] if warn else []

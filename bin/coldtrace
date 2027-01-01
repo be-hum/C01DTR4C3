@@ -8,9 +8,18 @@
 #   bin/coldtrace                             open the session; continue an unfinished run (asks which when there are
 #                                             several), or wait for you when there is none (type the path of a binary)
 #   bin/coldtrace <claude options or prompt>  the same, with your own arguments for claude
+#   --fast (default) | --precise              how a new analysis works (vh/config.py MODES); an old one keeps its own
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
 front="$ROOT/infra/front.py"
+args=()
+for a in "$@"; do
+  case "$a" in
+    --fast|--precise) export COLDTRACE_MODE="${a#--}" ;;
+    *) args+=("$a") ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
 case "${1:-}" in
   setup|doctor|status|list|report|help|-h|--help) exec python3 "$front" "$@" ;;
   -V|--version) [ $# -eq 1 ] && exec python3 "$front" --version ;;
@@ -50,10 +59,13 @@ if [ ! -x .venv/bin/vh ]; then
 fi
 export COLDTRACE_ROUTER_PORT="${COLDTRACE_ROUTER_PORT:-8788}"
 "$ROOT/.venv/bin/python" infra/model_router.py --ensure
+wanted="${COLDTRACE_MODE:-}"
 export COLDTRACE_MCP_TOKEN="$("$ROOT/.venv/bin/python" -c 'from pathlib import Path; from vh.graph.state import Layout; from vh.ghidra.manage import ensure_token; print(ensure_token(Layout(Path("."))))')"
 export PATH="$ROOT/.venv/bin:$PATH"
 if [ "$mode" = "run" ]; then
   how="$(python3 "$front" _before_run "$target" "${vh_args[@]}")" || exit 1
+  # a new analysis only: not when an unfinished one goes on
+  [ "$how" = "resume" ] || "$ROOT/.venv/bin/python" infra/version_check.py "$target" || exit 1
   case "$how" in
     switch) vh run "$target" "${vh_args[@]}" --force-switch >&2 ;;
     new) vh run "$target" "${vh_args[@]}" >&2 ;;
@@ -65,6 +77,9 @@ fi
 # without Ghidra for the whole session. Serving the previous run's project is enough: when a new run is made inside the
 # session, the service restarts on the same port with the same token, and it keeps no session state (stateless HTTP).
 # `vh next` only runs pending code nodes and stops at the next agent or gate, exactly as it would inside the session.
+# the session's models are those of the analysis it goes on with; checked before anything is asked of a model
+COLDTRACE_MODE="$(python3 "$front" _mode "$wanted")" || exit 1
+export COLDTRACE_MODE
 loop="Run the Orchestrator loop from your project instructions until it says stop. Run each vh command on its own."
 if [ -s runs/ACTIVE ]; then
   next="$(python3 "$front" _next)" || { python3 "$front" _failed "$next"; exit 1; }
@@ -86,5 +101,7 @@ if [ $# -eq 0 ] && [ -n "$loop" ]; then set -- "$loop"; fi
 # Only what this work needs reaches the context: no user-level hooks, plugins or instructions, no other MCP servers.
 # The window itself looks like the user's own (infra/session_settings.py).
 settings="$("$ROOT/.venv/bin/python" infra/session_settings.py)"
+model="$("$ROOT/.venv/bin/python" infra/session_settings.py model)"
+agents="$("$ROOT/.venv/bin/python" infra/session_settings.py agents)"
 exec claude --setting-sources project,local --strict-mcp-config --mcp-config "$ROOT/.mcp.json" \
-  --settings "$settings" --model "${COLDTRACE_ORCHESTRATOR_MODEL:-claude-opus-5-6}" "$@"
+  --settings "$settings" --model "$model" --agents "$agents" "$@"

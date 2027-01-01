@@ -16,6 +16,7 @@ from vh.nodes.mark import load_rules
 
 REASONS = {
     "error": "a path was queued but the agents gave up on it (invalid output)",
+    "stopped": "a path was queued, but the run ended before it got there (graph.stop_on_confirmed)",
     "cut": "a path exists but fell below enumerate.max_paths",
     "limits": "input can reach it, but only on a path longer than enumerate.max_depth",
     "far_input": "shares a caller with an input, but more than enumerate.up_depth calls above that input",
@@ -65,6 +66,7 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
     done = [p for p in queue if verdict.get(p["path_id"], "error") != "error"]
     examined = {_site(p["sink"]) for p in done}
     queued = {_site(p["sink"]) for p in queue}
+    gave_up = {_site(p["sink"]) for p in queue if verdict.get(p["path_id"]) == "error"}
 
     unlimited = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "only_sink": "",
                                                  "views": {}}}
@@ -84,7 +86,7 @@ def measure(program: dict[str, Any], marks: dict[str, Any], queue: list[dict[str
 
     def why(s: dict[str, Any]) -> str:
         if s["site"] in queued:
-            return "error"
+            return "error" if s["site"] in gave_up or not cfg["graph"].get("stop_on_confirmed") else "stopped"
         if s["site"] in has_path:
             return "cut"
         if s["fn"] in reachable:

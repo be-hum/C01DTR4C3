@@ -60,8 +60,11 @@ flowchart TD
 
 ### LLM 에이전트
 
+아래 모델은 `precise` 기준입니다. `fast`의 모델은 [모드](#모드)에 있습니다.
+
 | 에이전트 | 하는 일 | 모델 |
 |---|---|---|
+| `screen` | `graph.screen`을 켰을 때만. 경로를 먼저 읽고 지금 볼지 큐 끝으로 미룰지 이유와 함께 답함 | GLM 5.3 flash |
 | `summarize` | 경로에 있는 함수를 사실만 요약 | DeepSeek v4.1 flash |
 | `reason` | 조사와 가설, 재현 스크립트 | Claude Sonnet 5.6 |
 | `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
@@ -141,7 +144,26 @@ coldtrace status uftpd                              # 분석·서비스 상태 �
 coldtrace list                                      # 대상별 분석 목록 (list uftpd로 필터)
 coldtrace report uftpd                              # 대상 이름으로 결과 보기 (번호도 가능)
 coldtrace report uftpd --path p0001                 # 특정 경로의 상세 자료(review.md) 바로 보기
+coldtrace ./target --precise                        # 꼼꼼한 모드로 새 분석
 ```
+
+### 모드
+
+같은 단계와 검증(주장 대조, 재현, 샌드박스 증명, 정상 사용 비교, 재검토, 사람 관문 2개)을 설정만 달리해 씁니다. 모드는 분석을 만들 때 정해지고, 이어갈 때는 그 분석의 모드를 씁니다.
+
+| | `fast` (기본) | `precise` |
+|---|---|---|
+| 목표 | 한 대상에서 가장 심각한 취약점을 빨리 | 전체를 꼼꼼히 |
+| 경로 | 30개, 추가 관점 35개까지 | 200개, 추가 관점 130개까지 |
+| 끝 | 첫 `confirmed`(재검토가 `no`로 답한 것은 제외)에서 멈춤 | 경로를 끝까지 |
+| 경로 미리 거르기(`screen`) | 켬 | 끔 |
+| 되돌리기·마지막 점검(보지 않은 곳 추가) | 끔 | 켬 |
+| 검사 범위 보고 | 켬 | 켬 |
+| 모델 | GLM 5.3(`reason`), GLM 5.3 flash(창·PoC 등), DeepSeek flash(`summarize`), Claude Sonnet(`review`) | 아래 표 |
+| `reason`의 실험실 | PoC와 같은 Docker 이미지 | 이 컴퓨터의 도구(bwrap) |
+| `dup-checker` 검색 | 이 컴퓨터에 띄우는 SearXNG(Docker) | Claude의 웹 검색 |
+
+두 모드 모두 OpenCode API 키가 필요합니다. `precise`는 Claude 로그인도 필요하고, `fast`는 로그인이 없으면 재검토를 건너뜁니다. `coldtrace.toml`에 적은 값은 두 모드에 모두 적용되므로, 모드가 정하는 값(`graph.screen`, `enumerate.max_paths` 등)은 비워 두는 편이 좋습니다.
 
 제품 이름과 버전은 선택이며, 이미 공개된 취약점인지 찾을 때 씁니다. 주지 않으면 LLM이 바이너리 안에서 찾은 이름을 쓰고, 그 이름이 실제로 들어 있는지는 코드가 확인합니다. 첫 실행 뒤에는 창을 먼저 열고 바이너리의 절대 경로를 말해도 됩니다. 공백이나 한글이 든 경로는 터미널에서 `coldtrace <경로>`로 시작하세요.
 
@@ -153,8 +175,8 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 
 | 입력 | 관문 1: 증명해 볼까요? | 관문 2: 기억에 남길까요? |
 |---|---|---|
-| `accept` 또는 `승인` | PoC를 만들어 샌드박스에서 실행 | 교훈을 다음 분석에 사용 |
-| `reject 이유` 또는 `거절 이유` (이유는 선택) | 증명하지 않고 기록만 남김 | 교훈을 저장하지 않음 |
+| `1`, `accept` 또는 `승인` | PoC를 만들어 샌드박스에서 실행 | 교훈을 다음 분석에 사용 |
+| `2 이유`, `reject 이유` 또는 `거절 이유` (이유는 선택) | 증명하지 않고 기록만 남김 | 교훈을 저장하지 않음 |
 
 여러 후보가 기다리면 경로를 함께 적습니다. `accept p0003`, `reject p0004 이유`, `accept p0003 p0005`처럼 쓰거나 한 줄에 하나씩 씁니다. 기다리는 목록은 `coldtrace status`, 후보의 설명은 `coldtrace report --path p0003`으로 봅니다.
 
@@ -187,6 +209,11 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `dup.search` | `"names"` | 웹 검색 범위. `"off"`는 검색 안 함, `"open"`은 검색어 제한 없음 |
 | `dup.osv` | `true` | 제품 이름과 버전으로 osv.dev의 공개 취약점을 조회해 중복 검사에 줄지. `dup.search = "off"`면 하지 않음 |
 | `lab.fetch` | `true` | LLM의 실험실이 요청한 패키지를 밖에서 받아 올지 |
+| `dup.upstream`, `upstream_product`, `upstream_url`, `upstream_tag` | 비움 | 제품 소스의 로컬 bare 저장소를 주면, 분석한 릴리스 뒤의 커밋을 중복 검사에 함께 주고 새 분석 때 최신 릴리스인지 알려 줌 |
+| `graph.stop_on_confirmed` | `false` (`fast`는 `true`) | 첫 증명에서 멈춤 |
+| `graph.victim_unsure` | `true` | 피해자가 스스로 결함을 일으키는 환경에서 정상 사용 확인이 같은 것을 얻어도 탈락시키지 않고 `danger_possible`로 사람에게 넘김 |
+| `lab.reason_backend` | `"bwrap"` (`fast`는 `"docker"`) | `reason`이 대상을 시험하는 곳 |
+| `agents.<이름>.model` | 에이전트 파일의 모델 | 에이전트별 모델(`effort`, `maxTurns`, `tools`도 같음) |
 | `graph.N_PROVE` | 3 | 가설 하나에 PoC를 시도하는 횟수 |
 | `graph.steer` | `true` | Orchestrator가 판단할지. `false`면 코드 규칙만으로 진행 |
 | `graph.stages` | `true` | 탈락한 가설, PoC, 기록까지 단계마다 판단할지. `false`면 통과한 가설과 "문제없음"만 판단하고 재시도는 횟수로 정함 |
@@ -204,6 +231,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 | `lab.normal_calls` | 15 | `normal-use`가 실험실을 쓸 수 있는 횟수 |
 | `graph.normal_use` | `true` | 가져온 값으로 증명할 때 정상 사용과 비교할지 |
+| `graph.screen` | `false` | 값싼 모델이 경로를 먼저 읽고 덜 중요한 것을 큐 끝으로 미룰지. 버리지 않으므로, 큐를 끝까지 돌면 비용이 늘고 도중에 멈출 때만 아낌 |
 | `graph.review` | `true` | 확정된 증명을 다른 모델이 검토할지 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다. 에이전트마다 쓴 모델은 분석을 시작할 때 `runs/<id>/config.json`의 `models`에 남습니다.

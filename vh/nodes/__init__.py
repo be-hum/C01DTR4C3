@@ -50,7 +50,7 @@ IMPLEMENTED = ("classify", "ingest", "mark", "enumerate", "coverage", "check", "
 REGISTRY: dict[str, CodeNode] = {n: _lazy(n) if n in IMPLEMENTED else _not_implemented(n) for n in CODE_NODES}
 
 
-MCP_AGENTS = ("summarize", "reason", "review")  # agents that use the Ghidra MCP server (SPEC 6.4)
+MCP_AGENTS = ("screen", "summarize", "reason", "review")  # agents that use the Ghidra MCP server (SPEC 6.4)
 
 
 def prepare_agent(layout: Layout, state: dict[str, Any], cfg: dict[str, Any], node: str) -> None:

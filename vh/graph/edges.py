@@ -18,7 +18,7 @@ Guard = Callable[[State, Body, dict], bool]
 NODE_KIND: dict[str, str] = {
     "classify": "code", "ingest": "code", "mark": "code", "enumerate": "code", "coverage": "code", "survey": "main",
     "order": "main",
-    "summarize": "llm", "reason": "llm",
+    "screen": "llm", "summarize": "llm", "reason": "llm",
     "check": "code", "emulate": "code", "steer": "main", "handoff": "code",
     "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm", "normal_use": "llm",
     "prove": "code", "review": "llm", "recorder": "llm", "gate2": "gate",
@@ -178,7 +178,7 @@ def _waiting(s: State) -> bool:
 
 def _surveys(s: State, b: Body, c: dict) -> bool:
     """Once per run, when places were left out; never in a run that was told to look at one call only."""
-    return (_stages(c) and not s.get("surveyed") and not c.get("enumerate", {}).get("only_sink")
+    return (_stages(c) and c["graph"].get("N_SURVEY", 0) > 0 and not s.get("surveyed") and not c.get("enumerate", {}).get("only_sink")
             and bool((b.get("sinks") or {}).get("missed") or s.get("unopened")))
 
 
@@ -186,6 +186,13 @@ def _orders(s: State, b: Body, c: dict) -> bool:
     """Once per run, when the queue has just been made: only that output of enumerate carries `queue`."""
     return (_stages(c) and c["graph"].get("N_FIRST", 0) > 0 and not c.get("enumerate", {}).get("only_sink")
             and len(b.get("queue") or []) > 1)
+
+
+def _screens(s: State, b: Body, c: dict) -> bool:
+    """A cheap model reads the next path first (SPEC 11.15). Not a path a model already asked for, and each path only once."""
+    nxt = b.get("next")
+    return (c["graph"].get("screen") is True and nxt is not None and not nxt.get("focus") and not nxt.get("screened")
+            and not c.get("enumerate", {}).get("only_sink"))
 
 
 # ---- the table ---------------------------------------------------------------------------------------------------
@@ -199,10 +206,20 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
      (("finish", "ask_user"),), "target executable ambiguous"),
     ("E04", "ingest", "mark", _always, (), "ingested"),
     ("E05", "mark", "enumerate", _always, (), "marked"),
-    ("E06", "enumerate", "summarize", lambda s, b, c: b.get("next") is not None and bool(b.get("missing")) and not _orders(s, b, c),
+    ("E06", "enumerate", "summarize", lambda s, b, c: b.get("next") is not None and bool(b.get("missing")) and not _orders(s, b, c)
+     and not _screens(s, b, c),
      (("pop_path",),), "next path has unsummarized functions"),
-    ("E07", "enumerate", "reason", lambda s, b, c: b.get("next") is not None and b.get("missing") == [] and not _orders(s, b, c),
+    ("E07", "enumerate", "reason", lambda s, b, c: b.get("next") is not None and b.get("missing") == [] and not _orders(s, b, c)
+     and not _screens(s, b, c),
      (("pop_path",),), "next path fully summarized"),
+    ("E96", "enumerate", "screen", lambda s, b, c: _screens(s, b, c) and not _orders(s, b, c), (("pop_path",),),
+     "a cheap model reads the next path first"),
+    # "later" puts the path at the end of the queue. It is not dropped: it gets the full hypothesis stage when its turn comes.
+    ("E97", "screen", "summarize", lambda s, b, c: b.get("look") == "now" and bool(s["current"]["missing_summaries"]), (),
+     "worth the hypothesis stage now"),
+    ("E98", "screen", "reason", lambda s, b, c: b.get("look") == "now" and not s["current"]["missing_summaries"], (),
+     "worth the hypothesis stage now"),
+    ("E99", "screen", "enumerate", lambda s, b, c: b.get("look") == "later", (("postpone",),), "put off to the end of the queue"),
     ("E86", "enumerate", "order", _orders, (("take_queue",),), "queue made, the Orchestrator looks at what comes first"),
     ("E87", "order", "enumerate", _always, (("order",),), "order of the queue settled"),
     # E08 is kept for runs created before `coverage` existed: their frozen config has no graph.coverage (vh replay)
@@ -368,6 +385,10 @@ _ROWS += [
     ("E33j", "recorder", "gate2", lambda s, b, c: b.get("commit_failed") is True and _STANDS["recorder"](s), (),
      "the new notes stayed invalid: the earlier ones stand"),
 ]
+
+
+_ROWS.append(("E33w", "screen", "summarize", lambda s, b, c: b.get("commit_failed") is True and bool(s["current"]["missing_summaries"]), (), "no screening"))
+_ROWS.append(("E33v", "screen", "reason", lambda s, b, c: b.get("commit_failed") is True and not s["current"]["missing_summaries"], (), "no screening"))
 
 
 # Without a comparison the proof still runs, but cannot be `confirmed` (prove.judge).

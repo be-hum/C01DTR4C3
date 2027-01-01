@@ -37,12 +37,14 @@
       "mcp__lab__set_scene",
       "mcp__lab__try_poc",
       "WebSearch",
-      "WebFetch"
+      "WebFetch",
+      "mcp__search__web_search"
     ]
   },
   "enabledMcpjsonServers": [
     "ghidra",
-    "lab"
+    "lab",
+    "search"
   ],
   "hooks": {
     "PreToolUse": [
@@ -59,7 +61,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "WebSearch|WebFetch",
+        "matcher": "WebSearch|WebFetch|mcp__search__web_search",
         "hooks": [
           {
             "type": "command",

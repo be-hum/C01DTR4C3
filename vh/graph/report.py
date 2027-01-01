@@ -202,6 +202,8 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
                 f" 안전하다고 증명되어 미리 뺀 {sinks.get('proved_safe', '?')}개는 여기에 들어 있지 않습니다."]
         out += [f"- {VIEWS.get(name, name)} {v['total']}곳 중 {v['examined']}곳을 검사했습니다."
                 for name, v in (cov.get("views") or {}).items()]
+        if n := sinks.get("missed", {}).get("stopped"):
+            out.append(f"- 첫 증명에서 멈춰, 큐에 있던 위험한 호출 {n}개는 보지 않았습니다.")
         if not cov.get("complete"):
             out.append(f"- 보지 못한 곳과 이유: `{layout.rel(layout.run_dir(rid) / 'coverage.json')}`")
     return "\n".join(out)

@@ -2,7 +2,8 @@
 name: recorder
 description: ColdTrace recorder node. Call only when `vh next` names this agent, with the in.json path it gives.
 tools: Read, Write
-model: deepseek-v4.1-flash
+model: glm-5.3-flash
+effort: medium
 maxTurns: 15
 omitClaudeMd: true
 hooks:
@@ -33,6 +34,10 @@ Write ONE file at in.json `out`, with `body` and `note`:
 
 - `body.explanation` (please always add it, next to `record`): 2 to 4 plain sentences in Korean for the human who decides
   whether `why` is kept: what it says and when it would help. Nothing that `why` does not say.
+- `body.recommend` (please always add it): `{"decision": "accept" or "reject", "reason": "..."}`, your advice to that human
+  about keeping `why`, with the reason in 1 or 2 plain Korean sentences. `accept`: every claim in `why` is established by this
+  path's results, and it would help on a later path. `reject`: it rests on something not tested or only assumed, it could make a
+  later run give up on a defect that was not refuted, or it only tells of a slip in this path's own scripts. The human decides.
 - `task.defect`, if there: the proof went through this defect, not through the hypothesis. `record`, `why` and `explanation`
   are about this one.
 - `vendor`, `platform`, `cwe`, `sink`, `outcome`: copy `task.kb_key` unchanged.

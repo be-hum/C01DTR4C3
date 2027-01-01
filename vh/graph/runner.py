@@ -134,7 +134,8 @@ def create_run(layout: Layout, cfg: dict[str, Any], binary: Path, meta: Mapping[
               "target_hint": meta.get("target"), "launch": meta.get("launch")}
     init = new_state(run_id, target, cfg["_sha256"])
     layout.run_dir(run_id).mkdir(parents=True)
-    write_json(layout.run_dir(run_id) / "config.json", {**cfg, "models": agent_models(layout)})
+    changed = {k: v["model"] for k, v in cfg.get("agents", {}).items() if "model" in v}
+    write_json(layout.run_dir(run_id) / "config.json", {**cfg, "models": {**agent_models(layout), **changed}})
     write_json(layout.run_dir(run_id) / "state.initial.json", init)
     with transaction(layout, run_id, cfg["state"]["lock_timeout_s"], create=init) as t:
         t.state, _, _ = step(t.state, "START", {}, cfg, at=utc_now())

@@ -2,7 +2,8 @@
 name: poc-writer
 description: ColdTrace poc_writer node. Call only when `vh next` names this agent, with the in.json path it gives.
 tools: Read, Write, mcp__lab__set_scene, mcp__lab__try_poc, mcp__lab__sh, mcp__lab__request
-model: deepseek-v4.1-flash
+model: glm-5.3-flash
+effort: medium
 maxTurns: 50
 omitClaudeMd: true
 hooks:
@@ -83,6 +84,9 @@ The scene:
 - `goal` needs a target that refuses the value to others. A name is not a secret: if anyone who knows the key, the user or the
   path may read the value, use `mem_read` or the next end instead of hiding the name. After you hand in, an agent that knows
   your whole environment except the values, but not the finding, tries the normal functions. What it gets proves nothing.
+- The attacker never gets the target's whole command line. Who can add options to a program reads and writes with its normal
+  options, so such a scene proves nothing. The command is fixed in `launch` (or the victim's configuration); the attacker
+  has one input that a real service takes from others (a name, a URL, a file, an answer from a server).
 - `guarded`: files or folders the attacker must not be able to change, for `change`. Say in `protected` why they cannot.
 - `local`: for an attacker who has an ordinary account on the target's system. See below.
 - `victim`: someone else's normal use, before the attack. It ends with exit 0, or prints `READY` and stays connected.

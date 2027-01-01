@@ -24,10 +24,10 @@ REGS_CHARS = 3000
 def run(layout: Layout, s: dict[str, Any], n: int, runner: Any = None) -> dict[str, Any]:
     """`n`: number of this try within the attempt. `runner` is for tests."""
     p = s["pending"]
-    errs, _ = _validate(layout, s, p["agent"], p)
+    cfg = run_config(layout, s["run_id"])
+    errs, _ = _validate(layout, s, p["agent"], p, cfg)
     if errs:
         return {"errors": errs, "hint": "vh commit would refuse this file; fix it and try again (this did not use up a call)"}
-    cfg = run_config(layout, s["run_id"])
     d = layout.abs(p["dir"]) / f"try{n}"
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
     if p["agent"] == "normal_use":

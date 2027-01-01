@@ -225,6 +225,15 @@ def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[st
     return [{"path_id": p.pop("path_id"), **p} for p in out]
 
 
+def stopped(queue: list, results: list, cfg: dict) -> list:
+    """The queue as the run goes on with it: empty after a proof, if the run stops at the first one. A proof the review
+    answered `no` to (it does not show the claimed result) stops nothing."""
+    if cfg["graph"].get("stop_on_confirmed") and any(
+            r["verdict"] == "confirmed" and (r.get("review") or {}).get("holds") != "no" for r in results):
+        return []
+    return queue
+
+
 def run(ctx: Any) -> dict[str, Any]:
     st = ctx.state
     body: dict[str, Any] = {}
@@ -236,6 +245,8 @@ def run(ctx: Any) -> dict[str, Any]:
         body["queue"] = queue
     else:
         queue = st["path_queue"]
+    if queue and not stopped(queue, st["results"], ctx.cfg):
+        queue = body["queue"] = []
     nxt = queue[0] if queue else None
     body["next"] = nxt
     body["missing"] = [] if nxt is None else [f for f in nxt["fns"] if not store.has_summary(ctx.layout, f["fn_hash"])]

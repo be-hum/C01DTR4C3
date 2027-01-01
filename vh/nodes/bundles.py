@@ -178,6 +178,29 @@ def _repos(layout: Layout, state: dict[str, Any], product: str) -> list[str]:
                               if m[2].removesuffix(".git").lower() == product.lower()))[:3]
 
 
+def upstream_history(layout: Layout, dup: dict[str, Any], target: dict[str, Any], out: Path) -> dict[str, Any] | None:
+    """Commits the product made after the analysed release, from a local copy (nothing leaves): a defect fixed there is
+    known even when no advisory names it. Their pages count as returned by a search."""
+    repo, product = str(dup.get("upstream") or ""), str(target.get("product") or "").lower()
+    version = str(target.get("version") or "")
+    if not repo or product != str(dup.get("upstream_product") or "").lower() or not VERSION.fullmatch(version):
+        return None
+    tag = str(dup.get("upstream_tag") or "").format(version=version, under=version.replace(".", "_"))
+    r = subprocess.run(["git", "--git-dir", str(layout.root / repo), "log", "--format=%h%x09%cs%x09%s", "-n", "800",
+                        f"{tag}..HEAD", "--"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        return None
+    base = str(dup.get("upstream_url") or "").rstrip("/")
+    rows = [line.split("\t", 2) for line in r.stdout.splitlines()]
+    # one line a commit: an object per commit made in.json too long to be read in one go
+    commits = [f"{h} {d} {s[:120]}" for h, d, s in rows]
+    if commits:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out.parent / "tool_log.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"tool": "upstream", "live": True, "count": len(commits), "urls": [f"{base}/commit/{h}" for h, _, _ in rows]}) + "\n")
+    return {"since": tag, "commit_url": f"{base}/commit/", "commits": commits}
+
+
 def published(layout: Layout, state: dict[str, Any], target: dict[str, Any], out: Path) -> dict[str, Any]:
     """Published vulnerabilities of the product (SPEC 13.4). Its pages count as returned by a search: they go to the log."""
     from vh.hooks_policy import Deny, _outbound
@@ -244,12 +267,16 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
 def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any], out: Path) -> dict[str, Any]:
     cur = state.get("current") or {}
     t = state["target"]
+    if node == "screen":
+        question = QUESTION.get(cur["path"].get("view"))
+        return {"path": cur["path"], **({"question": question} if question else {}), "found_in_this_run": found_here(layout, state)}
     if node == "summarize":
         return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
     if node == "reason":
         question = QUESTION.get(cur["path"].get("view"))
         prev = latest_out(layout, state["run_id"], cur["path_id"], "reason") if cur.get("only") else None
-        return {"path": cur["path"], **({"question": question} if question else {}),
+        # not why it was put off: reason judges the code itself
+        return {"path": {k: v for k, v in cur["path"].items() if k != "screened"}, **({"question": question} if question else {}),
                 "related_records": select.related(layout, state),
                 "found_in_this_run": found_here(layout, state),
                 **({"only": cur["only"], "previous": layout.rel(prev)} if prev else {})}
@@ -265,6 +292,8 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
                 **({"defect": cur["other_defect"]} if cur.get("other_defect") else {})}
         if mode != "off" and cfg.get("dup", {}).get("osv", True):
             task["published"] = published(layout, state, target, out)
+        if mode != "off" and (seen := upstream_history(layout, cfg.get("dup", {}), target, out)):
+            task["upstream"] = seen
         if mode != "open":
             return task
         return {**task, "functions": path.get("names", []), "sink": select.sink_name(path.get("sink")),

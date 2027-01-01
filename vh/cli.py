@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,10 @@ def _run_id(layout: Layout, given: str | None) -> str:
 
 
 def cmd_run(layout: Layout, a: argparse.Namespace) -> dict:
-    cfg = config.load(layout.root)
+    try:
+        cfg = config.load(layout.root, a.mode or os.environ.get("COLDTRACE_MODE") or config.DEFAULT_MODE)
+    except ValueError as exc:
+        raise runner.Refused(str(exc)) from exc
     meta = {"vendor": a.vendor, "platform": a.platform, "product": a.product, "version": a.version,
             "target": a.target, "launch": a.launch}
     return runner.create_run(layout, cfg, Path(a.binary), meta, force_switch=a.force_switch)
@@ -95,6 +99,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--target", help="executable inside a firmware image (resolves ambiguity)")
     r.add_argument("--launch", help="fixed launch.json, overrides poc_writer's launch (fixtures)")
     r.add_argument("--force-switch", action="store_true")
+    r.add_argument("--mode", help=f"{' or '.join(config.MODES)} (default: COLDTRACE_MODE, else {config.DEFAULT_MODE})")
 
     for name in ("next", "status", "replay"):
         sp = sub.add_parser(name)
