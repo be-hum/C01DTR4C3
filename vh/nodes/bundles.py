@@ -221,6 +221,14 @@ def _reproduced(layout: Layout, state: dict[str, Any]) -> bool:
     return bool(p) and (read_json(p)["body"].get("repro") or {}).get("reproduced") is True
 
 
+def _what_ran(summ: dict[str, Any]) -> dict[str, Any]:
+    """For the reviewer: what code saw. Without empty fields, and without the `reach` lines, which are the PoC writer's argument."""
+    normal = summ.get("normal_use") or {}
+    return {"runs": [{k: v for k, v in r.items() if k != "nonce" and v not in (None, [], "")} for r in summ.get("runs") or []],
+            "warnings": [w for w in summ.get("warnings") or [] if not w.startswith("reach:")],
+            **({"normal_use": {k: normal[k] for k in ("result", "tried") if k in normal}} if normal else {})}
+
+
 def _finding(ho: dict[str, Any]) -> dict[str, Any]:
     """What poc_writer has to trigger, from the handoff: all of it in in.json, so nothing has to be looked up first."""
     rep = ho.get("repro")
@@ -296,7 +304,7 @@ def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any],
                 "environment": {k: v for k, v in env.items() if k not in ("built", "story", "why")},
                 "victim_sent": scene.victim_sent(layout, state["run_id"], pid),
                 "poc": {k: poc[k]["code"] for k in ("trigger", "benign")},
-                "proof": {k: v for k, v in (proof.get("summary") or {}).items() if k != "sandbox"}}
+                "proof": _what_ran(proof.get("summary") or {})}
     if node == "recorder":
         return records.recorder_task(layout, state)
     raise ValueError(node)

@@ -271,7 +271,7 @@ def test_a_confirmed_proof_is_reviewed_without_the_reasoning(start, failed):
     assert "ARGUED" not in str(r.input)  # vh reproduced it: the script speaks for the claim
     r.answer(POC)
     assert r.at["agent"] == "review" and r.input["task"]["claim"]["summary"] == "first"
-    assert "ARGUED" not in str(r.input) and r.input["feedback"] is None and r.input["prior_notes"] == []
+    assert "ARGUED" not in str(r.input) and "nonce" not in str(r.input["task"]["proof"]) and r.input["feedback"] is None and r.input["prior_notes"] == []
     if failed:
         for _ in range(3):
             r.answer({"holds": "?"})
