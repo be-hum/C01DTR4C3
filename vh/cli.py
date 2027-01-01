@@ -96,7 +96,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--launch", help="fixed launch.json, overrides poc_writer's launch (fixtures)")
     r.add_argument("--force-switch", action="store_true")
 
-    for name in ("next", "status", "replay"):
+    for name in ("next", "status", "replay", "retry"):
         sp = sub.add_parser(name)
         sp.add_argument("--run")
         if name == "next":
@@ -131,6 +131,7 @@ HANDLERS = {
     "commit": lambda L, a: runner.commit(L, _run_id(L, a.run), a.node),
     "status": lambda L, a: runner.status(L, _run_id(L, a.run)),
     "replay": lambda L, a: runner.replay(L, _run_id(L, a.run)),
+    "retry": lambda L, a: runner.retry(L, _run_id(L, a.run)),
     "gate": cmd_gate,
     "ghidra": cmd_ghidra,
     "eval": cmd_eval,

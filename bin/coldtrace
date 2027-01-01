@@ -4,6 +4,7 @@
 #
 #   bin/coldtrace setup | doctor | status | list | report | help   see infra/front.py
 #   bin/coldtrace <binary> [vh run options]   register the binary, open the session and start working
+#   bin/coldtrace retry                           queue the paths of the current run that ended in an error again
 #   bin/coldtrace resume [target|number]      switch to an unfinished run by target name or number and open the session
 #   bin/coldtrace                             open the session; continue an unfinished run (asks which when there are
 #                                             several), or wait for you when there is none (type the path of a binary)
@@ -14,6 +15,7 @@ front="$ROOT/infra/front.py"
 case "${1:-}" in
   setup|doctor|status|list|report|help|-h|--help) exec python3 "$front" "$@" ;;
   -V|--version) [ $# -eq 1 ] && exec python3 "$front" --version ;;
+  retry) cd "$ROOT" && exec .venv/bin/vh retry "${@:2}" ;;
   resume)
     for a in "$@"; do
       case "$a" in -h|--help) exec python3 "$front" _parse "$@" ;; esac

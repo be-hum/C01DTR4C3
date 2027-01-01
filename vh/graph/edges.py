@@ -34,6 +34,8 @@ AGENT_NAME = {n: n.replace("_", "-") for n in LLM_NODES}  # .claude/agents/<name
 SUPPORTED_FORMATS = ("elf", "pe")
 PROVED = ("confirmed", "danger_possible")  # good enough to stop at: a dangerous action shown, or shown to be possible
 PROVE_RETRY = ("failed", "crash_only", "launch_error")
+# code nodes that work on one path: one that fails again and again ends that path, not the run (runner.next_)
+PATH_CODE_NODES = ("check", "emulate", "handoff", "prove")
 
 
 class GraphError(RuntimeError):
@@ -375,9 +377,21 @@ _ROWS.append(("E33z", "normal_use", "prove", lambda s, b, c: b.get("commit_faile
 _ROWS.append(("E33y", "review", "steer", lambda s, b, c: b.get("commit_failed") is True and _stages(c), (), "no review"))
 _ROWS.append(("E33x", "review", "recorder", lambda s, b, c: b.get("commit_failed") is True and not _stages(c), (), "no review"))
 
+# E33k~m: a code node of one path raised for the second time. As above, what was there before still stands.
+for _node in PATH_CODE_NODES:
+    _earlier = _node in ("check", "emulate")  # a version kept from before a question goes on to the handoff
+    _ROWS += [
+        (f"E33k-{_node}", _node, "handoff", lambda s, b, c, e=_earlier: b.get("commit_failed") is True and e and bool(_kept(s)),
+         (("restore", "error"),), "this step kept failing: the earlier version goes on"),
+        (f"E33l-{_node}", _node, "recorder", lambda s, b, c, e=_earlier: b.get("commit_failed") is True and not (e and _kept(s))
+         and _proof(s), (("restore_proof", "error"),), "this step kept failing: the earlier proof stands"),
+        (f"E33m-{_node}", _node, "enumerate", lambda s, b, c, e=_earlier: b.get("commit_failed") is True and not (e and _kept(s))
+         and not _proof(s), (("record", "error"),), "this step kept failing, the run goes on with the next path"),
+    ]
+
 
 def _not_failed(g: Guard) -> Guard:
-    """Every non-E33 row leaving an LLM node implicitly requires commit_failed to be false (SPEC 7.2)."""
+    """Every non-E33 row leaving an LLM node or a path's code node implicitly requires commit_failed to be false (SPEC 7.2)."""
     def guarded(s: State, b: Body, c: dict) -> bool:
         return b.get("commit_failed") is not True and g(s, b, c)
     return guarded
@@ -386,7 +400,7 @@ def _not_failed(g: Guard) -> Guard:
 def _build() -> tuple[Edge, ...]:
     edges = []
     for id_, src, dst, guard, effects, why in _ROWS:
-        if src in LLM_NODES and not id_.startswith("E33"):
+        if src in LLM_NODES + PATH_CODE_NODES and not id_.startswith("E33"):
             guard = _not_failed(guard)
         edges.append(Edge(id_, src, dst, guard, effects, why))
     ids = [e.id for e in edges]

@@ -436,7 +436,7 @@ def facts(layout: Layout, state: dict[str, Any], node: str, body: dict[str, Any]
 def follow_ups(layout: Layout, state: dict[str, Any], body: dict[str, Any]) -> list[dict[str, Any]]:
     """Queue entries for the places it named. A path that waits in the queue and ends there is taken instead of a new one."""
     cur, program, queue = state["current"], _program(layout, state), state.get("path_queue") or []
-    top = _top(state)
+    top = highest_path(state)
     calls = {e["site"]: e["callee_name"] for e in program["callgraph"]}
     out = []
     for f in body.get("follow_up") or []:
@@ -462,7 +462,7 @@ def _set_aside(state: dict[str, Any]) -> list[dict[str, Any]]:
     return [w["current"]["path"] for w in state.get("waiting") or []]
 
 
-def _top(state: dict[str, Any]) -> int:
+def highest_path(state: dict[str, Any]) -> int:
     """The highest path number used so far."""
     return max((int(p["path_id"][1:]) for p in [state.get("current") or {}, *(state.get("path_queue") or []), *_set_aside(state), *state["results"]]
                 if p.get("path_id")), default=0)
@@ -472,7 +472,7 @@ def survey_paths(layout: Layout, state: dict[str, Any], body: dict[str, Any], cf
     """Queue entries for places that were left out: the path code finds without its limits, or else the function alone."""
     if not body.get("follow_up"):
         return []
-    program, top, out = _program(layout, state), _top(state), []
+    program, top, out = _program(layout, state), highest_path(state), []
     wide = {**cfg, "enumerate": {**cfg["enumerate"], "max_paths": 10 ** 9, "max_depth": WIDE_DEPTH, "up_depth": WIDE_DEPTH}}
     marks = read_json(layout.run_dir(state["run_id"]) / "marks.json")
     named = {u["site"]: u["from_path"] for u in state.get("unopened") or []}

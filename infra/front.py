@@ -42,7 +42,7 @@ COMMAND = Path.home() / ".local" / "bin" / "coldtrace"
 SYSTEM = (("bwrap", "bubblewrap"), ("gdb", "gdb"), ("strace", "strace"))
 OPTIONAL = (("gdb-multiarch", "gdb-multiarch", "다른 아키텍처 조사"), ("qemu-arm", "qemu-user", "다른 아키텍처 조사"),
             ("binwalk", "binwalk", "펌웨어 이미지 분석"))
-COMMANDS = ("setup", "doctor", "status", "list", "report", "resume", "help")
+COMMANDS = ("setup", "doctor", "status", "list", "report", "resume", "retry", "help")
 VH_VALUE_OPTS = ("--vendor", "--platform", "--product", "--version", "--target", "--launch")
 VH_FLAG_OPTS = ("--force-switch",)
 GATE_WORDS = ("accept", "approve", "reject", "승인", "거절")
@@ -52,6 +52,7 @@ USAGE = """사용법
   coldtrace <바이너리> [옵션]               새 분석 시작 (옵션: --product 이름 --version 버전 등)
   coldtrace                                하던 분석 이어가기 (여러 개면 선택)
   coldtrace resume [대상|번호]              대상 이름이나 번호로 분석 바로 이어가기
+  coldtrace retry                          현재 분석에서 오류로 끝난 경로 다시 넣기
   coldtrace status [대상|번호]              현재 분석과 서비스 상태 한눈에 보기
   coldtrace list [대상]                    대상별 분석 목록 (대상 이름으로 필터 가능)
   coldtrace report [대상|번호] [--path 경로] 결과 보기 (--path로 특정 경로의 상세 자료 바로 보기)

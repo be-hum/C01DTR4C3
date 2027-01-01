@@ -312,6 +312,21 @@ def apply_effect(s: State, src: str, b: Body, eff: tuple[str, ...]) -> list[Task
     return []
 
 
+def requeue(state: State, facts: dict, at: str | None = None) -> State:
+    """Queue the paths that ended in `error` once more, each under a new number so that it starts without the old outputs.
+    Not a transition of the table: a run that had ended goes on, any other stays where it is."""
+    s = copy.deepcopy(state)
+    s["path_queue"] = [*(s.get("path_queue") or []), *copy.deepcopy(facts["follow_up"])]
+    s["results"] = [r for r in s["results"] if r["path_id"] not in facts["was"]]
+    src = s["node"]
+    if src == "END":
+        s.update(node="enumerate", status="running", end_reason=None, pending=None)
+    s["history"].append({"seq": len(s["history"]) + 1, "from": src, "to": s["node"], "edge": "RETRY",
+                         "reason": "paths that ended in an error are queued again", "path_id": None, "body_ref": None,
+                         "at": at, "facts": copy.deepcopy(facts)})
+    return s
+
+
 def step(state: State, src: str, body: Body, cfg: dict, *, body_ref: str | None = None,
          facts: dict | None = None, at: str | None = None) -> tuple[State, Edge, list[Task]]:
     """Finish node `src` with `body`: bump its attempt counter, pick the single edge, apply its effects.
