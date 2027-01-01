@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from vh.lab.box import Box, Machine
-from vh.sandbox import lock, shown
+from vh.sandbox import lock, route, shown
 from vh.sandbox.base import EnvError, TargetSpec
 from vh.sandbox.elf_user import QEMU, ElfUserRunner, Outcome
 
@@ -326,6 +326,8 @@ class DockerRunner(ElfUserRunner):
             j["poc_env"]["SNITCH_TARGET"] = j["argv"][0]
         if sc.get("lock"):
             j["poc_env"]["SNITCH_LOCK_PORT"] = str(lock.PORT)
+        if sc.get("attacker_apart"):
+            j["poc_env"]["SNITCH_APART"] = "1"
         return j
 
     def launch(self, root: Path, ex: Path, job: dict[str, Any], limit: float) -> Outcome:
@@ -349,7 +351,7 @@ class DockerRunner(ElfUserRunner):
                     *_bind(ex / "marker", "/snitch_marker", ro=False), *_bind(HERE / "driver.py", "/snitch/driver.py"),
                     *_bind(HERE / "gdbscript.py", "/snitch/gdbscript.py"), *_bind(ex / "job.json", "/job/job.json"),
                     *_bind(ex / "out", "/job/out"), *_bind(ex / "result", "/job/result", ro=False),
-                    *start, "/snitch/driver.py")
+                    *route.mounts(ex, sc, "others"), *start, "/snitch/driver.py")
                 if built:
                     add_files([{"path": "/target/"}], t)
                 copy_target(root, t)
@@ -415,8 +417,17 @@ class DockerRunner(ElfUserRunner):
 
     def _poc(self, t: str, p: str, ex: Path, job: dict[str, Any]) -> dict[str, Any]:
         """What the host itself saw of the PoC; it replaces anything the target's container says about it."""
-        cli("run", "-d", *common(p, f"container:{t}"), "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
-            *_bind(ex / "poc", "/poc"), *_bind(ex / "out", "/out", ro=False), image(), "/usr/bin/sleep", "infinity")
+        sc = json.loads((ex / "scene.json").read_text()) if (ex / "scene.json").is_file() else {}
+        apart: list[str] = []
+        if sc.get("attacker_apart"):
+            port = lock.PORT if sc.get("lock") else None
+            cli("run", "--rm", "--network", f"container:{t}", *labels(), "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW",
+                "--user", "0:0", "--entrypoint", "/bin/sh", sc["gate"], "-c", route.gate_script(port))
+            apart = ["--user", f"{route.APART_UID}:{route.APART_UID}"]
+            (ex / "out").chmod(0o777)
+        cli("run", "-d", *common(p, f"container:{t}"), *apart, "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
+            *_bind(ex / "poc", "/poc"), *_bind(ex / "out", "/out", ro=False), *route.mounts(ex, sc, "attacker"),
+            image(), "/usr/bin/sleep", "infinity")
         mounts = json.loads(cli("inspect", "-f", "{{json .Mounts}}", p).stdout)
         look = cli("exec", p, "/usr/bin/python3", "-I", "-c",
                    "import os,sys;sys.stdout.write(repr(any(map(os.path.exists,('/snitch_marker','/target','/job')))))")
@@ -447,13 +458,13 @@ class Around:
         self.who: dict[str, str] = {}
         self.sent = ex / "sent"
 
-    def _start(self, who: str, code: Path, env: dict[str, str], *more: str) -> str:
+    def _start(self, who: str, code: Path, env: dict[str, str], *more: str, side: str = "others") -> str:
         name = new_name(who.rstrip("0123456789"))
         self.names.append(name)
         self.who[who] = name
         sets = [x for k in sorted(env) for x in ("--env", f"{k}={env[k]}")]
         cli("run", "-d", *common(name, f"container:{self.t}"), "--read-only", "--tmpfs", "/tmp:exec,mode=1777", "--workdir", "/tmp",
-            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), *more, image(),
+            "--env", "HOME=/tmp", *sets, *_bind(code, "/code.py"), *more, *route.mounts(self.ex, self.sc, side), image(),
             "/usr/bin/python3", "-I", "-u", "/code.py")
         return name
 
@@ -466,9 +477,7 @@ class Around:
                 b, name = p["built"], new_name("peer")
                 self.names.append(name)
                 self.who[f"peer{i}"] = name
-                cli("run", "-d", *in_env(name, f"container:{self.t}", b), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", b["workdir"] or "/",
-                    *[x for k, v in sorted(b["env"].items()) for x in ("--env", f"{k}={v}")],
-                    "--entrypoint", p["command"][0], b["image"], *p["command"][1:])
+                self._run_built(name, b, p["command"], {}, "others")
                 continue
             f = self.ex / f"peer{i}.py"
             f.write_text(p["code"])
@@ -477,10 +486,26 @@ class Around:
             self._start("lock", HERE / "lock.py", self._values())
         return {}
 
+    def _run_built(self, name: str, b: dict[str, Any], command: list[str], env: dict[str, str], side: str) -> None:
+        """A participant on an image of its own."""
+        from vh.sandbox.envimage import PROXY_VARS
+
+        env = {**dict.fromkeys(PROXY_VARS, ""), **env}  # the way out that the build had stays in the image's settings
+        cli("run", "-d", *in_env(name, f"container:{self.t}", b), "--tmpfs", "/tmp:exec,mode=1777", "--workdir", b["workdir"] or "/",
+            *[x for k, v in sorted({"HOME": "/tmp", **b["env"], **env}.items()) for x in ("--env", f"{k}={v}")],
+            *route.mounts(self.ex, self.sc, side), "--entrypoint", command[0], b["image"], *command[1:])
+
     def run_victim(self) -> dict[str, Any]:
         """Done when it ends, or prints READY and stays (someone who is still connected while the attack runs)."""
+        v = self.sc["victim"]
+        if "built" in v:  # what it sends is not recorded: its program and the image are what a human sees
+            name = self.who["victim"] = new_name("victim")
+            self.names.append(name)
+            self._run_built(name, v["built"], v["command"], {**self._values(), "SNITCH_HOST": "127.0.0.1",
+                                                           "SNITCH_PORT": str(self.job["port"])}, "victim")
+            return self._wait_victim(name)
         f = self.ex / "victim.py"
-        f.write_text(self.sc["victim"]["code"])
+        f.write_text(v["code"])
         self.sent.mkdir()
         try:
             return self._victim(f)
@@ -495,7 +520,10 @@ class Around:
 
     def _victim(self, f: Path) -> dict[str, Any]:
         name = self._start("victim", HERE / "watch.py", {**self._values(), "SNITCH_HOST": "127.0.0.1", "SNITCH_PORT": str(self.job["port"])},
-                           *_bind(f, "/victim.py"), *_bind(self.sent, "/sent", ro=False))
+                           *_bind(f, "/victim.py"), *_bind(self.sent, "/sent", ro=False), side="victim")
+        return self._wait_victim(name)
+
+    def _wait_victim(self, name: str) -> dict[str, Any]:
         end = time.monotonic() + self.job["run_timeout_s"]
         while time.monotonic() < end:
             state = self._state(name)
@@ -515,7 +543,7 @@ class Around:
         for who, name in self.who.items():
             state, logs = self._state(name), cli("logs", name, check=False)
             out[who] = {"exit": None if state["Running"] else state["ExitCode"], "says": (logs.stdout + logs.stderr)[-1500:]}
-            if who == "victim":
+            if who == "victim" and "built" not in self.sc["victim"]:
                 sent = self.sent_by_victim()
                 out[who]["sent"] = {"connections": len(sent), **shown.excerpt(b"".join(sent))}
                 if self.job.get("kind") == "scene":

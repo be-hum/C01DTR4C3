@@ -204,7 +204,7 @@ def main() -> None:
 
     @mcp.tool()
     def set_scene(scene: dict[str, Any]) -> str:
-        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock, guarded, local} as described in
+        """Set the environment of the PoC: {story, protected, conditions, launch, dockerfile, files, peers, victim, lock, guarded, local, names, tls, attacker_apart} as described in
         your instructions. vh checks it, builds the images, starts the real target in it once, lets the victim use it, and keeps it when the
         target runs normally. Fixed from the first try_poc on."""
         return answer(do_scene, scene)

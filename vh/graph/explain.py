@@ -205,14 +205,22 @@ def _scene(env: dict[str, Any] | None) -> tuple[list[str], list[str]]:
     for p in env.get("peers") or []:
         out.append(f"- **{'함께 띄운 실제 서비스' if p.get('dockerfile') else '꾸민 상대 서버'}:** 포트 {p.get('port') or '없음'}, {_line(p.get('why'))}")
     if env.get("victim"):
-        out.append("- **피해자 역할:** 공격 전에 프로그램을 정상적으로 사용했습니다.")
+        out.append("- **피해자 역할:** 공격 전에 프로그램을 정상적으로 사용했습니다." + (" 아래 Dockerfile의 프로그램입니다: "
+                   + _line("`" + " ".join(env["victim_image"]["command"]) + "`", 300) if env.get("victim_image") else ""))
+    if names := env.get("names"):
+        out.append("- **이름:** " + _line(", ".join(f"{t} `{n}`" for who, t in (("attacker", "공격자의"), ("others", "나머지의"))
+                                                for n in names.get(who) or []), 1000) + (". 샌드박스 인증 기관의 인증서를 나눠 줬습니다" if env.get("tls") else ""))
+    if env.get("victim"):
+        out.append("- **공격자의 접속 범위:** " + ("아무 데도 먼저 접속할 수 없고, 찾아온 상대에게만 응답합니다 (커널이 막음)." if env.get("attacker_apart")
+                   else "대상에 직접 접속할 수도 있습니다. 피해자를 거친 효과인지는 코드가 확인하지 않았습니다."))
     if env.get("lock"):
         out.append("- **비밀값이 있어야 열리는 문:** ColdTrace가 띄운 것으로, 비밀값으로 인증해야만 목표 값을 줍니다.")
     if env.get("protected"):
         out.append(f"- **정상 사용으로는 얻을 수 없는 이유 (에이전트):** {_line(env['protected'], 800)}")
     warn = [f"이 환경에서만 확인한 조건입니다: {_line(c)}" for c in env.get("conditions") or []]
     for title, text in [("환경의 Dockerfile", built), *((f"상대 서비스의 Dockerfile ({_line(p.get('why'), 100)})", p.get("dockerfile"))
-                                                      for p in env.get("peers") or [])]:
+                                                      for p in env.get("peers") or []),
+                        ("피해자의 Dockerfile", (env.get("victim_image") or {}).get("dockerfile"))]:
         if text:
             out += ["", f"{title}:", *_quote(text, 6000)]
     if env.get("uid") == 0:

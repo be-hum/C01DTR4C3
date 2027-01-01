@@ -52,7 +52,7 @@ def set_scene(layout: Layout, s: dict[str, Any], sc: Any, runner: Any = None) ->
         return {"errors": errs, "hint": "nothing was started and no call was used; fix these and call again"}
     cfg = run_config(layout, s["run_id"])
     if scene.needs_docker(sc) and not prove.uses_docker(cfg):
-        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no dockerfile, files, peers, victim, lock, local or guarded"]}
+        return {"errors": ["this run proves with bubblewrap, which only knows `launch`: no dockerfile, files, peers, victim, lock, local, guarded, names, tls or attacker_apart"]}
     ctx = SimpleNamespace(layout=layout, run_id=s["run_id"], state=s, cfg=cfg, dir=d)
     ho = read_json(bundles.latest_out(layout, s["run_id"], s["current"]["path_id"], "handoff"))["body"]
     runner = runner or prove.make_runner(layout.work, cfg)
