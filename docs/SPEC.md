@@ -1125,6 +1125,8 @@ vendor/platform이 없으면 `_unknown/_unknown/`.
 
 ## 15. 설정 (`coldtrace.toml`)
 
+**모드 (2027-01-01).** `vh/config.py`의 `MODES`가 `fast`(기본)와 `precise`의 차이를 설정으로만 적는다. 코드 경로는 하나다. 해석 순서는 기본값 ← 모드 ← `coldtrace.toml`이고, `vh run`이 `config.json`에 `mode`와 함께 고정한다. `vh run --mode`, 없으면 `COLDTRACE_MODE`, 없으면 `fast`다. `mode`가 없는 이전 run은 `stop_on_confirmed`가 켜져 있으면 `fast`, 아니면 `precise`로 본다. `bin/coldtrace`는 이어가는 run의 모드로 창과 에이전트 모델을 정한다(`claude --agents`가 에이전트 파일을 대신한다). `agents`, `orchestrator`, `graph.stop_on_confirmed`, `graph.victim_unsure`, `lab.reason_backend`, `dup.upstream*`의 뜻은 README의 설정 표와 같다.
+
 ```toml
 [ghidra]
 install_dir = "/opt/tools/ghidra_12.2_PUBLIC"

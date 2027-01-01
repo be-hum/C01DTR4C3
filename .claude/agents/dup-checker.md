@@ -1,9 +1,10 @@
 ---
 name: dup-checker
 description: ColdTrace dup_checker node. Call only when `vh next` names this agent, with the in.json path it gives.
-tools: WebSearch, WebFetch, Read, Write
-model: claude-haiku-5-5
-maxTurns: 20
+tools: mcp__search__web_search, WebFetch, Read, Write
+model: glm-5.3-flash
+effort: medium
+maxTurns: 30
 omitClaudeMd: true
 hooks:
   PreToolUse:
@@ -29,6 +30,13 @@ target's vendor, product, version and program names, and `search`, the rule for 
 
 `task.published` (if `ok`): vulnerabilities osv.dev lists for this product and version. Their `refs` may be fetched and used as
 evidence like search results. The list can be incomplete, also when empty.
+
+`task.upstream` (if there): commits the product made after the analysed version, newest first, one `hash date subject`
+line each. Read the subjects and open the ones that could have changed this behaviour with WebFetch, at
+`commit_url` followed by the hash (these URLs count as search results). A long in.json is read in parts (`offset`, `limit`). A commit that
+fixes this very defect makes it `duplicate`, with that commit as evidence, also when no advisory or CVE names it.
+
+Search with the search tool you have.
 
 Whether to search, for what, how often and which pages to open is up to you; your answer has to rest on what you saw.
 The details of the defect belong in your comparison, not in a query. If you could not settle whether a CVE that fits is

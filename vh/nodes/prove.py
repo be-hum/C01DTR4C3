@@ -32,7 +32,7 @@ STDERR_LINES = 20
 # -- judgement (pure) ------------------------------------------------------------------------------------------------
 def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits: int, endian: str,
           cwe: str | None = None, launch: dict[str, Any] | None = None, normal: str | None = None,
-          absent: Evidence | None = None, steps_count: bool = False) -> dict[str, Any]:
+          absent: Evidence | None = None, steps_count: bool = False, victim_run: bool = False) -> dict[str, Any]:
     """SPEC 11.6. Deterministic over the evidence; no clock, no randomness. `normal`: what became of the attempt to get the same
     by normal use (SPEC 11.12): "held", "reached" or "unchecked"; None when it does not matter or does not decide yet.
     `absent`: the attack in the same system without the target. `steps_count`: runs from before a step alone stopped being a proof."""
@@ -59,6 +59,9 @@ def judge(trig: list[Evidence], ben: Evidence | None, marker_type: str, *, bits:
         return {"verdict": "confirmed", "conditions": conds}
     if c1 and c2 and c3 and c4 and normal == "unchecked":
         return {"verdict": "danger_possible", "conditions": conds, "danger": ["not_compared"]}
+    # the victim starts the defect by itself, so the normal-use client stood in the same leak: the comparison decides nothing
+    if c1 and c2 and c3 and c4 and normal == "reached" and victim_run:
+        return {"verdict": "danger_possible", "conditions": conds, "danger": ["victim_triggered"]}
     seen = [marker.danger(r, r["nonce"], cwe=cwe, launch=launch) for r in trig + [ben]]
     if absent and marker.by_normal_use(absent, "goal"):
         seen = [None if x == "secret_leaked" else x for x in seen]
@@ -223,6 +226,17 @@ def snapshot(ctx: Any, ho: dict[str, Any], launch: dict[str, Any], runner: Any, 
     return runner.prepare(spec), launch, libs
 
 
+def victim_runs(sc: dict[str, Any] | None, channel: str, launch: dict[str, Any], trig: list[Evidence]) -> bool:
+    """Is it the victim, not the attacker, who runs the target? Its user runs it while the attacker is there, or it gets
+    the scene's command with nothing of the attacker's appended."""
+    if not sc:
+        return False
+    if (sc.get("local") or {}).get("start") == "meanwhile":
+        return True
+    used = [(r.get("launch_used") or {}).get("argv") for r in trig]
+    return channel == "argv" and bool(used) and all(a is not None and len(a) == len(launch["argv"]) for a in used)
+
+
 def program_hashes(ho: dict[str, Any], state_target: dict[str, Any]) -> dict[str, str]:
     """Path in the sandbox -> sha256 of the program that was analysed (the driver compares before every start)."""
     host = {p["id"]: p["path"] for p in state_target["programs"]}
@@ -383,7 +397,9 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
                 seen["tried"] = nu["tried"]
                 base["inputs"]["normal_use"] = ctx.layout.rel(ref)
             if ref or not quick:
-                j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, normal=normal, absent=absent, steps_count=steps_count)
+                theirs = bool(ctx.cfg["graph"].get("victim_unsure")) and victim_runs(sc, pw["trigger"]["channel"], launch, trig)
+                j = judge(trig, ben, mt, bits=bits, endian=endian, cwe=cwe, launch=launch, normal=normal, absent=absent, steps_count=steps_count,
+                          victim_run=theirs)
             base["normal_use"] = {"result": normal if ref or not quick else "comes after you hand in", **seen}
     if other:  # the verdict is about that one; the hypothesis keeps what the lab showed for it
         base.update(other_defect=other, hypothesis_grade="crash_only" if (ho.get("repro") or {}).get("reproduced") else "failed")
@@ -398,7 +414,11 @@ def execute(ctx: Any, runner: Any, quick: bool = False) -> dict[str, Any]:
     if "reach" in pw:
         base["reach"] = {**pw["reach"], "budget": calls.budget(pw_p.parent, ctx.cfg.get("lab") or {})}
         warnings += reach_says(base["reach"], j)
-    if said := NORMAL_SAYS.get((base.get("normal_use") or {}).get("result", "")):
+    said = NORMAL_SAYS.get((base.get("normal_use") or {}).get("result", ""))
+    if j.get("danger") == ["victim_triggered"]:
+        said = ("normal use: the client got the same, but the victim starts the defect in this environment, so the client saw the same "
+                "leak; a human has to compare with a victim that does not")
+    if said:
         warnings.append(said)
     if ben and ben.get("crash"):
         warnings.append("benign_crashed")

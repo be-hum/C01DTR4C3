@@ -6,6 +6,12 @@
   "required": ["record", "kb_proposal"],
   "properties": {
     "explanation": {"type": "string", "maxLength": 20000},
+    "recommend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision", "reason"],
+      "properties": {"decision": {"enum": ["accept", "reject"]}, "reason": {"type": "string", "maxLength": 2000}}
+    },
     "record": {
       "type": "object",
       "additionalProperties": false,

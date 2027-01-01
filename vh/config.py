@@ -11,6 +11,12 @@ from vh.jsonio import sha256_bytes
 CONFIG_FILE = "coldtrace.toml"
 
 DEFAULTS: dict[str, Any] = {
+    # which of MODES a run was made with. What is written here, without a mode's changes, is `precise`
+    "mode": "precise",
+    # the Orchestrator session: its model, effort ("": Claude Code's own) and further environment
+    "orchestrator": {"model": "claude-opus-5-6", "effort": "", "env": {}},
+    # per agent, what differs from its file in .claude/agents: model, effort, maxTurns, tools
+    "agents": {},
     "ghidra": {
         "install_dir": "/opt/tools/ghidra_12.2_PUBLIC",
         "mcp_port": 18765,
@@ -32,6 +38,10 @@ DEFAULTS: dict[str, Any] = {
               "review": True,
               # control over the target alone is a step, not what the attacker has from it: danger_possible (SPEC 11.6)
               "results_only": True,
+              # a normal-use "reached" does not refute a leak that the victim starts itself: danger_possible, a human compares
+              "victim_unsure": True,
+              # stop the run at the first confirmed result that the review did not answer `no` to
+              "stop_on_confirmed": False,
               # the Orchestrator judges each hypothesis and each no_issue (SPEC 7.6); the two limits, per path, stop costs:
               # how often it may ask the hypothesis stage again, and how many follow-up paths it may open
               "steer": True, "N_ASK": 2, "N_FOLLOW_UP": 3,
@@ -61,15 +71,52 @@ DEFAULTS: dict[str, Any] = {
     # what dup_checker may search for: "names" (product names and general bug words), "off", or "open" (free wording:
     # details of the finding leave the machine, so only for software and bugs that are already public)
     "dup": {"search": "names",
+            # local bare clone of the product's source: its commits after the analysed release are shown to dup_checker
+            "upstream": "", "upstream_product": "", "upstream_url": "", "upstream_tag": "",
             "osv": True},  # code asks osv.dev for the product's published vulnerabilities (never when search is "off")
     # the room without network where reason tries the target; `fetch`: may it ask for packages from outside
     "lab": {"max_timeout_s": 600, "max_out": 20000, "fetch": True, "repro_timeout_s": 180,
+            # where reason tries the target: "bwrap" (tools of this computer) or "docker" (the PoC image)
+            "reason_backend": "bwrap",
             # sh, set_scene and try_poc calls poc_writer has per attempt; its maxTurns leaves room to write the result after that
             "poc_calls": 30, "normal_calls": 15},
     # backend: "docker" (one fixed image for all of the PoC stage, SPEC 11.9) or "bwrap" (the tools of this computer)
     "prove": {"backend": "docker", "boot_timeout_s": 20, "run_timeout_s": 30, "settle_s": 3, "ready_delay_s": 1.0},
     "state": {"lock_timeout_s": 10},
 }
+
+
+_FLASH = {"model": "glm-5.3-flash", "effort": "medium"}
+
+# One way of working, two sets of settings. `coldtrace.toml` overrides both. A run keeps the mode it was made with.
+DEFAULT_MODE = "fast"
+MODES: dict[str, dict[str, Any]] = {
+    # the most serious defect of one target, as soon as possible: a short queue, cheaper models, stop at the first proof
+    "fast": {
+        "orchestrator": {"model": "glm-5.3-flash", "effort": "medium",
+                         "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3", "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.3",
+                                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4.1-flash",
+                                 "ANTHROPIC_SMALL_FAST_MODEL": "deepseek-v4.1-flash"}},
+        # `review` keeps the Claude model of its file: a model family other than the one that wrote the proof
+        "agents": {
+            "screen": _FLASH, "normal-use": _FLASH, "poc-writer": _FLASH, "recorder": _FLASH,
+            "reason": {"model": "glm-5.3", "effort": "medium"},
+            "summarize": {"effort": "medium"},
+            # no web search of its own: the local one (infra/search_mcp.py)
+            "dup-checker": {**_FLASH, "maxTurns": 30, "tools": "mcp__search__web_search, WebFetch, Read, Write"},
+        },
+        "graph": {"screen": True, "steer": False, "coverage": False, "defer_gates": False, "stop_on_confirmed": True,
+                  "N_PROVE": 2, "N_FIRST": 0, "N_SURVEY": 0},
+        "enumerate": {"max_paths": 30, "views": {"write": 0, "names": 10, "rights": 10, "queries": 5}},
+        "lab": {"reason_backend": "docker"},
+    },
+    "precise": {},
+}
+
+
+def mode_of(cfg: dict[str, Any]) -> str:
+    """The mode of a run's frozen settings. Runs from before modes: those that stop at the first proof were `fast`."""
+    return cfg.get("mode") or ("fast" if cfg.get("graph", {}).get("stop_on_confirmed") else "precise")
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -82,14 +129,16 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load(root: Path) -> dict[str, Any]:
-    """Resolved settings. `_sha256` identifies the override file (part of "same input")."""
+def load(root: Path, mode: str | None = None) -> dict[str, Any]:
+    """Resolved settings: defaults, then the mode's changes, then the override file. No mode: as in `precise`.
+    `_sha256` identifies the override file (part of "same input")."""
+    if mode is not None and mode not in MODES:
+        raise ValueError(f"unknown mode '{mode}': one of {', '.join(MODES)}")
     path = Path(root) / CONFIG_FILE
-    if path.is_file():
-        raw = path.read_bytes()
-        cfg = _merge(DEFAULTS, tomllib.loads(raw.decode("utf-8")))
-        cfg["_sha256"] = sha256_bytes(raw)
-    else:
-        cfg = copy.deepcopy(DEFAULTS)
-        cfg["_sha256"] = "defaults"
+    raw = path.read_bytes() if path.is_file() else None
+    cfg = _merge(DEFAULTS, MODES[mode] if mode else {})
+    if raw is not None:
+        cfg = _merge(cfg, tomllib.loads(raw.decode("utf-8")))
+    cfg["mode"] = mode or cfg["mode"]
+    cfg["_sha256"] = "defaults" if raw is None else sha256_bytes(raw)
     return cfg

@@ -21,6 +21,7 @@ from vh.nodes import dup_rules
 
 MCP = "mcp__ghidra__"
 LAB = "mcp__lab__"
+SEARCH = "mcp__search__web_search"  # infra/search_mcp.py; held to the same rules as WebSearch
 READ_TOOLS = ("decompile", "xrefs", "func_info", "callsite_args", "frame_layout", "slice_back", "search_symbols",
               "search_strings", "disassemble", "calls", "field_uses")
 # Build prompt 6.4. Same table as the agents' frontmatter `tools:` (a test compares the two).
@@ -29,7 +30,7 @@ AGENT_TOOLS: dict[str, frozenset[str]] = {
     "summarize": frozenset({"Read", "Write", *(MCP + t for t in ("decompile", "xrefs", "func_info"))}),
     "reason": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS), MCP + "run_script",
                          LAB + "sh", LAB + "request"}),
-    "dup-checker": frozenset({"WebSearch", "WebFetch", "Read", "Write"}),
+    "dup-checker": frozenset({"WebSearch", SEARCH, "WebFetch", "Read", "Write"}),
     "poc-writer": frozenset({"Read", "Write", LAB + "set_scene", LAB + "try_poc", LAB + "sh", LAB + "request"}),
     "normal-use": frozenset({"Read", "Write", LAB + "try_poc", LAB + "sh"}),
     "review": frozenset({"Read", "Write", *(MCP + t for t in READ_TOOLS)}),
@@ -161,6 +162,22 @@ def _outbound(layout: Layout, tool: str, ti: dict[str, Any]) -> None:
             raise Deny("only public http(s) pages may be fetched")
 
 
+def _search_results(resp: Any) -> dict[str, Any]:
+    """What the MCP search tool returned, in the shape of WebSearch's response. An error or no result: not live."""
+    if isinstance(resp, dict):
+        resp = resp.get("content", resp)
+    if isinstance(resp, list):
+        resp = "".join(str(b.get("text") or "") for b in resp if isinstance(b, dict))
+    try:
+        got = json.loads(resp) if isinstance(resp, str) else resp
+        if isinstance(got, dict) and isinstance(got.get("result"), str):  # how the client passes a FastMCP string on
+            got = json.loads(got["result"])
+        hits = [x for x in got["results"] if isinstance(x, dict) and x.get("url")]
+    except (ValueError, KeyError, TypeError):
+        return {}
+    return {"results": [{"content": hits}]} if hits else {}
+
+
 def log_web(layout: Layout, event: dict[str, Any]) -> None:
     """PostToolUse: record what dup_checker's search really returned, for vh commit to compare (SPEC 13.4).
 
@@ -168,12 +185,16 @@ def log_web(layout: Layout, event: dict[str, Any]) -> None:
     successful (M6 probe): its `results` holds plain text and no result list.
     """
     tool = event.get("tool_name")
+    if tool == SEARCH:
+        tool = "WebSearch"
     if event.get("agent_type") != "dup-checker" or tool not in ("WebSearch", "WebFetch"):
         return
     p = _pending(layout)
     if p["agent"] != "dup_checker":
         return
     ti, resp = event.get("tool_input") or {}, event.get("tool_response")
+    if event.get("tool_name") == SEARCH:
+        resp = _search_results(resp)
     resp = resp if isinstance(resp, dict) else {}
     if tool == "WebSearch":
         lists = [r["content"] for r in resp.get("results") or [] if isinstance(r, dict) and isinstance(r.get("content"), list)]
@@ -196,9 +217,10 @@ def _sub(layout: Layout, agent: Any, tool: str, ti: dict[str, Any], cwd: str) ->
     p = _pending(layout)
     if AGENT_NAME[p["agent"]] != agent:
         raise Deny(f"vh is waiting for {AGENT_NAME[p['agent']]}, not {agent}")
-    if tool in ("WebSearch", "WebFetch"):
-        _outbound(layout, tool, ti)
-        _search_mode(layout, p, tool, ti)
+    if tool in ("WebSearch", SEARCH, "WebFetch"):
+        kind = "WebSearch" if tool == SEARCH else tool
+        _outbound(layout, kind, ti)
+        _search_mode(layout, p, kind, ti)
     elif tool == LAB + "request":  # `sh` needs no rule: the lab has no network, host files or run data
         _outbound(layout, tool, {"url": ti.get("what")})
     elif tool == LAB + "set_scene":  # its images are built with the package archives in reach

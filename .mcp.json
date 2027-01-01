@@ -8,6 +8,10 @@
     "lab": {
       "command": ".venv/bin/python",
       "args": ["-m", "vh.lab.server"]
+    },
+    "search": {
+      "command": ".venv/bin/python",
+      "args": ["infra/search_mcp.py"]
     }
   }
 }

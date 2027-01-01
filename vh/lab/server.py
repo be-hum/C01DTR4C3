@@ -8,6 +8,7 @@ and code checks that. Every command and request is kept in the attempt's `lab_lo
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -45,7 +46,10 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
         raise NoLab("vh is not waiting for an agent that has a lab")
     cfg = run_config(layout, rid)
     docker.work_for(layout.work)
-    box = box_for(layout, s, docker.DockerBox if p["agent"] != "reason" and uses_docker(cfg) else Box)
+    in_docker = uses_docker(cfg) and (p["agent"] != "reason" or settings(cfg)["reason_backend"] == "docker")
+    box = box_for(layout, s, docker.DockerBox if in_docker else Box)
+    if in_docker and p["agent"] == "reason":
+        seed_libraries(box, s["target"])
     if isinstance(box, docker.DockerBox):
         path = s["current"]["path_id"]
         sc = scene.find(layout, rid, path, p["attempt"]) if p["agent"] == "poc_writer" else scene.in_force(layout, rid, path)
@@ -56,6 +60,20 @@ def open_lab(layout: Layout) -> tuple[Box, dict[str, Any], dict[str, Any], Path]
 
 def settings(cfg: dict[str, Any]) -> dict[str, Any]:
     return {**config.DEFAULTS["lab"], **cfg.get("lab", {})}  # a run made before the lab existed has no such section
+
+
+def seed_libraries(box: Box, target: dict[str, Any]) -> None:
+    """The image lacks most of what a target links against. Copy those libraries from this computer into the lab's
+    packages, so that `LD_LIBRARY_PATH=$LAB_LIBS` starts the target as it starts here."""
+    main = next(x for x in target["programs"] if x["role"] == "main")
+    if target.get("rootfs") or target["arch"] != "x86_64":
+        return
+    folder = box.pkgs / "debs" / "usr" / "lib" / "x86_64-linux-gnu"
+    for line in subprocess.run(["ldd", str(main["path"])], capture_output=True, text=True).stdout.splitlines():
+        name, _, rest = line.strip().partition(" => ")
+        if rest.startswith("/") and not docker.has_lib("x86_64", name) and not (folder / name).is_file():
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copy(rest.split(" (")[0], folder / name)
 
 
 def box_for(layout: Layout, s: dict[str, Any], kind: type[Box] = Box) -> Box:

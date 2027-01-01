@@ -29,6 +29,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from vh import config  # noqa: E402
 from vh.graph import gain, report  # noqa: E402
 from vh.graph.state import Layout, active_run, load, set_active  # noqa: E402
 
@@ -50,6 +51,8 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 USAGE = """사용법
   coldtrace <바이너리> [옵션]               새 분석 시작 (옵션: --product 이름 --version 버전 등)
+      --fast      (기본) 한 대상에서 가장 심각한 취약점을 빨리: 경로 30개, 첫 증명에서 멈춤
+      --precise   전체를 꼼꼼히: 경로 200개, Claude 모델, 재검토와 재시도 포함
   coldtrace                                하던 분석 이어가기 (여러 개면 선택)
   coldtrace resume [대상|번호]              대상 이름이나 번호로 분석 바로 이어가기
   coldtrace status [대상|번호]              현재 분석과 서비스 상태 한눈에 보기
@@ -59,7 +62,8 @@ USAGE = """사용법
   coldtrace doctor                         바꾸지 않고 설치·도구 상태 진단
   coldtrace --version                      버전 확인
 
-관문에서는 창에 accept(승인) 또는 reject(거절)를 입력합니다. 뒤에 이유를 붙여도 됩니다."""
+이어갈 때는 분석을 시작했던 모드를 그대로 씁니다.
+관문에서는 창에 1(승인) 또는 2(거절)를 입력합니다. accept, reject도 됩니다. 뒤에 이유를 붙여도 됩니다."""
 
 
 # ---- terminal formatting ------------------------------------------------------------------------------------------
@@ -404,8 +408,62 @@ def _ghidra_status(layout: Layout) -> str:
 
 
 # ---- runs: list, status, report, resume ---------------------------------------------------------------------------
+# ---- modes --------------------------------------------------------------------------------------------------------
+def run_mode(layout: Layout, rid: str) -> str | None:
+    try:
+        return config.mode_of(json.loads((layout.run_dir(rid) / "config.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def claude_login() -> bool | None:
+    """None: cannot tell."""
+    if os.environ.get("COLDTRACE_ANTHROPIC_KEY") or (KEY.parent / "anthropic.key").is_file():
+        return True
+    try:
+        p = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        got = json.loads(p.stdout).get("loggedIn")
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    return got if isinstance(got, bool) else None
+
+
+def session_mode(layout: Layout, wanted: str) -> int:
+    """Print the mode of the session about to open, and say what it still lacks. Exit 1: it cannot work."""
+    rid = active_run(layout)
+    cur = next((r for r in report.runs(layout) if r["run"] == rid), None)
+    mode = run_mode(layout, rid) if cur and cur["resumable"] else None
+    if mode and wanted and wanted != mode:
+        say(f"이 분석은 {mode} 모드로 시작해서 그대로 이어갑니다. {wanted} 모드는 새 분석에만 적용됩니다.")
+    mode = mode or wanted or config.DEFAULT_MODE
+    if mode not in config.MODES:
+        say(f"coldtrace: 알 수 없는 모드입니다: {mode} (fast 또는 precise)")
+        return 1
+    say(f"coldtrace: {mode} 모드")
+    # both modes call models of OpenCode and of Anthropic
+    if not os.environ.get(KEY_ENV) and not (KEY.is_file() and KEY.read_text().strip()):
+        say(f"coldtrace: OpenCode API 키가 없어 {mode} 모드를 쓸 수 없습니다. 넣으려면: coldtrace setup")
+        return 1
+    if claude_login() is False:
+        if mode == "precise":
+            say("coldtrace: Claude 로그인이 없어 precise 모드를 쓸 수 없습니다. 로그인: claude auth login")
+            return 1
+        say("coldtrace: Claude 로그인이 없습니다. fast 모드의 재검토 단계는 건너뜁니다. 로그인: claude auth login")
+    if config.load(ROOT, mode)["agents"].get("dup-checker", {}).get("tools", "").startswith("mcp__search"):
+        try:
+            up = subprocess.run([str(ROOT / "infra" / "searxng.sh")], stdout=sys.stderr).returncode == 0
+        except OSError:
+            up = False
+        if not up:
+            say("coldtrace: 검색 서버를 띄우지 못했습니다(Docker 확인). 중복 확인은 검색 없이 진행합니다.")
+    print(mode)
+    return 0
+
+
 def describe(r: dict) -> str:
-    return f"{r['name']}  {r['progress']}, {report.STATUS.get(r['status'], r['status'])}  ({report.when(r['run'])})"
+    mode = run_mode(Layout(ROOT), r["run"])
+    return (f"{r['name']}  {r['progress']}, {report.STATUS.get(r['status'], r['status'])}  ({report.when(r['run'])}"
+            + (f", {mode}" if mode else "") + ")")
 
 
 def _join_target(parts: list[str]) -> str | None:
@@ -488,6 +546,8 @@ def status(layout: Layout, given: str | None) -> int:
         extra = f" ({pid + ' ' if pid else ''}{s['node']})"
     print(f"  {_paint('상태', '2', sys.stdout)}    {_paint(st_txt + extra, _status_color(st), sys.stdout)} · {report.progress(s)}")
     print(f"  {_paint('대상', '2', sys.stdout)}    {s['target']['input_path']}")
+    if mode := run_mode(layout, rid):
+        print(f"  {_paint('모드', '2', sys.stdout)}    {mode}")
 
     for w in waits:
         print(f"  {_paint('승인', '2', sys.stdout)}    {w['path_id']} {w['gate']} {w.get('cwe') or ''} {w.get('defect_site') or ''} · {gain.label(w.get('attacker'))}"
@@ -504,7 +564,7 @@ def status(layout: Layout, given: str | None) -> int:
 
     ref = target_name if " " not in target_name else f'"{target_name}"'
     if st == "awaiting_gate":
-        hint = "coldtrace 로 열어 accept(승인) 또는 reject(거절) 입력"
+        hint = "coldtrace 로 열어 1(승인) 또는 2(거절) 입력"
         if pid := pid or (waits[0]["path_id"] if waits else None):
             hint += f"  (상세: coldtrace report --path {pid})"
     elif st == "done":
@@ -793,6 +853,7 @@ def choose_target(layout: Layout, out: str) -> int:
     for k in ("vendor", "platform", "product", "version", "launch"):
         if t.get(k):
             cmd += [f"--{k}", str(t[k])]
+    cmd += ["--mode", run_mode(layout, r["run"]) or config.DEFAULT_MODE]
     return subprocess.run(cmd, cwd=ROOT, stdout=sys.stderr).returncode
 
 
@@ -836,6 +897,8 @@ def main(argv: list[str]) -> int:
             return _parse_launch(layout, rest)
         if cmd == "_before_run":
             return before_run(layout, rest[0], rest[1:])
+        if cmd == "_mode":
+            return session_mode(layout, rest[0] if rest else "")
         if cmd == "_before_open":
             return before_open(layout)
         if cmd == "_next":

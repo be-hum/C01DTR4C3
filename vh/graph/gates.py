@@ -64,9 +64,11 @@ def write_decision(layout: Layout, run_id: str, gate: str, decision: str, note: 
 
 
 # The whole prompt must be decisions, one per line; a sentence that merely contains such a word is an ordinary prompt.
-ANSWER = re.compile(r"/?(accept|approve|reject|\uc2b9\uc778|\uac70\uc808)(?:[ \t]*(?::|[ \t])[ \t]*(\S[^\n]{0,499}))?", re.IGNORECASE)
+ANSWER = re.compile(r"/?(accept|approve|reject|\uc2b9\uc778|\uac70\uc808|[12](?![\d.]))(?:[ \t]*(?::|[ \t])[ \t]*(\S[^\n]{0,499}))?", re.IGNORECASE)
 PATHS = re.compile(r"(p\d+(?:[ \t]*[, \t][ \t]*p\d+)*)(?:[ \t]*[:,]?[ \t]+(\S.*))?", re.IGNORECASE)
-DECISION = {"accept": "approve", "approve": "approve", "\uc2b9\uc778": "approve", "reject": "reject", "\uac70\uc808": "reject"}
+DECISION = {"accept": "approve", "approve": "approve", "\uc2b9\uc778": "approve", "reject": "reject", "\uac70\uc808": "reject", "1": "approve", "2": "reject"}
+# `1` and `2`: one key, the same in either input language. Without a waiting gate they are ordinary prompts
+DIGITS = re.compile(r"\s*/?[12](?![\d.])")
 
 
 def _parse(prompt: str) -> list[tuple[str, list[str], str | None]] | None:
@@ -93,11 +95,16 @@ def answer(layout: Layout, prompt: str) -> str | None:
     if asked is None:
         return None
     rid = active_run(layout)
+    digits = DIGITS.match(prompt) is not None
     if not rid:
+        if digits:
+            return None
         raise Refused("no active run, so there is no gate to answer")
     s = load(layout, rid)
     gates = {g["path_id"]: g for g in open_gates(s)}
     if not gates:
+        if digits:
+            return None
         raise Refused(f"run {rid} is not waiting at a gate (node {s['node']}, {s['status']}); nothing was recorded")
     free = [pid for pid, g in gates.items() if not decided(layout, g)]
     todo: dict[str, tuple[str, str | None]] = {}
