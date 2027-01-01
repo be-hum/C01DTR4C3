@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from vh.graph.effects import step
 from vh.graph import report, runner
+from vh.graph.effects import step
 from vh.graph.gates import answer
 from vh.graph import gain
 from vh.graph.state import Layout, load, new_state, set_active
