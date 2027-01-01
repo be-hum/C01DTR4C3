@@ -101,7 +101,7 @@ snitch/
 │  │  └─ select.py               # reason용 관련 기록 선택 (12.3)
 │  └─ evalh/                     # vh eval (16.3). 'eval'은 내장 함수와 겹쳐 evalh
 ├─ .claude/
-│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md normal-use.md recorder.md
+│  ├─ agents/  summarize.md reason.md dup-checker.md poc-writer.md normal-use.md review.md recorder.md
 │  ├─ hooks/   guard.py          # D-15: 훅은 단일 진입점 하나 (13장)
 │  └─ settings.json
 ├─ runs/   kb/   eval/cases/   work/<바이너리명>/   # 대상별 폴더: ghidra/, rootfs/ (D-06, D-18)
@@ -308,6 +308,9 @@ class Edge:
 | E90 | poc_writer → normal_use | 표식이 `goal`, `mem_read`, `rights`, `change`이고 이 환경에서 비교한 적이 없음(11.12) | — |
 | E91 | normal_use → prove | 항상 | — |
 | E33z | normal_use → prove | `commit_failed == true`. 비교가 없으므로 `confirmed`가 될 수 없다 | — |
+| E92 | prove → review | `verdict == confirmed` AND `graph.stages` AND `graph.review` AND `other_defect` 없음 (이때 E54는 거짓) (11.14) | `stage(proof)` |
+| E93 | review → steer | 항상 | 검토를 현재 증명에 붙임 |
+| E33y | review → steer | `commit_failed == true`. 검토 없이 진행하고 관문 2에 그렇게 표시 | — |
 | E24 | prove → recorder | `verdict ∈ {confirmed, danger_possible}` | — |
 | E25 | prove → poc_writer | `verdict ∈ {failed, crash_only, launch_error}` AND `effect_shown` 아님 AND `attempt.prove < N_PROVE` | `feedback(prove)` |
 | E26 | prove → recorder | `verdict ∈ {failed, crash_only, launch_error}` AND (`effect_shown` OR `attempt.prove >= N_PROVE`) | — |
@@ -769,6 +772,7 @@ effort: high               # reason만. frontmatter 지원 여부는 M2 프로�
 | summarize | `deepseek-v4.1-flash` | — | 디컴파일 결과를 사실 위주로 옮겨 적기. 취약 판단 금지 |
 | poc_writer | `deepseek-v4.1-flash` | — | 판정은 prove(코드)가 하고 실패하면 증거 요약으로 재시도한다. 이전 프로젝트에서 Claude의 PoC 요청 거절 때문에 같은 배정을 썼다(ADR 0019) |
 | normal_use | `claude-sonnet-5-6` | — | 대상의 정상 기능을 폭넓게 알아야 한다. 빠뜨리면 잘못된 `confirmed`가 남으므로 PoC를 쓴 모델과 다른 모델을 쓴다 |
+| review | `claude-sonnet-5-6` | high | PoC를 쓴 모델과 다른 계열이어야 한다(11.14). `.claude/agents/review.md`의 `model` 줄로 바꾼다 |
 | dup_checker | `claude-haiku-5-5` (사용자 지시 2026-12-23, 아래 3번) | — | 검색과 대조. **WebSearch 동작 위험은 아래 참고** |
 | recorder | `deepseek-v4.1-flash` | — | 서술 정리. 판정은 vh가 복사 |
 | Orchestrator(메인 세션) | `claude-opus-5-6` (사용자 지시 2026-12-27, 그 전에는 `deepseek-v4.1-flash`) | — | `vh next` → 에이전트 호출 → `vh commit` 반복과 `decide`의 판단(7.6). `COLDTRACE_ORCHESTRATOR_MODEL`로 바꾼다 |
@@ -993,6 +997,15 @@ PoC 단계의 산출물은 **환경과 PoC의 쌍**이다. PoC는 공격자의 �
 - **컨테이너에서 풀어 준 것은 `no-new-privileges` 하나이고 `local` 환경에서만이다.** 없으면 setuid 프로그램이 권한을 얻지 못해 시험 자체가 성립하지 않는다. 호스트와 나누는 것은 그대로다: 얻을 수 있는 권한의 상한(capability bounding set)은 `USER root` 환경의 root와 같고 `SYS_ADMIN`, `NET_ADMIN`, `SYS_MODULE`, `MKNOD`가 없다. seccomp가 mount와 새 네임스페이스를 막는다. 네트워크, Docker 소켓, 호스트 폴더가 없고, 쓸 수 있는 호스트 폴더는 결과를 받는 하나(0700)뿐이며 호스트는 거기서 링크를 따라가지 않는다. 공격자의 사용자 번호는 vh를 돌리는 사람의 것과 달라야 한다. 실험실은 `/lab`의 사본을 쓴다.
 - **남는 위험**: 다른 컨테이너와 마찬가지로 커널을 호스트와 함께 쓴다. 커널 자체의 결함을 쓰는 코드는 컨테이너로 막을 수 없으므로 커널 익스플로잇은 이 환경의 대상이 아니다.
 - **한계**: x86_64와 Docker만. 대상이 죽으면 신호만 남는다. 소유자와 모드가 실제 설치와 같은지는 코드가 모르므로 관문 2에서 사람이 본다.
+
+### 11.14 확정된 증명의 검토 (사용자 요청 2027-01-01)
+
+가설과 PoC를 같은 계열의 모델이 쓰면 같은 편향을 함께 가진다. 코드 판정은 "PoC가 가져왔다고 한 것을 실제로 가져왔는가"만 보므로, 환경에 조건을 더해 얻은 결과도 `confirmed`가 된다.
+
+- **review 노드**: `confirmed`가 나온 증명마다, 가설도 PoC도 쓰지 않은 모델이 주장, 코드 위치, 환경, PoC 코드, 실행 기록을 읽는다. 가설 단계의 설명과 메모, PoC 작성자의 설명은 주지 않는다. 도구는 Ghidra 조회뿐이며 쓸지는 스스로 정한다.
+- **답**: `{holds: yes | conditional | no, why, relies_on[]}`.
+- **효과**: 판정과 전이를 바꾸지 않는다. Orchestrator의 근거(`review`, `relies_on:n`), 관문 2, 리포트에 붙고, 공격자가 얻는 결과가 같은 것끼리는 의심받은 쪽이 뒤로 간다. Orchestrator는 이를 보고 조건을 뺀 PoC를 다시 시킬 수 있다(`redo`).
+- **PoC 작성자의 입력**: vh가 재현한 가설이면 `explanation`, `expected_symptom`, reason의 `note.reasoning`을 빼고 준다. 재현 스크립트가 기동 방법과 입력을 담고 있기 때문이다. 재현하지 못한 가설이면 그대로 준다.
 
 ## 12. 외부 기억 (kb/)
 

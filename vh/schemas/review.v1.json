@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snitch/review/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["holds", "why", "relies_on"],
+  "properties": {
+    "holds": {"enum": ["yes", "conditional", "no"]},
+    "why": {"type": "string", "minLength": 1, "maxLength": 5000},
+    "relies_on": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 1000}}
+  }
+}

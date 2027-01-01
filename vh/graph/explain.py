@@ -140,6 +140,12 @@ MOVE = {"go_on": "이 단계를 마침", "ask": "가설 단계에 다시 물음"
         "deeper": "보인 효과로 무엇까지 할 수 있는지 더 파고듦"}
 
 
+def review_lines(review: dict[str, Any], limit: int = 800) -> list[str]:
+    """What the model that reviewed a confirmed proof says. It stands next to the verdict and does not change it."""
+    return [f"- **다른 모델의 검토:** {gain.HOLDS[review['holds']]}. {_line(review['why'], limit)}",
+            *(f"  - 기대는 조건: {_line(x, limit)}" for x in review["relies_on"][:8])]
+
+
 def cause_line(cause: dict[str, Any], limit: int = 800) -> str:
     return f"{FINDING.get(cause['finding'], cause['finding'])}. 원인: {_line(cause['cause'], limit)}"
 
@@ -403,6 +409,9 @@ def text(gate: str, cur: dict[str, Any], outs: dict[str, dict[str, Any] | None])
         other = cur.get("other_defect")
         proof, more = _proof(cur.get("final_grade"), outs.get("prove"), outs.get("poc_writer"), outs.get("poc_note"))
         warn = more + warn
+        proof = [*proof, *(["## 증명 검토", *review_lines(cur["review"]), ""] if cur.get("review") else [])]
+        if cur.get("final_grade") == "confirmed" and not cur.get("review"):
+            warn.append("이 증명은 다른 모델의 검토를 받지 않았습니다.")
         rec = outs.get("recorder") or {}
         kb = rec.get("kb_proposal") or {}
         saved = ["## 남기려는 내용", "에이전트가 쓴 교훈이며, 이후 비슷한 경로를 볼 때 참고 자료로 쓰입니다.", "",

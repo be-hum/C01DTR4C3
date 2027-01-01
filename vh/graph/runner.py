@@ -198,7 +198,7 @@ def _answered(layout: Layout, s: dict[str, Any]) -> dict[str, Any] | None:
                 (d / "decision.json").replace(d / "decision.invalid.json")
             p.update(_write_review(layout, {**s, "current": w["current"]}, w["gate"], d), shown=False,
                      problem="the answer did not match the review shown, or the review was changed; decide again")
-    return min(ready, key=lambda w: (w["gate"] != "gate2", rank(w["current"].get("attacker"))), default=None)
+    return min(ready, key=lambda w: (w["gate"] != "gate2", rank(w["current"].get("attacker"), w["current"].get("review"))), default=None)
 
 
 MAX_SHOWN = 15000  # characters of explanations in one answer of `vh next`: the window repeats them word for word

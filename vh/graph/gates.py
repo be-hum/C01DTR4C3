@@ -26,7 +26,7 @@ def open_gates(s: dict[str, Any]) -> list[dict[str, Any]]:
     p = s.get("pending") or {}
     here = [{"gate": p["gate"], "path_id": (s.get("current") or {}).get("path_id"), "pending": p}] if p.get("kind") == "gate" else []
     return [{"gate": w["gate"], "path_id": w["current"]["path_id"], "pending": w["pending"]}
-            for w in sorted(s.get("waiting") or [], key=lambda w: rank(w["current"].get("attacker")))] + here
+            for w in sorted(s.get("waiting") or [], key=lambda w: rank(w["current"].get("attacker"), w["current"].get("review")))] + here
 
 
 def decided(layout: Layout, g: dict[str, Any]) -> bool:

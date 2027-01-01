@@ -21,7 +21,7 @@ NODE_KIND: dict[str, str] = {
     "summarize": "llm", "reason": "llm",
     "check": "code", "emulate": "code", "steer": "main", "handoff": "code",
     "dup_checker": "llm", "gate1": "gate", "poc_writer": "llm", "normal_use": "llm",
-    "prove": "code", "recorder": "llm", "gate2": "gate",
+    "prove": "code", "review": "llm", "recorder": "llm", "gate2": "gate",
 }
 LLM_NODES = tuple(n for n, k in NODE_KIND.items() if k == "llm")
 MAIN_NODES = tuple(n for n, k in NODE_KIND.items() if k == "main")  # the Orchestrator itself answers, no subagent
@@ -93,6 +93,11 @@ def _other(b: Body) -> bool:
 
 def _proved_other(s: State) -> bool:
     return bool((s.get("current") or {}).get("other_defect"))
+
+
+def _reviews(b: Body, c: dict) -> bool:
+    """A proof code confirmed: a model that did not write it says what it rests on, before the Orchestrator judges."""
+    return _stages(c) and c["graph"].get("review") is True and b.get("verdict") == "confirmed" and not _other(b)
 
 
 def _at_its_end(b: Body) -> bool:
@@ -321,8 +326,11 @@ _ROWS: list[tuple[str, str, str, Guard, tuple[tuple[str, ...], ...], str]] = [
      (("set_grade_from_body",),), "not confirmed, and another attempt would not change that"),
     ("E31", "prove", "recorder", lambda s, b, c: b.get("verdict") == "not_runnable" and not _stages(c),
      (("set_grade_from_body",),), "not runnable"),
-    ("E54", "prove", "steer", lambda s, b, c: not _other(b) and _stages(c), (("stage", "proof"),),
+    ("E54", "prove", "steer", lambda s, b, c: not _other(b) and _stages(c) and not _reviews(b, c), (("stage", "proof"),),
      "proof judged by code, the Orchestrator finds out what it shows"),
+    # The review adds a statement next to the verdict. It changes no verdict and no edge.
+    ("E92", "prove", "review", lambda s, b, c: _reviews(b, c), (("stage", "proof"),), "confirmed by code, another model reviews it"),
+    ("E93", "review", "steer", _always, (("reviewed",),), "review written, the Orchestrator finds out what the proof shows"),
     ("E27", "recorder", "gate2", lambda s, b, c: not _stages(c), (), "record written"),
     ("E55", "recorder", "steer", lambda s, b, c: _stages(c), (("stage", "notes"),), "record written, the Orchestrator judges it"),
     ("E28", "gate2", "enumerate", lambda s, b, c: b.get("decision") == "approve",
@@ -356,6 +364,7 @@ _ROWS += [
 
 # Without a comparison the proof still runs, but cannot be `confirmed` (prove.judge).
 _ROWS.append(("E33z", "normal_use", "prove", lambda s, b, c: b.get("commit_failed") is True, (), "no comparison"))
+_ROWS.append(("E33y", "review", "steer", lambda s, b, c: b.get("commit_failed") is True, (), "no review"))
 
 
 def _not_failed(g: Guard) -> Guard:
