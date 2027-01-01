@@ -21,7 +21,7 @@ VALUES = {"reason": {"hypothesis", "no_issue", "other_defect"}, "check": {"verif
           "emulate": {"local_trigger", "no_trigger", "not_emulatable"},
           "prove": {"confirmed", "danger_possible", "crash_only", "failed", "launch_error", "not_runnable"}}
 STOPS = {("reason", "no_issue"), ("check", "mismatch"), ("emulate", "no_trigger")}
-PATH_NODES = ("summarize", "reason", "check", "emulate", "steer", "handoff", "dup_checker", "gate1", "poc_writer", "normal_use", "prove",
+PATH_NODES = ("screen", "summarize", "reason", "check", "emulate", "steer", "handoff", "dup_checker", "gate1", "poc_writer", "normal_use", "prove",
               "recorder", "gate2")
 CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 

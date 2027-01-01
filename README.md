@@ -62,6 +62,7 @@ flowchart TD
 
 | 에이전트 | 하는 일 | 모델 |
 |---|---|---|
+| `screen` | `graph.screen`을 켰을 때만. 경로를 먼저 읽고 지금 볼지 큐 끝으로 미룰지 이유와 함께 답함 | GLM 5.3 flash |
 | `summarize` | 경로에 있는 함수를 사실만 요약 | DeepSeek v4.1 flash |
 | `reason` | 조사와 가설, 재현 스크립트 | Claude Sonnet 5.6 |
 | `dup-checker` | 이미 공개된 버그인지 웹 검색 | Claude Haiku 5.5 |
@@ -204,6 +205,7 @@ coldtrace report uftpd --path p0001                 # 특정 경로의 상세 �
 | `lab.poc_calls` | 30 | PoC 시도 한 번에 `poc-writer`가 실험실을 쓸 수 있는 횟수 |
 | `lab.normal_calls` | 15 | `normal-use`가 실험실을 쓸 수 있는 횟수 |
 | `graph.normal_use` | `true` | 가져온 값으로 증명할 때 정상 사용과 비교할지 |
+| `graph.screen` | `false` | 값싼 모델이 경로를 먼저 읽고 덜 중요한 것을 큐 끝으로 미룰지. 버리지 않으므로, 큐를 끝까지 돌면 비용이 늘고 도중에 멈출 때만 아낌 |
 | `graph.review` | `true` | 확정된 증명을 다른 모델이 검토할지 |
 
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다. 에이전트마다 쓴 모델은 분석을 시작할 때 `runs/<id>/config.json`의 `models`에 남습니다.

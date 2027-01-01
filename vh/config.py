@@ -23,6 +23,9 @@ DEFAULTS: dict[str, Any] = {
     "run_script": {"timeout_s": 30, "max_out": 8000},
     "graph": {"N_CHECK": 2, "N_EMU": 2, "N_PROVE": 3, "commit_retries": 2, "summarize_batch": 8,
               "coverage": True, "open_claims": True,
+              # a cheap model reads each path before the hypothesis stage and may put it off to the end of the queue (SPEC
+              # 11.15). It saves only when a run ends before the queue does; run to the end, it costs more
+              "screen": False,
               # another agent tries to get what a PoC brought back without the defect (SPEC 11.12)
               "normal_use": True,
               # a model that wrote neither the hypothesis nor the PoC says what each confirmed proof rests on (SPEC 11.14)

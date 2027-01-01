@@ -244,12 +244,16 @@ def _finding(ho: dict[str, Any]) -> dict[str, Any]:
 def _task(layout: Layout, state: dict[str, Any], node: str, cfg: dict[str, Any], out: Path) -> dict[str, Any]:
     cur = state.get("current") or {}
     t = state["target"]
+    if node == "screen":
+        question = QUESTION.get(cur["path"].get("view"))
+        return {"path": cur["path"], **({"question": question} if question else {}), "found_in_this_run": found_here(layout, state)}
     if node == "summarize":
         return {"functions": cur["missing_summaries"][: cfg["graph"]["summarize_batch"]]}
     if node == "reason":
         question = QUESTION.get(cur["path"].get("view"))
         prev = latest_out(layout, state["run_id"], cur["path_id"], "reason") if cur.get("only") else None
-        return {"path": cur["path"], **({"question": question} if question else {}),
+        # not why it was put off: reason judges the code itself
+        return {"path": {k: v for k, v in cur["path"].items() if k != "screened"}, **({"question": question} if question else {}),
                 "related_records": select.related(layout, state),
                 "found_in_this_run": found_here(layout, state),
                 **({"only": cur["only"], "previous": layout.rel(prev)} if prev else {})}
