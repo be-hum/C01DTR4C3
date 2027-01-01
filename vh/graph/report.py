@@ -186,6 +186,8 @@ def text(layout: Layout, s: dict[str, Any], limit: int | None = None) -> str:
     brief = [(v, [r["path_id"] for r in results if r["verdict"] == v]) for v in BRIEF]
     if any(ids for _, ids in brief):
         out += ["", "## 나머지 경로", *(f"- {VERDICT[v][0]}(`{v}`): {', '.join(ids)}" for v, ids in brief if ids)]
+    if by.get("error"):
+        out += ["", f"오류로 끝나 검사하지 못한 경로가 {by['error']}개 있습니다. 원인을 고친 뒤 `coldtrace retry`로 다시 넣을 수 있습니다."]
     if s.get("unopened"):
         out += ["", "## 이름만 나오고 보지 못한 곳", "오케스트레이터가 의심한 곳이지만, 추가 경로 한도 때문에 분석하지 않았습니다.",
                 *(f"- `{u['site']}` ({u['from_path']}에서 언급): \"{_one_line(u['what'])}\"" for u in s["unopened"])]

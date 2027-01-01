@@ -30,7 +30,11 @@ def related(layout: Layout, state: dict[str, Any]) -> list[dict[str, Any]]:
         r = read_json(p)
         if r.get("verdict") == "error" or (r["run_id"], r["path_id"]) == (state["run_id"], cur["path_id"]):
             continue
-        n = score(r, key)
+        # Only what is about this code or this product: the same name of a library function says nothing about another
+        # program, and what was found there stays there.
+        about = (set(r.get("fn_hashes") or []) & set(key["fn_hashes"]) or r.get("run_id") == state["run_id"]
+                 or (t.get("product") and r.get("product") == t.get("product")))
+        n = score(r, key) if about else 0
         if n:
             found.append((n, r.get("at") or "", r["run_id"], r["path_id"], r))
     found.sort(key=lambda x: x[:4], reverse=True)

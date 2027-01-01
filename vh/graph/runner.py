@@ -17,8 +17,8 @@ from typing import Any
 
 from vh import schemas
 from vh.graph import explain, report
-from vh.graph.edges import AGENT_NAME, LLM_NODES, MAIN_NODES, NODE_KIND, GraphError
-from vh.graph.effects import step
+from vh.graph.edges import AGENT_NAME, LLM_NODES, MAIN_NODES, NODE_KIND, PATH_CODE_NODES, GraphError
+from vh.graph.effects import requeue, step
 from vh.graph.gain import rank, strong
 from vh.graph.gates import Refused, open_gates, valid_decision, write_decision
 from vh.graph.state import (
@@ -32,7 +32,7 @@ from vh.graph.state import (
     transaction,
 )
 from vh.hooks_policy import agent_prompt
-from vh.ids import new_run_id, utc_now
+from vh.ids import new_run_id, path_id, utc_now
 from vh.jsonio import dumps, read_json, sha256_file, write_json, write_text
 from vh.kb import records, store
 from vh.nodes import (
@@ -68,6 +68,23 @@ def _alloc(s: dict[str, Any], scope: str, node: str) -> int:
 def _envelope(s: dict[str, Any], node: str, scope: str, k: int, body: dict[str, Any]) -> dict[str, Any]:
     return {"schema": f"snitch/{node}/v1", "node": node, "run_id": s["run_id"], "path_id": scope, "attempt": k,
             "inputs": [], "body": body, "note": {"reasoning": "", "rejected": [], "open_questions": []}}
+
+
+def _stall(s: dict[str, Any], node: str, error: str) -> bool:
+    """A step of one path produced nothing at all: an agent that never answered, or code that raised. The cause may lie outside
+    the path (a usage limit, a service that is down), so the first time the run stops and keeps the path where it is. True then.
+    The second time for the same step it is taken to lie with the path."""
+    key = f"{scope_of(s, node)}/{node}"
+    if key in s.get("stalls", []):
+        return False
+    s["stalls"] = [*s.get("stalls", []), key]
+    s["halt"] = {"node": node, "error": error}
+    return True
+
+
+def _unstall(s: dict[str, Any], node: str) -> None:
+    if (key := f"{scope_of(s, node)}/{node}") in s.get("stalls", []):
+        s["stalls"].remove(key)
 
 
 def _run_tasks(layout: Layout, s: dict[str, Any], body: dict[str, Any], tasks: list[dict[str, Any]]) -> None:
@@ -257,7 +274,11 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
             s["status"] = "running"  # re-run the node that failed
         out: dict[str, Any]
         defer = cfg["graph"].get("defer_gates") is True
-        while True:
+        halt = s.pop("halt", None)  # said once; the next `vh next` tries the same step again
+        if halt:
+            s["status"] = "failed"
+            out = {"action": "error", **halt}
+        while not halt:
             n = s["node"]
             if n == "enumerate" and s.get("waiting"):  # between two paths: answers go first
                 if w := _answered(layout, s):
@@ -289,10 +310,19 @@ def next_(layout: Layout, run_id: str, registry: Mapping[str, CodeNode] | None =
                 try:
                     body = registry[n](ctx)
                 except Exception as exc:  # a node failure stops the run visibly; it never picks an edge
-                    write_json(d / "error.json", {"node": n, "error": f"{type(exc).__name__}: {exc}"})
-                    s["status"] = "failed"
-                    out = {"action": "error", "node": n, "error": f"{type(exc).__name__}: {exc}"}
-                    break
+                    error = f"{type(exc).__name__}: {exc}"
+                    write_json(d / "error.json", {"node": n, "error": error})
+                    if n not in PATH_CODE_NODES or _stall(s, n, error):
+                        s.pop("halt", None)
+                        s["status"] = "failed"
+                        out = {"action": "error", "node": n, "error": error}
+                        break
+                    body = {"commit_failed": True, "errors": [error[:500]]}
+                    write_json(d / "commit_failed.json", _envelope(s, n, scope, k, body))
+                    s, _, tasks = step(s, n, body, cfg, body_ref=layout.rel(d / "commit_failed.json"), at=utc_now())
+                    _run_tasks(layout, s, body, tasks)
+                    continue
+                _unstall(s, n)
                 write_json(d / "out.json", _envelope(s, n, scope, k, body))
                 s, _, tasks = step(s, n, body, cfg, body_ref=layout.rel(d / "out.json"), at=utc_now())
                 _run_tasks(layout, s, body, tasks)
@@ -479,6 +509,12 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
         if errs:
             p["commit_tries"] += 1
             if p["commit_tries"] > cfg["graph"]["commit_retries"]:
+                # not a wrong answer but none at all: do not spend the path, and with it the queue, on an outage
+                if node in LLM_NODES and not layout.abs(p["out"]).is_file() and _stall(
+                        s, node, f"{AGENT_NAME[node]} gave no answer in {p['commit_tries']} tries. Check the usage limit and "
+                                 "the model provider; the next `vh next` tries again"):
+                    p["commit_tries"] = 0
+                    return {"run": run_id, "ok": False, "gave_up": True, "stopped": True, "errors": errs}
                 body = {"commit_failed": True, "errors": errs[:20]}
                 fail = layout.abs(p["dir"]) / "commit_failed.json"
                 write_json(fail, _envelope(s, node, scope_of(s, node), p["attempt"], body))
@@ -496,12 +532,32 @@ def commit(layout: Layout, run_id: str, name: str) -> dict[str, Any]:
                     "then": f"call {AGENT_NAME[node]} again with {p['in']} (retry_errors filled)" if node in LLM_NODES
                     else f"write {p['out']} again with `errors` fixed, then run the same commit"}
         assert env is not None
+        _unstall(s, node)
         write_json(layout.abs(p["out"]), env)
         facts = _commit_facts(layout, s, node, env, cfg)
         s, edge, tasks = step(s, node, env["body"], cfg, body_ref=p["out"], facts=facts, at=utc_now())
         _run_tasks(layout, s, env["body"], tasks)
         t.state = s
         return {"run": run_id, "ok": True, "edge": edge.id, "to": edge.dst}
+
+
+# ---- vh retry -------------------------------------------------------------------------------------------------------
+def retry(layout: Layout, run_id: str) -> dict[str, Any]:
+    """Queue the paths that ended in `error` again."""
+    cfg = run_config(layout, run_id)
+    with transaction(layout, run_id, cfg["state"]["lock_timeout_s"]) as t:
+        s = t.state
+        was = [r["path_id"] for r in s["results"] if r["verdict"] == "error"]
+        if not was:
+            t.abort = True
+            return {"run": run_id, "ok": True, "queued": [], "message": "오류로 끝난 경로가 없습니다."}
+        known = {p["path_id"]: p for p in read_json(layout.run_dir(run_id) / "paths.json")}
+        known.update({p["path_id"]: p for h in s["history"] for p in (h.get("facts") or {}).get("follow_up") or []})
+        top = steer.highest_path(s)
+        again = [{**known[pid], "path_id": path_id(top + i)} for i, pid in enumerate(was, 1)]
+        t.state = requeue(s, {"was": was, "follow_up": again}, at=utc_now())
+    return {"run": run_id, "ok": True, "queued": [p["path_id"] for p in again], "was": was,
+            "message": f"오류로 끝난 경로 {len(was)}개를 다시 넣었습니다. coldtrace를 실행하면 이어집니다."}
 
 
 # ---- vh status / vh replay ----------------------------------------------------------------------------------------
@@ -520,6 +576,9 @@ def replay(layout: Layout, run_id: str) -> dict[str, Any]:
     s = read_json(layout.run_dir(run_id) / "state.initial.json")
     for h in stored["history"]:
         body = {} if h["body_ref"] is None else read_json(layout.abs(h["body_ref"]))["body"]
+        if h["edge"] == "RETRY":
+            s = requeue(s, h["facts"], at=h.get("at"))
+            continue
         try:
             s, edge, _ = step(s, h["from"], body, cfg, body_ref=h["body_ref"], facts=h.get("facts"))
         except GraphError as exc:
@@ -544,6 +603,7 @@ __all__ = [
     "create_run",
     "next_",
     "replay",
+    "retry",
     "run_config",
     "status",
     "write_decision",
