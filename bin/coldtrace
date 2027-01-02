@@ -9,16 +9,22 @@
 #                                             several), or wait for you when there is none (type the path of a binary)
 #   bin/coldtrace <claude options or prompt>  the same, with your own arguments for claude
 #   --fast (default) | --precise              how a new analysis works (vh/config.py MODES); an old one keeps its own
+#   --use <name>                              try the model of [endpoints.<name>] (coldtrace.toml) in a new analysis
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"
 front="$ROOT/infra/front.py"
 args=()
+use_next=""
 for a in "$@"; do
+  if [ -n "$use_next" ]; then export COLDTRACE_USE="$a"; use_next=""; continue; fi
   case "$a" in
+    --use) use_next=1 ;;
+    --use=*) export COLDTRACE_USE="${a#--use=}" ;;
     --fast|--precise) export COLDTRACE_MODE="${a#--}" ;;
     *) args+=("$a") ;;
   esac
 done
+[ -z "$use_next" ] || { echo "coldtrace: --use 뒤에 endpoints 이름이 필요합니다" >&2; exit 2; }
 set -- ${args[@]+"${args[@]}"}
 case "${1:-}" in
   setup|doctor|status|list|report|help|-h|--help) exec python3 "$front" "$@" ;;
@@ -80,6 +86,9 @@ fi
 # the session's models are those of the analysis it goes on with; checked before anything is asked of a model
 COLDTRACE_MODE="$(python3 "$front" _mode "$wanted")" || exit 1
 export COLDTRACE_MODE
+# like the mode, an analysis that goes on keeps the endpoint it was started with
+COLDTRACE_USE="$(python3 "$front" _use)" || exit 1
+export COLDTRACE_USE
 loop="Run the Orchestrator loop from your project instructions until it says stop. Run each vh command on its own."
 if [ -s runs/ACTIVE ]; then
   next="$(python3 "$front" _next)" || { python3 "$front" _failed "$next"; exit 1; }

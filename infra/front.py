@@ -53,6 +53,7 @@ USAGE = """사용법
   coldtrace <바이너리> [옵션]               새 분석 시작 (옵션: --product 이름 --version 버전 등)
       --fast      (기본) 한 대상에서 가장 심각한 취약점을 빨리: 경로 30개, 첫 증명에서 멈춤
       --precise   전체를 꼼꼼히: 경로 200개, Claude 모델, 재검토와 재시도 포함
+      --use 이름  coldtrace.toml의 [endpoints.이름] 모델로 시험 (모드와 함께 쓸 수 있음)
   coldtrace                                하던 분석 이어가기 (여러 개면 선택)
   coldtrace resume [대상|번호]              대상 이름이나 번호로 분석 바로 이어가기
   coldtrace status [대상|번호]              현재 분석과 서비스 상태 한눈에 보기
@@ -416,6 +417,25 @@ def run_mode(layout: Layout, rid: str) -> str | None:
         return None
 
 
+def run_use(layout: Layout, rid: str) -> str:
+    try:
+        return str(json.loads((layout.run_dir(rid) / "config.json").read_text(encoding="utf-8")).get("use") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def session_use(layout: Layout) -> str:
+    """The endpoint tried in the session about to open: that of the analysis it goes on with, else the one asked for."""
+    wanted = os.environ.get("COLDTRACE_USE")
+    rid = active_run(layout)
+    if any(r["run"] == rid and r["resumable"] for r in report.runs(layout)):
+        use = run_use(layout, rid)
+        if wanted is not None and wanted != use:
+            say(f"이 분석은 {use or '기본 모델'}로 시작해서 그대로 이어갑니다. --use는 새 분석에만 적용됩니다.")
+        return use
+    return config.load(ROOT)["use"]
+
+
 def claude_login() -> bool | None:
     """None: cannot tell."""
     if os.environ.get("COLDTRACE_ANTHROPIC_KEY") or (KEY.parent / "anthropic.key").is_file():
@@ -440,15 +460,19 @@ def session_mode(layout: Layout, wanted: str) -> int:
         say(f"coldtrace: 알 수 없는 모드입니다: {mode} (fast 또는 precise)")
         return 1
     say(f"coldtrace: {mode} 모드")
-    # both modes call models of OpenCode and of Anthropic
-    if not os.environ.get(KEY_ENV) and not (KEY.is_file() and KEY.read_text().strip()):
+    # both modes call models of OpenCode and of Anthropic, unless an endpoint's model takes their place
+    use = session_use(layout)
+    if use:
+        os.environ["COLDTRACE_USE"] = use
+        say(f"coldtrace: {use}의 모델을 시험합니다 (재검토 단계는 제 모델 그대로)")
+    elif not os.environ.get(KEY_ENV) and not (KEY.is_file() and KEY.read_text().strip()):
         say(f"coldtrace: OpenCode API 키가 없어 {mode} 모드를 쓸 수 없습니다. 넣으려면: coldtrace setup")
         return 1
     if claude_login() is False:
-        if mode == "precise":
+        if mode == "precise" and not use:
             say("coldtrace: Claude 로그인이 없어 precise 모드를 쓸 수 없습니다. 로그인: claude auth login")
             return 1
-        say("coldtrace: Claude 로그인이 없습니다. fast 모드의 재검토 단계는 건너뜁니다. 로그인: claude auth login")
+        say(f"coldtrace: Claude 로그인이 없습니다. {mode} 모드의 재검토 단계는 건너뜁니다. 로그인: claude auth login")
     if config.load(ROOT, mode)["agents"].get("dup-checker", {}).get("tools", "").startswith("mcp__search"):
         try:
             up = subprocess.run([str(ROOT / "infra" / "searxng.sh")], stdout=sys.stderr).returncode == 0
@@ -896,9 +920,13 @@ def main(argv: list[str]) -> int:
         if cmd == "_parse":
             return _parse_launch(layout, rest)
         if cmd == "_before_run":
+            config.load(ROOT)  # a wrong --use stops here, with its reason, not inside `vh run`
             return before_run(layout, rest[0], rest[1:])
         if cmd == "_mode":
             return session_mode(layout, rest[0] if rest else "")
+        if cmd == "_use":
+            print(session_use(layout))
+            return 0
         if cmd == "_before_open":
             return before_open(layout)
         if cmd == "_next":
@@ -907,6 +935,9 @@ def main(argv: list[str]) -> int:
             return failed(layout, rest[0])
         if cmd == "_choose_target":
             return choose_target(layout, rest[0])
+    except ValueError as exc:  # settings that cannot work, e.g. --use with no such endpoint
+        say(f"coldtrace: {exc}")
+        return 1
     except KeyboardInterrupt:
         say("\n취소했습니다.")
         return 130

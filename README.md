@@ -234,6 +234,22 @@ coldtrace ./target --precise                        # 꼼꼼한 모드로 새 �
 | `graph.screen` | `false` | 값싼 모델이 경로를 먼저 읽고 덜 중요한 것을 큐 끝으로 미룰지. 버리지 않으므로, 큐를 끝까지 돌면 비용이 늘고 도중에 멈출 때만 아낌 |
 | `graph.review` | `true` | 확정된 증명을 다른 모델이 검토할지 |
 
+### 다른 모델 시험하기
+
+Anthropic Messages API(`/v1/messages`)를 받는 서버면 `coldtrace.toml`에 주소를 적어 시험할 수 있습니다.
+
+```toml
+[endpoints.lab]
+url = "http://127.0.0.1:4000"
+model = "my-model"
+key_env = "LAB_API_KEY"   # 키가 든 환경 변수. 키가 필요 없으면 생략
+context = 200000          # 모델의 문맥 길이(토큰, 최소 100000). 생략하면 Claude Code는 1M으로 봅니다
+```
+
+`bin/coldtrace --use lab <바이너리>`는 Orchestrator와 모든 에이전트를 그 모델로 돌립니다. 재검토(`review`)는 증명을 만든 모델과 달라야 해서 원래 모델을 씁니다. 항상 쓰려면 `coldtrace.toml` 맨 위에 `use = "lab"`을 적습니다. 한 역할만 바꾸려면 `--use` 없이 `[agents.reason]`에 `model = "my-model@lab"`을 적습니다. 이어가는 분석은 시작할 때의 이름을 그대로 쓰고, 주소를 고치면 고친 주소로 갑니다.
+
+주의: 분석 대상의 코드가 그 주소로 전송됩니다. Claude 로그인과 OpenCode 키는 그 주소로 보내지 않습니다.
+
 에이전트의 모델은 `.claude/agents/*.md`의 `model`에서 바꿉니다. 창의 모델은 환경 변수 `COLDTRACE_ORCHESTRATOR_MODEL`로 바꿉니다. 에이전트마다 쓴 모델은 분석을 시작할 때 `runs/<id>/config.json`의 `models`에 남습니다.
 
 ## 안전장치와 외부로 나가는 정보
