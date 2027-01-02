@@ -37,6 +37,21 @@ def load_rules(path: Path = RULES_FILE) -> dict[str, Any]:
             "raw": raw}
 
 
+def library_calls(program: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
+    """A statically linked program has the C library inside, so its strcpy is a function like any other and no call would be
+    marked. There, calls of a function with a listed name count as calls of the library. In other programs such a name
+    belongs to the program itself and nothing changes. Without symbols there is no name to go by."""
+    own = {f["id"].split("!")[0] for f in program["functions"]
+           if f["name"] in ("__libc_start_main", "__uClibc_main") and not f["is_thunk"]}
+    named = {*rules["index"]["sources"], *rules["index"]["sinks"], *rules["index"]["checks"]}
+    if not own:
+        return program
+    return {**program, "callgraph": [
+        {**e, "kind": "external", "callee": f"{e['callee_name']}@?"}
+        if e["kind"] == "direct" and e["callee_name"] in named and e["site"].split("!")[0] in own else e
+        for e in program["callgraph"]]}
+
+
 def _site_entry(kind: str, e: dict[str, Any], rule_name: str, rule: dict[str, Any], via: str) -> dict[str, Any]:
     d = {"fn": e["caller"], "site": e["site"], "rule": rule_name, "callee": e["callee"], "via": via}
     if kind == "sources":
@@ -208,8 +223,9 @@ def run(ctx: Any) -> dict[str, Any]:
     from vh.ghidra import manage
 
     run_dir = ctx.layout.run_dir(ctx.run_id)
-    program = read_json(run_dir / "program.json")
-    res = mark(program, load_rules(), int(ctx.cfg["mark"]["wrapper_max_bytes"]),
+    rules = load_rules()
+    program = library_calls(read_json(run_dir / "program.json"), rules)
+    res = mark(program, rules, int(ctx.cfg["mark"]["wrapper_max_bytes"]),
                lambda site: manage.op(ctx.layout, "callsite_args", site=site),
                (lambda sites: manage.op(ctx.layout, "sink_facts", sites=sites))
                if ctx.cfg["mark"].get("drop_safe") else None,

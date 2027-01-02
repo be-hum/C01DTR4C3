@@ -23,6 +23,7 @@ from vh.ids import path_id
 from vh.jsonio import read_json, write_json
 from vh.kb import store
 from vh.nodes.mark import load_rules
+from vh.nodes.views import lead_shape
 
 MAX_OTHERS = 8  # listed in one queue entry besides its own path
 
@@ -216,6 +217,10 @@ def enumerate_paths(program: dict[str, Any], marks: dict[str, Any], cfg: dict[st
     out = queue([s for s in marks["sinks"] if "view" not in s], int(ecfg["max_paths"]))
     for view, places in (ecfg.get("views") or {}).items():  # absent in runs made before the setting
         found = {f"{s['rule']}@{s['site']}": s for s in marks["sinks"] if s.get("view") == view}
+        if view == "shapes":  # calls, so some have a path of their own already: no second one for the same question
+            have = {p["sink"].partition("@")[2] for p in out}
+            left = {s["fn"]: [w for w in s["spots"] if w["at"] not in have] for s in found.values()}
+            found = {f"{s['rule']}@{s['site']}": {**s, "view": view} for s in (lead_shape(f, w) for f, w in left.items() if w)}
         out += [{**p, "view": view, "spots": found[p["sink"]]["spots"]} for p in queue(list(found.values()), int(places))]
     out.sort(key=_order)  # keeps the order within each viewpoint
     if only and not out:

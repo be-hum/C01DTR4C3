@@ -22,4 +22,5 @@ bin/loop_writes: src/loop_writes.c  # optimized a little: pointers that move sta
 bin/%: src/%.c src/net.h
 	$(CC) $(CFLAGS) -o $@ $<
 .PHONY: all
-all: bin/fields
+all: bin/fields bin/shapes
+bin/shapes: CFLAGS += -O1 -fno-inline

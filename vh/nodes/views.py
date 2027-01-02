@@ -17,12 +17,17 @@ system more than once, or check one and use one.
 `rights`: who may do what. Places are functions that change or check users, rights, passwords or certificates.
 `queries`: input becomes part of a query or pattern that another program or library interprets.
 These three are found by the names of library functions (`CALLS`) and break no memory.
+
+`shapes`: a call handles its data the way calls behind published vulnerabilities did (ghidra/behaviours.py): the name says
+what is done, the data flow says whether it is a place. A call that already has a path of its own is not examined again.
 """
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
+
+from vh.ghidra import behaviours
 
 Op = Callable[..., Any]
 BATCH = 50  # functions per request to the service: it answers nobody else meanwhile
@@ -51,6 +56,14 @@ QUESTION = {
     "queries": "Can input change the meaning of what is built here, not only its data? `spots` lists the calls that hand a query, "
                "pattern or command line to something that interprets it. Follow how the text is put together: which characters are "
                "special there, where are they escaped, and by the same rules?",
+    "shapes": "A call here handles its data the way calls behind published vulnerabilities did. Is it the same here? `spots` lists "
+              "the calls with their shape. `other_length`: the length of the copy and the size of its destination come from "
+              "different numbers: what decides each, and can input make the length the larger one, or negative? `checked` only "
+              "says that something compares the length before; such a comparison is often the wrong one. `size_math`: the size of "
+              "an allocation is a product or a sum: can it wrap, or be smaller than what is written later? `send_length`: the "
+              "number of bytes that leave does not come from what filled the buffer: can it be more, so that other data "
+              "leaves? `free_kept`: the freed pointer stays where it is kept: which later call, request or error path uses or "
+              "frees it again? `built_format`: a text made at run time is used as a format: can input put a % into it?",
 }
 # library functions (without a leading `__` and a trailing `64` or `_2`) by what they mean for a viewpoint
 CHECKS = frozenset(("access", "faccessat", "euidaccess", "eaccess", "stat", "lstat", "fstatat", "newfstatat", "xstat", "lxstat", "fxstatat",
@@ -73,6 +86,10 @@ CALLS = {
 }
 CWE = {"names": ["CWE-59", "CWE-367"], "rights": ["CWE-284", "CWE-273"], "queries": ["CWE-74", "CWE-89"]}
 # how suspicious a place is: input chooses the bytes and nothing compares the position; the rest is `value`
+# shape -> (how suspicious, weakness)
+SHAPES: dict[str, tuple[float, list[str]]] = {
+    "built_format": (0.9, ["CWE-134"]), "other_length": (0.8, ["CWE-130", "CWE-787"]), "send_length": (0.8, ["CWE-126", "CWE-200"]),
+    "size_math": (0.7, ["CWE-190", "CWE-131"]), "free_kept": (0.5, ["CWE-415", "CWE-416"])}
 RISK = {("none", "data"): 0.9, ("none", "const"): 0.6, ("value", "data"): 0.6, ("value", "const"): 0.5}
 
 
@@ -133,7 +150,51 @@ def find_calls(view: str) -> Callable[..., list[dict[str, Any]]]:
     return find_them
 
 
-FIND = {"write": find_writes, "names": find_names, "rights": find_calls("rights"), "queries": find_calls("queries")}
+def _formats(program: dict[str, Any], op: Op) -> dict[str, list[str]]:
+    """Calls that pass a built text as format: to printf and the like, and to functions that hand the format on to them."""
+    calls: dict[str, dict[str, int]] = defaultdict(dict)
+    for e in program["callgraph"]:
+        if e["kind"] in ("external", "cross_binary") and (n := _plain(e.get("callee_name"))) in behaviours.FORMAT:
+            calls[e["caller"]][e["site"]] = behaviours.format_at(e["callee_name"], n)
+    out: dict[str, list[str]] = defaultdict(list)
+    done: set[str] = set()
+    for _ in range(3):  # printf, what wraps it, what wraps that
+        passes: dict[str, int] = {}
+        fns = sorted(calls)
+        for i in range(0, len(fns), BATCH):
+            for fn, got in op("formats", calls={f: calls[f] for f in fns[i:i + BATCH]}).items():
+                out[fn] += got["built"]
+                if got["passes"] is not None and fn not in done:
+                    passes[fn] = got["passes"]
+        done |= set(passes)
+        calls = defaultdict(dict)
+        for e in program["callgraph"]:
+            if e["kind"] in ("direct", "cross_binary") and e["callee"] in passes:
+                calls[e["caller"]][e["site"]] = passes[e["callee"]]
+    return {fn: sites for fn, sites in out.items() if sites}
+
+
+def lead_shape(fn: str, spots: list[dict[str, Any]]) -> dict[str, Any]:
+    """One entry per function, led by its most suspicious call."""
+    spots = sorted(spots, key=lambda w: (-SHAPES[w["kind"]][0], w.get("checked", False), w["at"]))
+    risk, cwe = SHAPES[spots[0]["kind"]]
+    return {"fn": fn, "site": spots[0]["at"], "rule": spots[0]["kind"], "callee": None, "via": "view", "cwe": cwe, "risk": risk,
+            "spots": spots[:MAX_SPOTS]}
+
+
+def find_shapes(program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[dict[str, Any]]:
+    spots: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    calls = _calls(program, behaviours.NAMES)
+    fns = sorted(calls)
+    for i in range(0, len(fns), BATCH):
+        for fn, found in op("behaviours", calls={f: calls[f] for f in fns[i:i + BATCH]}).items():
+            spots[fn] += found
+    for fn, sites in _formats(program, op).items():
+        spots[fn] += [{"at": s, "kind": "built_format"} for s in sites]
+    return [lead_shape(fn, found) for fn, found in sorted(spots.items())]
+
+
+FIND = {"shapes": find_shapes, "write": find_writes, "names": find_names, "rights": find_calls("rights"), "queries": find_calls("queries")}
 
 
 def find(cfg: dict[str, Any], program: dict[str, Any], marks: dict[str, Any], op: Op) -> list[dict[str, Any]]:

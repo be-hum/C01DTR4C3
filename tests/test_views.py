@@ -34,12 +34,17 @@ def write(at: str, limit: str = "none", value: str = "data") -> dict[str, Any]:
     return {"at": at, "limit": limit, "value": value, "to": "param"}
 
 
+def one_write_each(name: str, fns: list[str]) -> dict[str, Any]:
+    """Answers for the service: every function after the first writes in a loop."""
+    return {f: [write(f + "f")] for f in fns[1:]}
+
+
 def test_other_viewpoints_do_not_change_the_queue_of_calls(cfg):
     program, marks = world(5)
     cfg["enumerate"].update(max_paths=2, views={"write": 0})
     plain = enumerate_paths(program, marks, cfg, RULES)
     cfg["enumerate"]["views"] = {"write": 3}
-    marks["sinks"] += views.find(cfg, program, marks, lambda name, fns: {f: [write(f + "f")] for f in fns[1:]})
+    marks["sinks"] += views.find(cfg, program, marks, one_write_each)
     got = enumerate_paths(program, marks, cfg, RULES)
     strip = [{k: v for k, v in p.items() if k != "path_id"} for p in got if "view" not in p]
     assert strip == [{k: v for k, v in p.items() if k != "path_id"} for p in plain] and len(plain) == 2
@@ -53,6 +58,7 @@ def test_other_viewpoints_do_not_change_the_queue_of_calls(cfg):
 
 def test_one_entry_per_function_led_by_its_most_open_write(cfg):
     program, marks = world(2)
+    cfg["enumerate"]["views"]["shapes"] = 0
     marks["open_reads"] = [{"fn": "x!0x2", "site": "x!0x20", "rule": "read", "callee": "read@?"}]
     found = views.find(cfg, program, marks, lambda name, fns: {
         "x!0x2": [write("x!0x21", "const"), write("x!0x22", "value"), write("x!0x23")], "x!0x3": [write("x!0x31", "const")]})
@@ -64,7 +70,8 @@ def test_one_entry_per_function_led_by_its_most_open_write(cfg):
 
 def test_only_sink_also_finds_a_place_of_another_viewpoint(cfg):
     program, marks = world(2)
-    marks["sinks"] += views.find(cfg, program, marks, lambda name, fns: {f: [write(f + "f")] for f in fns[1:]})
+    cfg["enumerate"]["views"]["shapes"] = 0
+    marks["sinks"] += views.find(cfg, program, marks, one_write_each)
     cfg["enumerate"]["only_sink"] = "x!0x3f"
     assert [p["sink"] for p in enumerate_paths(program, marks, cfg, RULES)] == ["loop_write@x!0x3f"]
     cfg["enumerate"]["only_sink"] = "x!0x77"
@@ -74,8 +81,9 @@ def test_only_sink_also_finds_a_place_of_another_viewpoint(cfg):
 
 def test_coverage_counts_a_viewpoint_by_itself(cfg):
     program, marks = world(3)
+    cfg["enumerate"]["views"]["shapes"] = 0
     calls = measure(program, marks, enumerate_paths(program, marks, cfg, RULES), [], cfg, RULES, set())
-    marks["sinks"] += views.find(cfg, program, marks, lambda name, fns: {f: [write(f + "f")] for f in fns[1:]})
+    marks["sinks"] += views.find(cfg, program, marks, one_write_each)
     cfg["enumerate"]["views"]["write"] = 2
     queue = enumerate_paths(program, marks, cfg, RULES)
     done = [{"path_id": p["path_id"], "verdict": "no_issue"} for p in queue]
@@ -138,3 +146,45 @@ def test_rights_and_queries():
 def test_every_viewpoint_has_its_parts(cfg):
     from vh.graph.report import VIEWS
     assert set(cfg["enumerate"]["views"]) == set(views.FIND) == set(views.QUESTION) == set(VIEWS)
+
+
+@pytest.mark.ghidra
+@pytest.mark.parametrize("analysed", ["shapes"], indirect=True)
+def test_data_flow_of_known_vulnerabilities(analysed: Analysed):
+    names = {i: n for n, i in analysed.fns.items()}
+    got = {(names[s["fn"]], w["kind"]): w.get("checked") for s in views.find_shapes(analysed.program, analysed.marks, analysed.op)
+           for w in s["spots"]}
+    # their look-alikes are absent: copy_sized, one_more, echo_string, drop_clear, destroy, greet_fixed
+    assert got == {("copy_wanted", "other_length"): False, ("copy_wrong_check", "other_length"): False, ("table", "size_math"): None,
+                   ("echo", "send_length"): False, ("drop", "free_kept"): None, ("greet", "built_format"): None}
+
+
+def test_shapes_add_only_calls_without_a_path(cfg):
+    program, marks = world(1)
+    cfg["enumerate"].update(max_paths=2, views={"shapes": 0})
+    plain = enumerate_paths(program, marks, cfg, RULES)
+    sites = [s["site"] for s in marks["sinks"]]  # all three copies have the shape; one has no place among the ranked
+    marks["sinks"].append({**views.lead_shape("x!0x1", [{"at": s, "kind": "other_length"} for s in sites]), "view": "shapes"})
+    cfg["enumerate"]["views"] = {"shapes": 5}
+    got = enumerate_paths(program, marks, cfg, RULES)
+    added = [p for p in got if p.get("view") == "shapes"]
+    assert [p["sink"] for p in got if "view" not in p] == [p["sink"] for p in plain]
+    assert [[w["at"] for w in p["spots"]] for p in added] == [[s for s in sites if not any(p["sink"].endswith(s) for p in plain)]]
+
+
+@pytest.mark.parametrize("raw, plain, at", [("printf", "printf", 0), ("__printf_chk", "printf", 1), ("__vsnprintf_chk", "vsnprintf", 4),
+                                            ("__sprintf_chk", "sprintf", 3), ("syslog", "syslog", 1)])
+def test_where_the_format_is(raw, plain, at):
+    from vh.ghidra.behaviours import format_at
+    assert format_at(raw, plain) == at
+
+
+def test_names_count_inside_a_statically_linked_program():
+    from vh.nodes.mark import library_calls, mark
+    fns = [{"id": f"x!0x{i}", "name": n, "size": 900, "fn_hash": n, "is_thunk": False}
+           for i, n in enumerate(("handle", "recv", "strcpy", "__libc_start_main"), 1)]
+    edges = [{"caller": "x!0x1", "callee": f"x!0x{i}", "callee_name": n, "site": f"x!0x9{i}", "kind": "direct"}
+             for i, n in ((2, "recv"), (3, "strcpy"))]
+    sinks = lambda fns: mark(library_calls({"functions": fns, "callgraph": edges}, RULES), RULES, 256, None)["sinks"]  # noqa: E731
+    assert [s["rule"] for s in sinks(fns)] == ["strcpy"]
+    assert sinks(fns[:3]) == []  # no C library inside: the program's own function of that name
