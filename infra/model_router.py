@@ -11,6 +11,10 @@ This proxy listens there and picks the upstream from the request's `model`:
   an identifying agent) and every request carries `x-opencode-session` (kept if the client sent one, else derived
   from the conversation's metadata.user_id), which Go asks proxies to keep.
 
+- `<model>@<name>`: the server `[endpoints.<name>]` of coldtrace.toml, which must speak the Anthropic Messages API. It
+  gets `<model>` and only its own key (`key_env`), never Claude Code's login or the OpenCode key. The file is read per
+  request, so a changed url applies without restarting the router.
+
 Bodies stream through as they arrive (SSE). `--ensure` (the SessionStart hook) starts the router in the background
 unless it already answers on its port, so a ColdTrace session never finds the endpoint down. Run: `.venv/bin/python infra/model_router.py`. Lives outside `vh/` on purpose: the analysis
 package never talks to outside hosts (tests/test_snitch.py); this only carries the LLM traffic.
@@ -23,12 +27,14 @@ import os
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+CONFIG = Path(__file__).resolve().parents[1] / "coldtrace.toml"
 KEY_DIR = Path.home() / ".config" / "snitch"
 HEALTH = "/_coldtrace_router"        # answered by the router itself, never forwarded
 LOG = Path.home() / ".cache" / "coldtrace" / "router.log"
@@ -48,8 +54,20 @@ def _key(env: str, file: str) -> str | None:
     return p.read_text().strip() if p.is_file() else None
 
 
+def endpoints() -> dict:
+    """`[endpoints.<name>]` of coldtrace.toml as upstreams, named "@<name>" so that none replaces a built-in one."""
+    try:
+        got = tomllib.loads(CONFIG.read_text(encoding="utf-8")).get("endpoints", {})
+        return {f"@{name}": {"base": e["url"], "key": os.environ.get(e.get("key_env") or "", "").strip() or None,
+                             "env": e.get("key_env") or ""}
+                for name, e in got.items() if e.get("url")}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+
+
 def upstreams() -> dict:
     return {
+        **endpoints(),
         "opencode": {"base": os.environ.get("COLDTRACE_OPENCODE_BASE", "https://opencode.ai/inference/go/anthropic"),
                      "key": _key("COLDTRACE_OPENCODE_KEY", "opencode.key"), "env": "COLDTRACE_OPENCODE_KEY",
                      "file": "opencode.key"},
@@ -78,6 +96,9 @@ def route(body: bytes) -> tuple[str, bytes, str]:
     except ValueError:
         doc = None
     model = doc.get("model", "") if isinstance(doc, dict) else ""
+    if isinstance(model, str) and "@" in model:
+        bare, _, name = model.rpartition("@")
+        return f"@{name}", json.dumps({**doc, "model": bare}).encode(), model
     if not isinstance(doc, dict) or not isinstance(model, str) or not model or model.startswith("claude"):
         return "anthropic", body, model if isinstance(model, str) else ""
     return OTHER, body, model
@@ -97,7 +118,9 @@ def session_id(client: dict, body: bytes) -> str:
 
 
 def auth_headers(name: str, key: str | None, client: dict) -> dict:
-    """OTHER always gets its own key (Bearer); Anthropic gets COLDTRACE_ANTHROPIC_KEY if set, else the client's own login."""
+    """An endpoint of coldtrace.toml gets its own key or none. OTHER always gets its own key (Bearer); Anthropic gets COLDTRACE_ANTHROPIC_KEY if set, else the client's own login."""
+    if name.startswith("@"):
+        return {"Authorization": f"Bearer {key}", "x-api-key": key} if key else {}
     if name == OTHER:
         return {"Authorization": f"Bearer {key}"}
     if key:
@@ -122,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _forward(self):
         if self.path == HEALTH:
-            body = b'{"router": "coldtrace"}'
+            body = b'{"router": "coldtrace", "endpoints": true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -133,7 +156,13 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         name, body, model = route(body)
         self._knobs = knobs(body)
-        up = (self.ups or upstreams())[name]
+        up = (self.ups or upstreams()).get(name)
+        if up is None:  # never sent elsewhere: the request holds the target's code
+            self._error(503, f"coldtrace router: no [endpoints.{name[1:]}] with a url in {CONFIG}")
+            return log(name, model, self.path, 503)
+        if name.startswith("@") and up["env"] and not up["key"]:
+            self._error(503, f"coldtrace router: no key for {name[1:]} (set {up['env']})")
+            return log(name, model, self.path, 503)
         if name == OTHER and BLOCK.exists():
             REFUSED.parent.mkdir(parents=True, exist_ok=True)
             with REFUSED.open("a", encoding="utf-8") as f:
@@ -200,10 +229,13 @@ def serve(port: int | None = None, ups: dict | None = None) -> ThreadingHTTPServ
 
 
 def probe(p: int) -> str:
-    """'router' if our router answers on 127.0.0.1:p, 'other' if something else listens there, 'free' otherwise."""
+    """'router' if our router answers on 127.0.0.1:p, 'old' if one from before endpoints does, 'other' if something else listens there, 'free' otherwise."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{p}{HEALTH}", timeout=2) as r:
-            return "router" if json.loads(r.read()).get("router") == "coldtrace" else "other"
+            got = json.loads(r.read())
+            if got.get("router") != "coldtrace":
+                return "other"
+            return "router" if got.get("endpoints") else "old"
     except urllib.error.HTTPError:
         return "other"
     except (OSError, ValueError):
@@ -211,11 +243,11 @@ def probe(p: int) -> str:
 
 
 def ensure(p: int | None = None, wait: float = 5.0, spawn=None) -> str:
-    """Start the router detached unless it already runs. Returns 'running', 'started', 'port taken' or 'failed'."""
+    """Start the router detached unless it already runs. Returns 'running', 'started', 'old', 'port taken' or 'failed'."""
     p = port() if p is None else p
     state = probe(p)
     if state != "free":
-        return "running" if state == "router" else "port taken"
+        return {"router": "running", "old": "old"}.get(state, "port taken")
     LOG.parent.mkdir(parents=True, exist_ok=True)
     (spawn or (lambda: subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve())], env={**os.environ, "COLDTRACE_ROUTER_PORT": str(p)},
@@ -231,6 +263,10 @@ def ensure(p: int | None = None, wait: float = 5.0, spawn=None) -> str:
 def main() -> int:
     if "--ensure" in sys.argv[1:]:
         state = ensure()
+        if state == "old":  # it would send a `<model>@<name>` request to OpenCode
+            print(f"coldtrace router: an older one still runs on 127.0.0.1:{port()}. Stop it (pkill -f model_router.py) "
+                  "and start again", file=sys.stderr)
+            return 1
         if state != "running":      # silent when nothing changed; otherwise one line for the session context
             print(f"coldtrace router: {state} on 127.0.0.1:{port()}" +
                   (f" (log {LOG})" if state in ("started", "failed") else
@@ -238,7 +274,8 @@ def main() -> int:
         return 0 if state in ("running", "started") else 1
     srv = serve()
     for name, up in upstreams().items():
-        how = "BLOCKED" if name == OTHER and BLOCK.exists() else "key" if up["key"] else ("Claude Code login" if name == "anthropic" else "NO KEY: " + up["env"])
+        how = ("BLOCKED" if name == OTHER and BLOCK.exists() else "key" if up["key"]
+               else "Claude Code login" if name == "anthropic" else "NO KEY: " + up["env"] if up["env"] else "no key")
         print(f"{name:9} -> {up['base']} ({how})", file=sys.stderr)
     print(f"coldtrace router on http://127.0.0.1:{srv.server_address[1]}", file=sys.stderr, flush=True)
     try:

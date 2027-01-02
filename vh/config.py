@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,11 @@ DEFAULTS: dict[str, Any] = {
     "orchestrator": {"model": "claude-opus-5-6", "effort": "", "env": {}},
     # per agent, what differs from its file in .claude/agents: model, effort, maxTurns, tools
     "agents": {},
+    # other model servers that speak the Anthropic Messages API: <name> = {url, model, key_env}. A model written
+    # "<model>@<name>" goes there (infra/model_router.py)
+    "endpoints": {},
+    # try an endpoint: its `model` takes the place of the Orchestrator's and of every agent's but OWN_MODEL. "": no
+    "use": "",
     "ghidra": {
         "install_dir": "/opt/tools/ghidra_12.2_PUBLIC",
         "mcp_port": 18765,
@@ -129,6 +135,33 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+# agents `use` leaves alone: the review is worth something only from a model that did not write the proof
+OWN_MODEL = ("review",)
+
+
+def _use(cfg: dict[str, Any], root: Path, named: dict[str, Any]) -> None:
+    """Put the model of the endpoint `cfg["use"]` in every place but those the override file names itself (`named`)."""
+    name = cfg["use"]
+    model = cfg["endpoints"].get(name, {}).get("model")
+    if not model:
+        raise ValueError(f"cannot use '{name}': {CONFIG_FILE} needs [endpoints.{name}] with url and model")
+    model = f"{model}@{name}"
+    if "model" not in named.get("orchestrator", {}):
+        cfg["orchestrator"]["model"] = model
+    for tier in ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_SMALL_FAST_MODEL"):
+        cfg["orchestrator"]["env"][tier] = model
+    if window := cfg["endpoints"][name].get("context"):  # Claude Code assumes 1M for a model it does not know
+        cfg["orchestrator"]["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(window)
+    for f in sorted((Path(root) / ".claude" / "agents").glob("*.md")):
+        if f.stem in OWN_MODEL or "model" in named.get("agents", {}).get(f.stem, {}):
+            continue
+        agent = cfg["agents"].setdefault(f.stem, {})
+        agent["model"] = model
+        if f.stem == "dup-checker":  # such a model has no web search of its own: the local one
+            agent["tools"] = "mcp__search__web_search, WebFetch, Read, Write"
+
+
 def load(root: Path, mode: str | None = None) -> dict[str, Any]:
     """Resolved settings: defaults, then the mode's changes, then the override file. No mode: as in `precise`.
     `_sha256` identifies the override file (part of "same input")."""
@@ -137,8 +170,11 @@ def load(root: Path, mode: str | None = None) -> dict[str, Any]:
     path = Path(root) / CONFIG_FILE
     raw = path.read_bytes() if path.is_file() else None
     cfg = _merge(DEFAULTS, MODES[mode] if mode else {})
-    if raw is not None:
-        cfg = _merge(cfg, tomllib.loads(raw.decode("utf-8")))
+    named = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
+    cfg = _merge(cfg, named)
+    cfg["use"] = os.environ.get("COLDTRACE_USE", cfg["use"])
+    if cfg["use"]:
+        _use(cfg, root, named)
     cfg["mode"] = mode or cfg["mode"]
     cfg["_sha256"] = "defaults" if raw is None else sha256_bytes(raw)
     return cfg
