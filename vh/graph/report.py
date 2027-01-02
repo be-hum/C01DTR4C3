@@ -17,7 +17,8 @@ from vh.graph.state import Layout, active_run, load
 from vh.jsonio import read_json
 
 VIEWS = {"write": "크기를 넘겨 쓸 수 있는 반복문과 읽기", "names": "다른 파일로 바뀔 수 있는 이름", "rights": "권한과 인증을 다루는 곳",
-         "queries": "입력이 섞이는 질의문"}  # nodes/views.py
+         "queries": "입력이 섞이는 질의문",
+         "shapes": "과거 취약점과 같은 데이터 흐름"}  # nodes/views.py
 
 # verdict -> (label, what it means); most important first
 VERDICT = {

@@ -1057,13 +1057,79 @@ def op_loop_writes(P: Programs, fns: list[str]) -> dict[str, list[dict[str, Any]
     return out
 
 
+def _name_of(prog: Any) -> Callable[[Any], str]:
+    """Plain name of the function a CALL goes to, resolved through thunks."""
+    fm = prog.getFunctionManager()
+
+    def name(call: Any) -> str:
+        g = fm.getFunctionAt(call.getInput(0).getAddress())
+        t = (g.getThunkedFunction(True) or g) if g is not None and g.isThunk() else g
+        return str(t.getName()).lstrip("_").removesuffix("_chk") if t is not None else ""
+    return name
+
+
+def op_behaviours(P: Programs, calls: dict[str, dict[str, str]]) -> dict[str, list[dict[str, Any]]]:
+    """Per function the calls with the data flow of known vulnerabilities (behaviours.py). `calls`: function -> {site: name}.
+    Unreadable functions are left out."""
+    from vh.ghidra import behaviours
+
+    out = {}
+    for fn, sites in calls.items():
+        pid, prog, f = P.function(fn)
+        try:
+            high = P.decompile(pid, f).getHighFunction()
+        except OpError:
+            continue
+        dom, branches = P.branches(pid, high)
+        found = behaviours.find(high, {str(P.parse(s)[2]): n for s, n in sites.items()}, _name_of(prog), dom, branches)
+        if found:
+            out[fn] = sorted(({**w, "at": f"{pid}!0x{int(w['at'], 16):x}"} for w in found), key=lambda w: w["at"])
+    return out
+
+
+def _caller_index(high: Any, index: int) -> int:
+    """Position of a parameter as callers see it. A function with `...` saves the floating-point registers, and the decompiler
+    then lists them as parameters before the others."""
+    table = high.getLocalSymbolMap()
+    regs = [table.getParamSymbol(i).getStorage().getRegister() for i in range(index)]
+    return index - sum(r is not None and bool(re.match(r"[XYZ]MM|[dqsv]\d|fa?\d", str(r.getName()))) for r in regs)
+
+
+def op_formats(P: Programs, calls: dict[str, dict[str, int]]) -> dict[str, dict[str, Any]]:
+    """Per function, for calls whose argument at the given position is a format: `built` lists those that pass a text made
+    at run time, `passes` is the function's own parameter when it only hands its caller's format on."""
+    from vh.ghidra import behaviours
+
+    out = {}
+    for fn, sites in calls.items():
+        pid, prog, f = P.function(fn)
+        try:
+            high = P.decompile(pid, f).getHighFunction()
+        except OpError:
+            continue
+        built, passes = [], None
+        for site, pos in sorted(sites.items()):
+            op = _call_op_at(high, P.parse(site)[2])
+            if op is None or pos + 1 >= op.getNumInputs():
+                continue
+            v = op.getInput(pos + 1)
+            own = behaviours.own_param(high, v, _param_index)
+            if own is not None:
+                passes = _caller_index(high, own) if passes is None else passes
+            elif behaviours.built(v, lambda x: _literal(prog, x)):  # noqa: B023 - used in this round only
+                built.append(site)
+        if built or passes is not None:
+            out[fn] = {"built": built, "passes": passes}
+    return out
+
+
 OPS: dict[str, Callable[..., Any]] = {
     "functions": op_functions, "callgraph": op_callgraph, "pointers": op_pointers, "imports": op_imports,
     "strings": op_strings, "loose_code": op_loose_code,
     "decompile": op_decompile, "xrefs": op_xrefs, "func_info": op_func_info, "callsite_args": op_callsite_args, "sink_facts": op_sink_facts,
     "arg_bounds": op_arg_bounds,
     "frame_layout": op_frame_layout, "slice_back": op_slice_back, "bound_checks": op_bound_checks,
-    "moves_left": op_moves_left, "loop_writes": op_loop_writes,
+    "moves_left": op_moves_left, "loop_writes": op_loop_writes, "behaviours": op_behaviours, "formats": op_formats,
     "emulate": op_emulate,
     "search_symbols": op_search_symbols, "search_strings": op_search_strings,
     "disassemble": _lookup("disassemble"), "calls": _lookup("calls"), "field_uses": _lookup("field_uses"),
